@@ -1,0 +1,290 @@
+//! Cross-core IPC over shared memory.
+//!
+//! [`ByteRing`] is a single-producer/single-consumer byte ring living at a
+//! fixed shared-SRAM address both cores can see (possibly under different
+//! aliases — e.g. STM32H745 SRAM3 is 0x3004_0000 to the CM7 and
+//! 0x1004_0000 to the CM4). The consumer core calls [`ByteRing::reset`]
+//! once at boot; the producer spins on [`ByteRing::ready`] before pushing,
+//! which doubles as the boot handshake between the two kernels.
+//!
+//! Requires both cores to see the memory uncached or coherent (true here:
+//! the CM7 runs with caches off for now, the CM4 has none).
+
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+/// Base address of this platform's shared cross-core IPC region (0 = none;
+/// single-kernel platforms use ordinary statics instead). Set from
+/// `BootInfo::shared_ipc` at boot.
+static SHARED_REGION: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_shared_region(base: usize) {
+    SHARED_REGION.store(base, Ordering::Release);
+}
+
+pub fn shared_region() -> Option<usize> {
+    match SHARED_REGION.load(Ordering::Acquire) {
+        0 => None,
+        base => Some(base),
+    }
+}
+
+// ---- Doorbell / event wait -------------------------------------------------
+// Blocking channel ops park the thread until "something IPC-related
+// happened": a local peer's send/recv, or the cross-core doorbell IRQ.
+// The eventcount pattern closes the lost-wakeup race: waiters snapshot
+// EVENTS before checking their condition, and `wait_event` refuses to
+// block if the counter moved since the snapshot.
+
+/// Bumped on every IPC event; compared against pre-check snapshots.
+static EVENTS: AtomicU32 = AtomicU32::new(0);
+/// Bitmask of thread ids blocked in `wait_event`.
+static WAITERS: AtomicU32 = AtomicU32::new(0);
+/// Platform hook that rings the peer core's doorbell (0 = none).
+static NOTIFY_PEER: AtomicUsize = AtomicUsize::new(0);
+
+/// Install the platform's peer-notification hook (from `BootInfo`).
+pub fn set_notify(f: fn()) {
+    NOTIFY_PEER.store(f as usize, Ordering::Release);
+}
+
+fn wake_local() {
+    EVENTS.fetch_add(1, Ordering::Release);
+    let mask = WAITERS.swap(0, Ordering::AcqRel);
+    if mask != 0 {
+        crate::sched::with_irqs_off(|| unsafe {
+            for i in 0..crate::sched::MAX_THREADS {
+                if mask & (1 << i) != 0 {
+                    crate::sched::unblock(i);
+                }
+            }
+        });
+    }
+}
+
+/// Call from the platform's doorbell ISR: the peer core signaled us.
+pub fn doorbell_isr() {
+    wake_local();
+}
+
+/// An IPC-visible state change happened here: wake local waiters and ring
+/// the peer core.
+fn notify() {
+    wake_local();
+    let raw = NOTIFY_PEER.load(Ordering::Acquire);
+    if raw != 0 {
+        // SAFETY: stored from a valid `fn()` in `set_notify`.
+        let f: fn() = unsafe { core::mem::transmute(raw) };
+        f();
+    }
+}
+
+fn event_snapshot() -> u32 {
+    EVENTS.load(Ordering::Acquire)
+}
+
+/// Block until an IPC event newer than `seen` occurs. May wake spuriously;
+/// callers loop re-checking their condition.
+fn wait_event(seen: u32) {
+    crate::sched::with_irqs_off(|| unsafe {
+        if EVENTS.load(Ordering::Acquire) != seen {
+            return; // something already happened since the snapshot
+        }
+        WAITERS.fetch_or(1 << crate::sched::current_idx(), Ordering::Release);
+        crate::sched::block_current();
+    });
+}
+
+pub const RING_CAP: usize = 4096; // power of two
+const MAGIC: u32 = 0x5459_5241; // "TYRA"
+
+#[repr(C)]
+pub struct ByteRing {
+    magic: AtomicU32,
+    head: AtomicU32, // producer-owned write index (free-running)
+    tail: AtomicU32, // consumer-owned read index (free-running)
+    buf: UnsafeCell<[u8; RING_CAP]>,
+}
+
+unsafe impl Sync for ByteRing {}
+
+impl ByteRing {
+    /// # Safety
+    /// `addr` must point at `size_of::<ByteRing>()` bytes of shared memory
+    /// used by at most one producer core and one consumer core.
+    pub unsafe fn at(addr: usize) -> &'static ByteRing {
+        &*(addr as *const ByteRing)
+    }
+
+    /// Consumer-side one-time init; also releases the producer's handshake.
+    pub fn reset(&self) {
+        self.head.store(0, Ordering::Relaxed);
+        self.tail.store(0, Ordering::Relaxed);
+        self.magic.store(MAGIC, Ordering::Release);
+    }
+
+    pub fn ready(&self) -> bool {
+        self.magic.load(Ordering::Acquire) == MAGIC
+    }
+
+    /// Producer: append one byte; silently drops when full (log semantics).
+    pub fn push(&self, b: u8) {
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        if head.wrapping_sub(tail) >= RING_CAP as u32 {
+            return;
+        }
+        unsafe {
+            (*self.buf.get())[head as usize % RING_CAP] = b;
+        }
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Consumer: take one byte if available.
+    pub fn pop(&self) -> Option<u8> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if tail == head {
+            return None;
+        }
+        let b = unsafe { (*self.buf.get())[tail as usize % RING_CAP] };
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Some(b)
+    }
+}
+
+/// Typed SPSC channel: one producer core/thread, one consumer core/thread.
+///
+/// `T` must be `Copy` (plain data — it crosses address spaces, so no
+/// pointers, no drop) and `N` a power of two. Layout is `repr(C)` so both
+/// AMP images agree on it. Place instances either in shared memory via
+/// [`Channel::at`] (each core using its own alias of the same RAM) or in
+/// an ordinary static for same-kernel messaging — the API is identical,
+/// which is what makes examples run unchanged on QEMU and the H745.
+///
+/// The consumer-side owner calls [`Channel::reset`] once at boot; every
+/// operation no-ops/fails until then, so the magic word doubles as the
+/// cross-core handshake exactly like [`ByteRing`].
+///
+/// Blocking `send`/`recv` park the calling thread until woken by an IPC
+/// event: a local peer's operation directly, or the platform's cross-core
+/// doorbell interrupt (EXTI software lines on the STM32H745). No polling.
+#[repr(C)]
+pub struct Channel<T: Copy, const N: usize> {
+    magic: AtomicU32,
+    head: AtomicU32, // producer-owned write index (free-running)
+    tail: AtomicU32, // consumer-owned read index (free-running)
+    buf: UnsafeCell<[MaybeUninit<T>; N]>,
+}
+
+// SAFETY: SPSC contract + acquire/release index ordering.
+unsafe impl<T: Copy + Send, const N: usize> Sync for Channel<T, N> {}
+
+impl<T: Copy, const N: usize> Channel<T, N> {
+    /// A channel in ordinary (same-kernel) memory; still needs [`reset`].
+    pub const fn new() -> Self {
+        Self {
+            magic: AtomicU32::new(0),
+            head: AtomicU32::new(0),
+            tail: AtomicU32::new(0),
+            buf: UnsafeCell::new([MaybeUninit::uninit(); N]),
+        }
+    }
+
+    /// # Safety
+    /// `addr` must point at enough shared memory for `Self`, suitably
+    /// aligned, used by at most one producer and one consumer, with both
+    /// images compiled from the same `T`/`N` definitions.
+    pub unsafe fn at(addr: usize) -> &'static Self {
+        debug_assert!(addr % core::mem::align_of::<Self>() == 0);
+        &*(addr as *const Self)
+    }
+
+    /// One-time init by the owning side; releases the peer's handshake.
+    pub fn reset(&self) {
+        const { assert!(N.is_power_of_two()) };
+        self.head.store(0, Ordering::Relaxed);
+        self.tail.store(0, Ordering::Relaxed);
+        self.magic.store(MAGIC, Ordering::Release);
+    }
+
+    pub fn ready(&self) -> bool {
+        self.magic.load(Ordering::Acquire) == MAGIC
+    }
+
+    pub fn try_send(&self, v: T) -> Result<(), T> {
+        if !self.ready() {
+            return Err(v);
+        }
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        if head.wrapping_sub(tail) >= N as u32 {
+            return Err(v);
+        }
+        unsafe {
+            (*self.buf.get())[head as usize % N].write(v);
+        }
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        notify(); // data available: wake the consumer wherever it lives
+        Ok(())
+    }
+
+    pub fn try_recv(&self) -> Option<T> {
+        if !self.ready() {
+            return None;
+        }
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if tail == head {
+            return None;
+        }
+        let v = unsafe { (*self.buf.get())[tail as usize % N].assume_init() };
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        notify(); // space freed: wake a blocked producer wherever it lives
+        Some(v)
+    }
+
+    /// Block the calling thread until the message is queued (also waits
+    /// out the boot handshake if the peer hasn't initialized yet).
+    pub fn send(&self, v: T) {
+        let mut v = v;
+        loop {
+            let seen = event_snapshot();
+            match self.try_send(v) {
+                Ok(()) => return,
+                Err(back) => {
+                    v = back;
+                    wait_event(seen);
+                }
+            }
+        }
+    }
+
+    /// Block the calling thread until a message arrives.
+    pub fn recv(&self) -> T {
+        loop {
+            let seen = event_snapshot();
+            if let Some(v) = self.try_recv() {
+                return v;
+            }
+            wait_event(seen);
+        }
+    }
+
+    /// Like [`Channel::recv`], but give up after `ticks` timer ticks —
+    /// for talking to peers that might not be there (e.g. a shell probing
+    /// another core). Polls at tick granularity while waiting.
+    pub fn recv_timeout(&self, ticks: u32) -> Option<T> {
+        let deadline = crate::timer::ticks().wrapping_add(ticks);
+        loop {
+            if let Some(v) = self.try_recv() {
+                return Some(v);
+            }
+            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+                return None;
+            }
+            crate::sched::sleep(1);
+        }
+    }
+}

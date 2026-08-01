@@ -1,0 +1,410 @@
+//! The real ARMv7E-M implementation (compiled only for thumbv7em targets).
+//!
+//! Cortex-M needs no boot assembly at all: hardware loads SP from vector
+//! slot 0 and jumps to slot 1, and exception handlers use the plain C ABI
+//! (the core stacks r0-r3/r12/lr/pc/xPSR itself). `reset` is ordinary Rust
+//! that initializes .data/.bss and calls the platform's `kmain`.
+
+use core::arch::{asm, global_asm};
+use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
+
+use thyra_kernel::{kprintln, timer};
+
+// PendSV performs every context switch (deferred model): it stacks the
+// callee-saved registers the hardware didn't, asks the scheduler to swap
+// stack pointers, and unstacks the other thread. r3 is pushed only to keep
+// the stack 8-aligned for the AAPCS call into Rust. IRQs are masked across
+// the swap because SysTick could otherwise reschedule mid-swap.
+global_asm!(
+    r#"
+    .syntax unified
+    .section .text._thyra_pendsv, "ax"
+    .global _thyra_pendsv
+    .type _thyra_pendsv, %function
+    .thumb_func
+_thyra_pendsv:
+    cpsid   i
+    push    {{r3-r11, lr}}
+    mov     r0, sp
+    bl      _thyra_armv7em_swap
+    mov     sp, r0
+    pop     {{r3-r11, lr}}
+    cpsie   i
+    bx      lr
+"#
+);
+
+extern "C" {
+    fn _thyra_pendsv();
+}
+
+#[no_mangle]
+extern "C" fn _thyra_armv7em_swap(cur_sp: *mut u8) -> *mut u8 {
+    thyra_kernel::sched::pendsv_swap(cur_sp)
+}
+
+// ---- Vector table ----------------------------------------------------------
+
+union Vector {
+    #[allow(dead_code)] // read by hardware, not by Rust
+    handler: unsafe extern "C" fn(),
+}
+unsafe impl Sync for Vector {}
+
+impl Copy for Vector {}
+impl Clone for Vector {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+extern "C" {
+    // All provided by the platform linker script.
+    static mut __bss_start: u8;
+    static mut __bss_end: u8;
+    static mut __data_start: u8;
+    static mut __data_end: u8;
+    static __data_load: u8;
+}
+
+// Slot 0 (initial SP) is a linker symbol, which a Rust const initializer
+// can't hold, so the platform linker script assembles the table:
+// LONG(__stack_top), then these two statics in order. Same scheme as
+// cortex-m-rt's link.x.
+
+#[link_section = ".vector_table.reset"]
+#[export_name = "_reset_vector"]
+#[used]
+static RESET_VECTOR: unsafe extern "C" fn() -> ! = reset;
+
+/// Architectural exception slots 2..=15 (NMI..SysTick).
+#[link_section = ".vector_table.exceptions"]
+#[export_name = "_exception_vectors"]
+#[used]
+static EXCEPTIONS: [Vector; 14] = {
+    let mut v = [Vector { handler: unhandled }; 14];
+    v[1] = Vector { handler: _thyra_hardfault }; // exception 3
+    v[2] = Vector { handler: _thyra_memmanage }; // exception 4
+    v[12] = Vector { handler: _thyra_pendsv }; // exception 14
+    v[13] = Vector { handler: systick }; // exception 15
+    v
+};
+
+/// How many NVIC interrupt lines the vector table covers (EXTI doorbells
+/// are IRQ 6/7, USART3 is 39); grows on demand up to the H745's 150.
+pub const NUM_IRQS: usize = 64;
+
+/// NVIC interrupt slots (exceptions 16..). Every slot funnels into
+/// [`irq_dispatch`], which reads the active number from IPSR — no per-IRQ
+/// assembly stubs needed.
+#[link_section = ".vector_table.interrupts"]
+#[export_name = "_irq_vectors"]
+#[used]
+static IRQ_VECTORS: [Vector; NUM_IRQS] = [Vector { handler: irq_dispatch }; NUM_IRQS];
+
+static IRQ_HANDLERS: [core::sync::atomic::AtomicUsize; NUM_IRQS] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    [Z; NUM_IRQS]
+};
+
+/// Install a handler for NVIC interrupt `irq` (also unmasks it).
+pub fn irq_register(irq: usize, handler: fn()) {
+    IRQ_HANDLERS[irq].store(handler as usize, core::sync::atomic::Ordering::Release);
+    irq_enable(irq);
+}
+
+const NVIC_ISER: usize = 0xE000_E100;
+
+pub fn irq_enable(irq: usize) {
+    unsafe {
+        write_volatile(
+            (NVIC_ISER + 4 * (irq / 32)) as *mut u32,
+            1 << (irq % 32),
+        );
+    }
+}
+
+unsafe extern "C" fn irq_dispatch() {
+    let ipsr: u32;
+    asm!("mrs {}, ipsr", out(reg) ipsr);
+    let irq = (ipsr & 0x1ff) as usize - 16;
+    let raw = IRQ_HANDLERS[irq].load(core::sync::atomic::Ordering::Acquire);
+    if raw != 0 {
+        // SAFETY: stored from a valid `fn()` in `irq_register`.
+        let handler: fn() = core::mem::transmute(raw);
+        handler();
+    }
+    // Handlers commonly wake threads; act on it before returning.
+    thyra_kernel::sched::maybe_preempt();
+}
+
+unsafe extern "C" fn unhandled() {
+    loop {}
+}
+
+// ---- Boot ------------------------------------------------------------------
+
+#[no_mangle]
+unsafe extern "C" fn reset() -> ! {
+    extern "C" {
+        fn kmain() -> !;
+    }
+
+    // Zero .bss.
+    let mut b = addr_of_mut!(__bss_start);
+    let bss_end = addr_of_mut!(__bss_end);
+    while b < bss_end {
+        write_volatile(b, 0);
+        b = b.add(1);
+    }
+
+    // Copy .data from its flash load address.
+    let mut d = addr_of_mut!(__data_start);
+    let data_end = addr_of_mut!(__data_end);
+    let mut l = addr_of!(__data_load);
+    while d < data_end {
+        write_volatile(d, read_volatile(l));
+        d = d.add(1);
+        l = l.add(1);
+    }
+
+    kmain()
+}
+
+// ---- Timer + faults --------------------------------------------------------
+
+const SYST_CSR: usize = 0xE000_E010;
+const SYST_RVR: usize = 0xE000_E014;
+const SYST_CVR: usize = 0xE000_E018;
+const CSR_ENABLE_TICKINT_CPUCLK: u32 = 0b111;
+
+const SCB_CFSR: usize = 0xE000_ED28;
+
+/// Arm SysTick at [`timer::TICK_HZ`] from the CPU clock.
+pub fn init_irqs_and_timer(cpu_hz: u32) {
+    unsafe {
+        write_volatile(SYST_RVR as *mut u32, cpu_hz / timer::TICK_HZ as u32 - 1);
+        write_volatile(SYST_CVR as *mut u32, 0);
+        write_volatile(SYST_CSR as *mut u32, CSR_ENABLE_TICKINT_CPUCLK);
+    }
+}
+
+/// Sleep until the next interrupt.
+pub fn wait_for_interrupt() {
+    unsafe {
+        asm!("wfi", options(nomem, nostack));
+    }
+}
+
+const SCB_ICSR: usize = 0xE000_ED04;
+const ICSR_PENDSVSET: u32 = 1 << 28;
+
+/// Mask IRQs via PRIMASK, returning the previous value.
+pub fn irq_save() -> usize {
+    let primask: u32;
+    unsafe {
+        asm!("mrs {}, primask", "cpsid i", out(reg) primask);
+    }
+    primask as usize
+}
+
+pub fn irq_restore(flags: usize) {
+    unsafe {
+        asm!("msr primask, {}", in(reg) flags as u32);
+    }
+}
+
+/// Build the initial PendSV-shaped frame for a fresh thread: a software
+/// frame (r3-r11, EXC_RETURN) under a fabricated hardware exception frame
+/// (r0 = arg, pc = entry, xPSR = Thumb). The thread starts life by being
+/// "returned to" from PendSV.
+///
+/// # Safety
+/// `top` must be the 8-aligned top of an exclusively-owned stack.
+pub unsafe fn init_stack(top: *mut u8, entry: extern "C" fn(usize), arg: usize) -> *mut u8 {
+    extern "C" {
+        fn _thyra_task_exit() -> !;
+    }
+    const EXC_RETURN_THREAD_MSP: u32 = 0xFFFF_FFF9;
+    let frame = ((top as usize & !7) - 72) as *mut u32;
+    for i in 0..18 {
+        frame.add(i).write(0);
+    }
+    frame.add(9).write(EXC_RETURN_THREAD_MSP); // sw frame: lr
+    frame.add(10).write(arg as u32); // hw frame: r0
+    // hw frame lr: a returning entry "returns" into the exit path (the
+    // Thumb bit stays set here, unlike pc below).
+    frame.add(15).write(_thyra_task_exit as *const () as usize as u32);
+    frame.add(16).write(entry as usize as u32 & !1); // hw frame: pc
+    frame.add(17).write(0x0100_0000); // hw frame: xPSR (Thumb bit)
+    frame as *mut u8
+}
+
+/// Deferred model: ignore the arguments and pend PendSV; the actual swap
+/// asks [`thyra_kernel::sched::pendsv_swap`] once the exception fires.
+///
+/// # Safety
+/// Only meaningful after `sched::init`; the scheduler upholds the rest.
+pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
+    write_volatile(SCB_ICSR as *mut u32, ICSR_PENDSVSET);
+    asm!("dsb", "isb");
+}
+
+unsafe extern "C" fn systick() {
+    timer::tick();
+    // A reschedule request pends PendSV, which tail-chains after us.
+    thyra_kernel::sched::maybe_preempt();
+}
+
+const MPU_RNR: usize = 0xE000_ED98;
+const MPU_RBAR: usize = 0xE000_ED9C;
+const MPU_RASR: usize = 0xE000_EDA0;
+const MPU_CTRL: usize = 0xE000_ED94;
+const SCB_SHCSR: usize = 0xE000_ED24;
+const SCB_MMFAR: usize = 0xE000_ED34;
+
+/// Arm a 32-byte no-access MPU region at a task stack's base: overflow
+/// faults at the boundary instead of silently corrupting the neighbor.
+/// Region number = TCB slot (1..=7); region 0 stays with the platform
+/// (the CM7 uses it to un-cache the shared IPC SRAM).
+pub fn protect_stack(slot: usize, base: *mut u8) {
+    if slot == 0 || slot > 7 {
+        return;
+    }
+    unsafe {
+        write_volatile(MPU_RNR as *mut u32, slot as u32);
+        write_volatile(MPU_RBAR as *mut u32, base as u32 & !255);
+        // ENABLE | SIZE=7 (2^8 = 256 B) | AP=000 (no access, even
+        // privileged) | XN — any touch inside the guard traps, and the
+        // guard is wider than any plausible single stack frame so an
+        // overflow can't stride across it into the neighbor below.
+        write_volatile(MPU_RASR as *mut u32, 1 | (7 << 1) | (1 << 28));
+        // MPU on with the default background map (idempotent; the CM4
+        // image has no other MPU user).
+        write_volatile(MPU_CTRL as *mut u32, 1 | (1 << 2));
+        // Take guard hits as MemManage (clear report) not HardFault.
+        write_volatile(
+            SCB_SHCSR as *mut u32,
+            read_volatile(SCB_SHCSR as *const u32) | (1 << 16),
+        );
+        asm!("dsb", "isb");
+    }
+}
+
+// MemManage recovery: a tiny shim hands the Rust handler the exception
+// frame pointer; the handler rewrites the stacked PC so the faulting
+// thread "returns" into the kernel's thread-exit path instead of retrying
+// the faulting instruction. The thread dies cleanly (joiners wake, slot
+// reapable); everything else keeps running.
+// Fault entry shims. Crucial detail: MSP may point into (or below) a
+// no-access guard region when a stack overflow faults — if the handler
+// itself pushed there, the core would LOCK UP. So the very first thing is
+// to move MSP onto a dedicated handler stack; only then run Rust. The
+// handler returns the MSP to resume with (a fabricated frame that lands
+// the dying thread in the kernel's exit path on a second, separate
+// stack); unrecoverable cases never return. EXC_RETURN rides in r4 — the
+// interrupted thread is being killed, so clobbering its r4 is fine.
+global_asm!(
+    r#"
+    .syntax unified
+    .section .text._thyra_faults, "ax"
+    .global _thyra_memmanage
+    .global _thyra_hardfault
+    .type _thyra_memmanage, %function
+    .type _thyra_hardfault, %function
+    .thumb_func
+_thyra_memmanage:
+    mov     r4, lr
+    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    msr     msp, r0
+    bl      _thyra_memmanage_rust
+    msr     msp, r0
+    bx      r4
+    .thumb_func
+_thyra_hardfault:
+    mov     r4, lr
+    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    msr     msp, r0
+    bl      _thyra_hardfault_rust
+    msr     msp, r0
+    bx      r4
+"#
+);
+
+extern "C" {
+    fn _thyra_memmanage();
+    fn _thyra_hardfault();
+}
+
+/// Stack the fault handlers execute on (MSP is retargeted here before any
+/// handler code pushes — the faulting thread's SP may be unusable).
+#[repr(align(8))]
+struct HandlerStack(#[allow(dead_code)] [u8; 1024]);
+#[no_mangle]
+static mut _THYRA_FAULT_HANDLER_STACK: HandlerStack = HandlerStack([0; 1024]);
+
+static MM_NESTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Dedicated stack for a faulted thread's exit path (distinct from the
+/// handler stack: the exit frame is fabricated at this one's top while
+/// the handler still runs on its own). Reusable: each faulted thread
+/// switches away exactly once and is never resumed.
+#[repr(align(8))]
+struct FaultStack(#[allow(dead_code)] [u8; 1024]);
+static mut FAULT_STACK: FaultStack = FaultStack([0; 1024]);
+
+const SCB_HFSR: usize = 0xE000_ED2C;
+const SCB_BFAR: usize = 0xE000_ED38;
+
+#[no_mangle]
+unsafe extern "C" fn _thyra_memmanage_rust() -> u32 {
+    fault_common("MEMMANAGE FAULT")
+}
+
+#[no_mangle]
+unsafe extern "C" fn _thyra_hardfault_rust() -> u32 {
+    let hfsr = read_volatile(SCB_HFSR as *const u32);
+    write_volatile(SCB_HFSR as *mut u32, hfsr); // W1C
+    fault_common(if hfsr & (1 << 30) != 0 {
+        "HARD FAULT (escalated)"
+    } else {
+        "HARD FAULT"
+    })
+}
+
+/// Policy: any fault in a task kills that task (report, then resume into
+/// the kernel exit path on a clean stack). Faults in the idle thread, or
+/// faults during fault handling, park the core with a report.
+unsafe fn fault_common(kind: &str) -> u32 {
+    let cfsr = read_volatile(SCB_CFSR as *const u32);
+    let mmfar = read_volatile(SCB_MMFAR as *const u32);
+    let bfar = read_volatile(SCB_BFAR as *const u32);
+
+    if MM_NESTED.swap(true, core::sync::atomic::Ordering::AcqRel)
+        || thyra_kernel::sched::current_is_idle()
+    {
+        kprintln!("\n{kind} (unrecoverable): cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, bfar {bfar:#010x}");
+        crate::park();
+    }
+
+    kprintln!(
+        "\n{kind} in thread '{}': cfsr {cfsr:#010x}, mmfar {mmfar:#010x} — terminating thread",
+        thyra_kernel::sched::current_name()
+    );
+    write_volatile(SCB_CFSR as *mut u32, cfsr); // W1C
+
+    extern "C" {
+        fn _thyra_task_exit() -> !;
+    }
+    let top = core::ptr::addr_of_mut!(FAULT_STACK) as usize + 1024;
+    let frame = (top - 32) as *mut u32;
+    for i in 0..6 {
+        frame.add(i).write(0); // r0-r3, r12, lr
+    }
+    frame.add(6).write(_thyra_task_exit as *const () as u32 & !1); // PC
+    frame.add(7).write(0x0100_0000); // xPSR (Thumb)
+
+    MM_NESTED.store(false, core::sync::atomic::Ordering::Release);
+    frame as u32
+}

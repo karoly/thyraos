@@ -1,0 +1,1 @@
+/home/kroy/Workspace/thyraos/tools/disco-uart-bridge/target/thumbv7em-none-eabi/release/bridge-cm7: /home/kroy/Workspace/thyraos/tools/disco-uart-bridge/bridge-cm7/build.rs /home/kroy/Workspace/thyraos/tools/disco-uart-bridge/bridge-cm7/link.ld /home/kroy/Workspace/thyraos/tools/disco-uart-bridge/bridge-cm7/src/main.rs

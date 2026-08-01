@@ -1,0 +1,46 @@
+/* QEMU virt (riscv64): RAM at 0x8000_0000, OpenSBI owns the first 2 MiB
+ * and jumps to its payload at 0x8020_0000. */
+ENTRY(_start)
+
+SECTIONS
+{
+    . = 0x80200000;
+
+    .text : {
+        KEEP(*(.text.boot))
+        *(.text .text.*)
+    }
+
+    .rodata : ALIGN(8) {
+        *(.rodata .rodata.*)
+        *(.srodata .srodata.*)
+    }
+
+    /* #[task] registrations: spawn hooks walked by spawn_registered(). */
+    .thyra_tasks : ALIGN(8) {
+        __thyra_tasks_start = .;
+        KEEP(*(.thyra_tasks));
+        __thyra_tasks_end = .;
+    }
+
+    .data : ALIGN(8) {
+        *(.data .data.*)
+        *(.sdata .sdata.*)
+    }
+
+    .bss (NOLOAD) : ALIGN(16) {
+        __bss_start = .;
+        *(.bss .bss.*)
+        *(.sbss .sbss.*)
+        *(COMMON)
+        . = ALIGN(16);
+        __bss_end = .;
+    }
+
+    /* Boot-hart stack, 64 KiB, grows down from __stack_top. */
+    . = ALIGN(16);
+    . += 0x10000;
+    __stack_top = .;
+
+    /DISCARD/ : { *(.comment .note .eh_frame*) }
+}

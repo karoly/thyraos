@@ -1,0 +1,8 @@
+[package]
+name = "thyra-drivers"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thyra-hal = { path = "../hal" }
+thyra-kernel = { path = "../kernel" }

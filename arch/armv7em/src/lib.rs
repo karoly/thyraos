@@ -1,0 +1,62 @@
+//! ARMv7E-M (Cortex-M4/M7) architecture support.
+//!
+//! Boot contract: hardware loads SP from vector slot 0 and enters `reset`
+//! (slot 1), which zeroes .bss, copies .data from flash, and calls the
+//! platform's `kmain()`. The platform linker script provides the memory
+//! symbols and assembles the vector table (see imp.rs).
+
+#![no_std]
+
+#[cfg(target_arch = "arm")]
+mod imp;
+#[cfg(target_arch = "arm")]
+pub use imp::*;
+
+// Stubs so host-side `cargo check` / rust-analyzer stay green; only the
+// thumbv7em cross build produces runnable code.
+#[cfg(not(target_arch = "arm"))]
+mod stub {
+    pub fn init_irqs_and_timer(_cpu_hz: u32) {
+        unimplemented!("armv7em only")
+    }
+    pub fn wait_for_interrupt() {}
+    pub fn irq_save() -> usize {
+        0
+    }
+    pub fn irq_restore(_flags: usize) {}
+    pub unsafe fn init_stack(
+        _top: *mut u8,
+        _entry: extern "C" fn(usize),
+        _arg: usize,
+    ) -> *mut u8 {
+        unimplemented!("armv7em only")
+    }
+    pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
+        unimplemented!("armv7em only")
+    }
+    pub fn irq_register(_irq: usize, _handler: fn()) {}
+    pub fn irq_enable(_irq: usize) {}
+    pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+}
+#[cfg(not(target_arch = "arm"))]
+pub use stub::*;
+
+/// The scheduler hooks bundled for `BootInfo::sched_api`.
+pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi {
+    irq_save,
+    irq_restore,
+    init_stack,
+    context_switch,
+    protect_stack,
+    deferred_switch: true,
+};
+
+/// Low-power halt, forever.
+pub fn park() -> ! {
+    loop {
+        #[cfg(target_arch = "arm")]
+        unsafe {
+            core::arch::asm!("wfi", options(nomem, nostack));
+        }
+    }
+}

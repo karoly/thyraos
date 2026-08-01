@@ -1,0 +1,95 @@
+//! The device-tree vocabulary: typed nodes describing hardware.
+//!
+//! Two sources, one consumer API:
+//! - **Compile-time** (MCU targets): board crates (`boards/*`) define
+//!   `const` nodes — zero runtime cost, type-checked, greppable.
+//! - **Runtime** (planned, Cortex-A/RISC-V): a flattened device tree from
+//!   the bootloader (the `BootInfo::dtb` pointer) parsed into these same
+//!   nodes, so drivers never know where a node came from.
+
+/// A memory-mapped peripheral instance.
+#[derive(Clone, Copy)]
+pub struct MmioNode {
+    pub base: usize,
+    /// Interrupt-controller line, if the instance has one.
+    pub irq: Option<u16>,
+    /// Kernel/bus clock feeding the peripheral (for baud/timing math).
+    pub clock_hz: u32,
+}
+
+/// A UART/USART instance.
+#[derive(Clone, Copy)]
+pub struct UartNode {
+    pub mmio: MmioNode,
+    /// log2 register spacing (16550-family variance).
+    pub reg_shift: u8,
+}
+
+/// A reference to a GPIO line: a controller bank, a line within it, and a
+/// function-select index. Deliberately vendor-neutral *data* — what the
+/// numbers mean (ST's lettered ports and "alternate functions", NXP's
+/// IOMUX, a flat GPIO count) is the vendor layer's business, and so are
+/// the pretty constructors: STM32's `pa(0)`/`pj(2)` dialect lives in
+/// `thyra_drivers::stm32h7::pins`, not here.
+#[derive(Clone, Copy)]
+pub struct PinRef {
+    /// GPIO controller bank index (vendor-defined ordering).
+    pub port: u8,
+    /// Line within the bank.
+    pub pin: u8,
+    /// Function-select index; 0 when the pin is plain GPIO.
+    pub af: u8,
+}
+
+impl PinRef {
+    pub const fn new(port: u8, pin: u8) -> Self {
+        Self { port, pin, af: 0 }
+    }
+
+    /// Route the pin to function-select `af` (vendor-specific meaning).
+    pub const fn af(self, af: u8) -> Self {
+        Self { af, ..self }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct LedNode {
+    pub pin: PinRef,
+    pub active_high: bool,
+}
+
+/// `led(pj(2))` — active-high unless `.active_low()`.
+pub const fn led(pin: PinRef) -> LedNode {
+    LedNode { pin, active_high: true }
+}
+
+impl LedNode {
+    pub const fn active_low(self) -> Self {
+        Self { active_high: false, ..self }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ButtonNode {
+    pub pin: PinRef,
+    /// Level when pressed.
+    pub active_high: bool,
+}
+
+/// `button(pc(13))` — pressed-high unless `.active_low()`.
+pub const fn button(pin: PinRef) -> ButtonNode {
+    ButtonNode { pin, active_high: true }
+}
+
+impl ButtonNode {
+    pub const fn active_low(self) -> Self {
+        Self { active_high: false, ..self }
+    }
+}
+
+/// A named memory region (shared IPC RAM, framebuffers, …).
+#[derive(Clone, Copy)]
+pub struct MemRegion {
+    pub base: usize,
+    pub len: usize,
+}

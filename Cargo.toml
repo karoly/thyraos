@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "kernel",
+    "macros",
+    "drivers",
+    "hal",
+    "boards/stm32h745i-disco",
+    "boards/qemu-virt-aarch64",
+    "boards/qemu-virt-riscv64",
+    "boards/current",
+    "application",
+    "examples",
+    "arch/aarch64",
+    "arch/armv7em",
+    "arch/riscv64",
+    "platform/disco-h745",
+    "platform/disco-h745-cm4",
+    "platform/qemu-virt-aarch64",
+    "platform/qemu-virt-riscv64",
+    "xtask",
+]
+# Bare `cargo build` only builds the host-side tooling; kernel images are
+# cross-compiled per platform via `cargo xtask build <arch>`.
+default-members = ["xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# One codegen unit per crate so that referencing any symbol of a crate
+# links its whole object — required for #[task]'s linker-section
+# registration to survive archive-member pruning.
+[profile.dev]
+codegen-units = 1
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+debug = true

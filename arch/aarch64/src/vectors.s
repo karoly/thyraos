@@ -1,0 +1,103 @@
+// EL1 exception vector table: 16 entries, 0x80 bytes apart, 2 KiB aligned.
+// Only "current EL, SPx" sync + IRQ get real handling for now; everything
+// else funnels into the fatal reporter with its vector index.
+
+.macro ventry label
+.balign 0x80
+    b       \label
+.endm
+
+.macro unhandled idx
+_unh_\idx:
+    mov     x0, #\idx
+    mrs     x1, esr_el1
+    mrs     x2, elr_el1
+    mrs     x3, far_el1
+    b       aarch64_unhandled_exception
+.endm
+
+    .section .text
+.balign 0x800
+.global _vector_table
+_vector_table:
+    ventry  _unh_0              // current EL, SP0: sync
+    ventry  _unh_1              // current EL, SP0: IRQ
+    ventry  _unh_2              // current EL, SP0: FIQ
+    ventry  _unh_3              // current EL, SP0: SError
+    ventry  _unh_4              // current EL, SPx: sync (kernel fault)
+    ventry  _irq_spx            // current EL, SPx: IRQ
+    ventry  _unh_6              // current EL, SPx: FIQ
+    ventry  _unh_7              // current EL, SPx: SError
+    ventry  _unh_8              // lower EL, aarch64: sync
+    ventry  _unh_9              // lower EL, aarch64: IRQ
+    ventry  _unh_10             // lower EL, aarch64: FIQ
+    ventry  _unh_11             // lower EL, aarch64: SError
+    ventry  _unh_12             // lower EL, aarch32: sync
+    ventry  _unh_13             // lower EL, aarch32: IRQ
+    ventry  _unh_14             // lower EL, aarch32: FIQ
+    ventry  _unh_15             // lower EL, aarch32: SError
+
+// Full-context IRQ path: save x0-x30 + ELR/SPSR (272-byte frame), call the
+// Rust handler, restore, eret. This frame layout becomes the scheduler's
+// context-switch frame in M3.
+_irq_spx:
+    sub     sp, sp, #272
+    stp     x0, x1, [sp, #0]
+    stp     x2, x3, [sp, #16]
+    stp     x4, x5, [sp, #32]
+    stp     x6, x7, [sp, #48]
+    stp     x8, x9, [sp, #64]
+    stp     x10, x11, [sp, #80]
+    stp     x12, x13, [sp, #96]
+    stp     x14, x15, [sp, #112]
+    stp     x16, x17, [sp, #128]
+    stp     x18, x19, [sp, #144]
+    stp     x20, x21, [sp, #160]
+    stp     x22, x23, [sp, #176]
+    stp     x24, x25, [sp, #192]
+    stp     x26, x27, [sp, #208]
+    stp     x28, x29, [sp, #224]
+    str     x30, [sp, #240]
+    mrs     x9, elr_el1
+    mrs     x10, spsr_el1
+    stp     x9, x10, [sp, #248]
+
+    bl      aarch64_irq_handler
+
+    ldp     x9, x10, [sp, #248]
+    msr     elr_el1, x9
+    msr     spsr_el1, x10
+    ldp     x0, x1, [sp, #0]
+    ldp     x2, x3, [sp, #16]
+    ldp     x4, x5, [sp, #32]
+    ldp     x6, x7, [sp, #48]
+    ldp     x8, x9, [sp, #64]
+    ldp     x10, x11, [sp, #80]
+    ldp     x12, x13, [sp, #96]
+    ldp     x14, x15, [sp, #112]
+    ldp     x16, x17, [sp, #128]
+    ldp     x18, x19, [sp, #144]
+    ldp     x20, x21, [sp, #160]
+    ldp     x22, x23, [sp, #176]
+    ldp     x24, x25, [sp, #192]
+    ldp     x26, x27, [sp, #208]
+    ldp     x28, x29, [sp, #224]
+    ldr     x30, [sp, #240]
+    add     sp, sp, #272
+    eret
+
+    unhandled 0
+    unhandled 1
+    unhandled 2
+    unhandled 3
+    unhandled 4
+    unhandled 6
+    unhandled 7
+    unhandled 8
+    unhandled 9
+    unhandled 10
+    unhandled 11
+    unhandled 12
+    unhandled 13
+    unhandled 14
+    unhandled 15

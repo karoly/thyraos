@@ -1,0 +1,16 @@
+[package]
+name = "board-current"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+board-stm32h745i-disco = { path = "../stm32h745i-disco", optional = true }
+board-qemu-virt-aarch64 = { path = "../qemu-virt-aarch64", optional = true }
+board-qemu-virt-riscv64 = { path = "../qemu-virt-riscv64", optional = true }
+
+[features]
+# Selected by the PLATFORM crate (it knows which board it is); feature
+# unification carries the choice to every consumer, examples included.
+stm32h745i-disco = ["dep:board-stm32h745i-disco"]
+qemu-virt-aarch64 = ["dep:board-qemu-virt-aarch64"]
+qemu-virt-riscv64 = ["dep:board-qemu-virt-riscv64"]

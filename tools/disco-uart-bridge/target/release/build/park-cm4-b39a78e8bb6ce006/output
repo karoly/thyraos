@@ -1,0 +1,2 @@
+cargo:rustc-link-arg=-T/home/kroy/Workspace/thyraos/tools/disco-uart-bridge/park-cm4/link.ld
+cargo:rerun-if-changed=link.ld

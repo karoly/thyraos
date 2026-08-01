@@ -1,0 +1,92 @@
+//! ThyraOS hardware abstraction traits.
+//!
+//! Deliberately our own (dependency-free) rather than `embedded-hal`, but
+//! shaped after its conventions so a compatibility shim is mechanical if
+//! ecosystem drivers are ever wanted. The semantic difference from bare-MCU
+//! HALs: "blocking" in ThyraOS may park the calling thread and wake from an
+//! interrupt — drivers integrate with the scheduler, not a busy-loop.
+
+#![no_std]
+
+pub mod dt;
+
+/// A push-pull/open-drain digital output.
+pub trait OutputPin {
+    fn set_high(&mut self);
+    fn set_low(&mut self);
+    fn set_state(&mut self, high: bool) {
+        if high {
+            self.set_high()
+        } else {
+            self.set_low()
+        }
+    }
+    fn toggle(&mut self);
+}
+
+/// A digital input.
+pub trait InputPin {
+    fn is_high(&self) -> bool;
+    fn is_low(&self) -> bool {
+        !self.is_high()
+    }
+}
+
+/// Byte-stream transmit (UART-style).
+pub trait SerialTx {
+    fn write_byte(&mut self, b: u8);
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_byte(b);
+        }
+    }
+}
+
+/// Byte-stream receive (UART-style).
+pub trait SerialRx {
+    /// Non-blocking: `None` when no byte is pending.
+    fn read_byte(&mut self) -> Option<u8>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BusError {
+    /// Address not acknowledged (I2C) or peer fault.
+    Nack,
+    /// Lost arbitration / bus busy beyond patience.
+    Bus,
+    /// Operation timed out.
+    Timeout,
+}
+
+/// An SPI bus in master mode (mode 0 unless the driver states otherwise).
+pub trait SpiBus {
+    fn transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<(), BusError>;
+    fn write(&mut self, tx: &[u8]) -> Result<(), BusError> {
+        self.transfer(tx, &mut [])
+    }
+}
+
+/// An I2C bus in master mode, 7-bit addressing.
+pub trait I2cBus {
+    fn write(&mut self, addr: u8, bytes: &[u8]) -> Result<(), BusError>;
+    fn read(&mut self, addr: u8, buf: &mut [u8]) -> Result<(), BusError>;
+    /// Write then repeated-start read (the register-read idiom).
+    fn write_read(&mut self, addr: u8, bytes: &[u8], buf: &mut [u8]) -> Result<(), BusError>;
+}
+
+/// A source of hardware random numbers.
+pub trait Rng {
+    fn next_u32(&mut self) -> u32;
+    fn fill(&mut self, buf: &mut [u8]) {
+        let mut chunk = [0u8; 4];
+        let mut have = 0;
+        for b in buf.iter_mut() {
+            if have == 0 {
+                chunk = self.next_u32().to_le_bytes();
+                have = 4;
+            }
+            *b = chunk[4 - have];
+            have -= 1;
+        }
+    }
+}

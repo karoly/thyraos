@@ -1,0 +1,21 @@
+//! RCC peripheral-clock enables (the tiny slice of RCC that drivers need;
+//! the clock *tree* stays with the platform's boot code).
+
+use core::ptr::{read_volatile, write_volatile};
+
+const RCC: usize = 0x5802_4400;
+
+pub const AHB2ENR: usize = RCC + 0xDC;
+pub const AHB4ENR: usize = RCC + 0xE0;
+pub const APB1LENR: usize = RCC + 0xE8;
+pub const APB2ENR: usize = RCC + 0xF0;
+pub const APB4ENR: usize = RCC + 0xF4;
+
+/// Set an enable bit and read it back (the readback orders the enable
+/// before the first peripheral register access).
+pub fn enable(reg: usize, bit: u32) {
+    unsafe {
+        write_volatile(reg as *mut u32, read_volatile(reg as *const u32) | (1 << bit));
+        let _ = read_volatile(reg as *const u32);
+    }
+}

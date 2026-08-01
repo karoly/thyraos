@@ -1,0 +1,1 @@
+/home/kroy/Workspace/thyraos/tools/disco-uart-bridge/target/thumbv7em-none-eabi/release/park-cm4: /home/kroy/Workspace/thyraos/tools/disco-uart-bridge/park-cm4/build.rs /home/kroy/Workspace/thyraos/tools/disco-uart-bridge/park-cm4/link.ld /home/kroy/Workspace/thyraos/tools/disco-uart-bridge/park-cm4/src/main.rs

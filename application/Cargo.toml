@@ -1,0 +1,15 @@
+[package]
+name = "application"
+version.workspace = true
+edition.workspace = true
+autobins = false
+
+# The application links into each platform image as a library, but its
+# entry file keeps the familiar name.
+[lib]
+path = "src/main.rs"
+
+# Your application's dependencies go here.
+[dependencies]
+thyra-kernel = { path = "../kernel" }
+board-current = { path = "../boards/current" }

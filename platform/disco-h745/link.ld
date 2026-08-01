@@ -1,0 +1,51 @@
+/* STM32H745I-DISCO, Cortex-M7 side: flash bank 1, DTCM for data + stack. */
+ENTRY(reset)
+EXTERN(_reset_vector)
+EXTERN(_exception_vectors)
+EXTERN(_irq_vectors)
+
+MEMORY
+{
+    FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 1024K
+    DTCM (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
+}
+
+__stack_top = ORIGIN(DTCM) + LENGTH(DTCM);
+
+SECTIONS
+{
+    .vector_table ORIGIN(FLASH) : {
+        LONG(__stack_top);                    /* slot 0: initial SP */
+        KEEP(*(.vector_table.reset));         /* slot 1: reset */
+        KEEP(*(.vector_table.exceptions));    /* slots 2..=15 */
+        KEEP(*(.vector_table.interrupts));    /* NVIC IRQs 0..=31 */
+    } > FLASH
+
+    .text : { *(.text .text.*) } > FLASH
+    .rodata : { *(.rodata .rodata.*) } > FLASH
+
+    /* #[task] registrations: spawn hooks walked by spawn_registered(). */
+    .thyra_tasks : ALIGN(8) {
+        __thyra_tasks_start = .;
+        KEEP(*(.thyra_tasks));
+        __thyra_tasks_end = .;
+    } > FLASH
+
+    .data : ALIGN(4) {
+        __data_start = .;
+        *(.data .data.*)
+        . = ALIGN(4);
+        __data_end = .;
+    } > DTCM AT> FLASH
+    __data_load = LOADADDR(.data);
+
+    .bss (NOLOAD) : ALIGN(4) {
+        __bss_start = .;
+        *(.bss .bss.*)
+        *(COMMON)
+        . = ALIGN(4);
+        __bss_end = .;
+    } > DTCM
+
+    /DISCARD/ : { *(.ARM.exidx* .comment .note*) }
+}

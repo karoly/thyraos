@@ -1,0 +1,1 @@
+{"rustc":12019306335353385202,"features":"","declared_features":"","target":0,"profile":0,"path":0,"deps":[[13219039244492734994,"build_script_build",false,2300784645858459489]],"local":[{"RerunIfChanged":{"output":"thumbv7em-none-eabi/release/build/bridge-cm7-feb6da3914e4ccd9/output","paths":["link.ld"]}}],"rustflags":[],"config":0,"compile_kind":0}

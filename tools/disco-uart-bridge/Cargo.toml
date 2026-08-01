@@ -1,0 +1,9 @@
+# Standalone workspace: builds for thumbv7em, kept out of the kernel workspace.
+[workspace]
+resolver = "2"
+members = ["bridge-cm7", "park-cm4"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

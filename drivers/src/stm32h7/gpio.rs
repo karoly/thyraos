@@ -1,0 +1,155 @@
+//! GPIO: runtime-configured pins with atomic set/clear via BSRR.
+//!
+//! Not typestate-checked (config is a runtime call) — the priority is an
+//! API that stays obvious from a shell or a task. BSRR makes level changes
+//! race-free without locks; mode/pull configuration is init-time only.
+
+use core::ptr::{read_volatile, write_volatile};
+
+use thyra_hal::{InputPin, OutputPin};
+
+use super::rcc;
+
+const GPIO_BASE: usize = 0x5802_0000;
+
+const MODER: usize = 0x00;
+const OTYPER: usize = 0x04;
+const PUPDR: usize = 0x0C;
+const IDR: usize = 0x10;
+const ODR: usize = 0x14;
+const BSRR: usize = 0x18;
+const AFRL: usize = 0x20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Port {
+    A, B, C, D, E, F, G, H, I, J, K,
+}
+
+#[derive(Clone, Copy)]
+pub enum Pull {
+    None,
+    Up,
+    Down,
+}
+
+pub struct Pin {
+    base: usize,
+    n: u8,
+    port_index: u8,
+}
+
+impl Pin {
+    /// Claim a pin described by a device-tree reference.
+    pub fn from_ref(r: thyra_hal::dt::PinRef) -> Pin {
+        const PORTS: [Port; 11] = [
+            Port::A, Port::B, Port::C, Port::D, Port::E, Port::F,
+            Port::G, Port::H, Port::I, Port::J, Port::K,
+        ];
+        Pin::new(PORTS[r.port as usize], r.pin)
+    }
+
+    /// Claim PXn and enable its port clock. No exclusivity enforcement
+    /// yet — two `Pin`s on the same line are a logic bug, not UB (BSRR
+    /// writes stay atomic).
+    pub fn new(port: Port, n: u8) -> Pin {
+        assert!(n < 16);
+        let idx = port as usize;
+        rcc::enable(rcc::AHB4ENR, idx as u32); // GPIOxEN bits are port-ordered
+        Pin {
+            base: GPIO_BASE + idx * 0x400,
+            n,
+            port_index: idx as u8,
+        }
+    }
+
+    pub(crate) fn line(&self) -> u8 {
+        self.n
+    }
+
+    pub(crate) fn port_index(&self) -> u8 {
+        self.port_index
+    }
+
+    fn field2(&self, reg: usize, value: u32) {
+        unsafe {
+            let addr = (self.base + reg) as *mut u32;
+            let shift = (self.n as u32) * 2;
+            write_volatile(addr, read_volatile(addr) & !(0b11 << shift) | (value << shift));
+        }
+    }
+
+    pub fn into_output(self) -> Output {
+        self.field2(MODER, 0b01);
+        Output { pin: self }
+    }
+
+    pub fn into_input(self, pull: Pull) -> Input {
+        self.field2(
+            PUPDR,
+            match pull {
+                Pull::None => 0b00,
+                Pull::Up => 0b01,
+                Pull::Down => 0b10,
+            },
+        );
+        self.field2(MODER, 0b00);
+        Input { pin: self }
+    }
+
+    /// Alternate function (AF0..15), e.g. for timers/buses routed to pins.
+    pub fn into_alternate(self, af: u8) {
+        unsafe {
+            let afr = (self.base + AFRL + 4 * (self.n as usize / 8)) as *mut u32;
+            let shift = ((self.n % 8) as u32) * 4;
+            write_volatile(afr, read_volatile(afr) & !(0xF << shift) | ((af as u32) << shift));
+        }
+        self.field2(MODER, 0b10);
+    }
+
+    /// Open-drain (defaults to push-pull).
+    pub fn open_drain(&self) {
+        unsafe {
+            let addr = (self.base + OTYPER) as *mut u32;
+            write_volatile(addr, read_volatile(addr) | (1 << self.n));
+        }
+    }
+}
+
+pub struct Output {
+    pin: Pin,
+}
+
+impl Output {
+    pub fn pin(&self) -> &Pin {
+        &self.pin
+    }
+}
+
+impl OutputPin for Output {
+    fn set_high(&mut self) {
+        unsafe { write_volatile((self.pin.base + BSRR) as *mut u32, 1 << self.pin.n) }
+    }
+    fn set_low(&mut self) {
+        unsafe { write_volatile((self.pin.base + BSRR) as *mut u32, 1 << (self.pin.n + 16)) }
+    }
+    fn toggle(&mut self) {
+        let high = unsafe { read_volatile((self.pin.base + ODR) as *const u32) } & (1 << self.pin.n) != 0;
+        self.set_state(!high);
+    }
+}
+
+pub struct Input {
+    pin: Pin,
+}
+
+impl Input {
+    pub fn pin(&self) -> &Pin {
+        &self.pin
+    }
+}
+
+impl InputPin for Input {
+    fn is_high(&self) -> bool {
+        (unsafe { read_volatile((self.pin.base + IDR) as *const u32) }) & (1 << self.pin.n) != 0
+    }
+}

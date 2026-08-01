@@ -1,0 +1,251 @@
+# ThyraOS
+
+A real-time operating system written from scratch in Rust — no external
+dependencies, not even in the proc macros. One portable kernel core runs on
+three architectures:
+
+| target | arch | status |
+| --- | --- | --- |
+| QEMU `virt` | ARMv8-A (aarch64) | all features, CI-style regression target |
+| QEMU `virt` | RISC-V (riscv64) | all features, CI-style regression target |
+| STM32H745I-DISCO | ARMv7E-M (Cortex-M7 + M4) | **primary hardware target**: 400 MHz, dual-core AMP, everything below verified on silicon |
+| [XpressReal T3](https://wiki.xpressreal.io) (RTD1619B, 4× Cortex-A55) | ARMv8-A | planned (M6): U-Boot chainload, runtime device tree, SMP |
+
+Feature highlights, all hardware-verified: preemptive fixed-priority
+scheduling with round-robin slicing; blocking mutexes with **transitive
+priority inheritance**; counting semaphores; thread lifecycle with join and
+slot recycling; **dual-core AMP** with typed cross-core channels woken by
+doorbell interrupts (~500 µs CM7↔CM4 roundtrips); task placement by
+annotation; an interactive shell with **cross-core `ps`**; MPU stack guards
+with **per-thread fault recovery** (a stack overflow kills the offending
+thread and reports it — the system keeps running); drift-free periodic
+timers; and a HAL + compile-time device tree with the first driver wave.
+
+## Quick start
+
+Prerequisites: Rust via rustup (cross targets auto-install through
+`rust-toolchain.toml`) and QEMU (`apt install qemu-system-arm
+qemu-system-misc`).
+
+```sh
+cargo xtask run aarch64 --example shell     # boot in QEMU (ctrl-a x quits)
+cargo xtask run riscv64 --example mutex
+cargo xtask run disco   --example hal-demo  # build BOTH H745 images, flash
+                                            # via the ST-LINK drive, tail console
+cargo xtask build all   --example channel   # just build, every target
+cargo xtask run disco                       # run YOUR application (application/)
+```
+
+Talking to the DISCO afterwards: `picocom -b 460800 /dev/ttyACM0`
+(the console rides the ST-LINK's virtual COM port; reconnect after each
+flash — the port re-enumerates).
+
+## Repository layout
+
+| path | contents |
+| --- | --- |
+| `kernel/` | Portable core: scheduler, sync, IPC, timers, console, IRQ service, `#[task]` runtime |
+| `arch/aarch64`, `arch/riscv64`, `arch/armv7em` | Boot code, exception/trap vectors, context switch, timers, fault handling |
+| `platform/*` | One bootable image each: linker script, clocks, console glue, `BootInfo` |
+| `hal/` | Hardware traits (`OutputPin`, `SpiBus`, …) + the device-tree vocabulary (`hal::dt`) |
+| `boards/*` | Per-board compile-time device trees + owned device singletons; `boards/current` is the selection facade |
+| `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
+| `application/` | **Your application** — the one this checkout maintains; ships as a hello template |
+| `examples/` | The demo suite; one module per example, selected by cargo feature |
+| `macros/` | The `#[task]` attribute (hand-rolled parser, zero dependencies) |
+| `xtask/` | Build/flash/run automation (`cargo xtask …`) |
+| `tools/disco-uart-bridge/` | Standalone firmware turning the DISCO into a 460800-baud USB-TTL adapter for the T3 |
+| `doc/` | XpressReal T3 board schematic |
+
+## Writing an application
+
+`use thyra_kernel::prelude::*;` and annotate — no `unsafe`, no manual
+stacks, no `extern "C"`, no registration list anywhere:
+
+```rust
+use thyra_kernel::prelude::*;
+
+#[task(prio = 2, stack = 4096)]                          // Placement::Any
+fn blinky() {
+    let mut led = board_current::take_led_green().unwrap();
+    let mut every = Periodic::every_ms(250);             // drift-free cadence
+    loop { every.wait(); led.toggle(); }
+}
+
+#[task(prio = 1, stack = 4096, arg = 7, on = cluster(1))]
+fn sensor(id: usize) { /* runs on the other core */ }
+
+#[task(name = "ping", prio = 2, stack = 4096, arg = 0, on = core(0))]
+#[task(name = "pong", prio = 2, stack = 4096, arg = 1, on = core(0))]
+fn player(me: usize) { /* one fn, two tasks */ }
+```
+
+Each `#[task]` expands to a `Task<STACK>` slot (the slot owns its stack —
+that's what makes spawning a *safe* API) plus a spawn hook in the
+`.thyra_tasks` linker section; the kernel walks the section at boot, so
+annotated functions anywhere in the tree simply run. Placements (`any`,
+`core(N)`, `cluster(N)`, or any expression returning a `Placement`)
+resolve per image on AMP parts and become affinity masks under SMP.
+
+The API underneath, all in the prelude:
+
+- **Scheduling**: `sleep_ms` / `sleep_for(Duration)` / `sleep_until`,
+  `yield_now`, `timer::Periodic` (drift-free periodics), `sched::join`,
+  `Task::release` for slot reuse, dynamic `Task::spawn/spawn_arg`.
+- **Sync**: `Mutex<T>` (RAII guard, transitive priority inheritance),
+  `Semaphore` (ISR-safe `release` — the signal-from-interrupt idiom).
+- **IPC**: `Channel<T, N>` — typed SPSC ring in a static (same-kernel) or
+  shared memory (cross-core), blocking `send`/`recv`/`recv_timeout` woken
+  by doorbell interrupts, never polled.
+- **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
+- **Interrupts**: `irq::register(line, handler)` — controller-agnostic.
+- **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
+
+## Examples
+
+`--example NAME` picks the application (any example builds on every
+target; each module's doc comment states its expected output):
+
+| example | shows |
+| --- | --- |
+| `hello` | smallest task; `Periodic` 1 Hz; `Any` placement runs one copy per AMP core |
+| `pingpong` | one fn as two tasks (stacked `#[task]`), atomics + `yield_now` |
+| `multicore` | placement across priorities and cores; a task lands on the CM4 by `cluster(1)` |
+| `mutex` | the priority-inversion scenario, survived: watch LOW get boosted past MID |
+| `lifecycle` | tasks exit by returning; join; `Task::release` slot recycling |
+| `channel` | typed request/response with the worker on the other core; throughput demo |
+| `shell` | interactive console: cross-core `ps`, `free`, `kill`, `uptime`, `heartbeat`, `echo`, `prime <n>` (computed by the CM4), `overflow` (fault-recovery demo) |
+| `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG — via the board device tree |
+
+Adding one: drop `examples/src/yours.rs` with `#[task]` fns, add
+`mod yours;` (feature-gated) in `examples/src/lib.rs` and a feature in
+`examples/Cargo.toml`. Nothing else — the linker-section registry finds
+your tasks.
+
+## Your application (`application/`)
+
+The intended workflow: **check out this repository and maintain your one
+application in `application/`** — it ships as a hello template; edit its
+tasks, add your dependencies to its `Cargo.toml`, and it is what
+`cargo xtask run <target>` builds by default. `--example NAME` swaps in a
+demo from `examples/` instead (a plain cargo-feature switch on the
+platform image — see `application/README.md` for the exact mechanics). The demo
+suite stays untouched as reference material alongside your code.
+
+## Boards and the device tree
+
+Hardware is described **once, as data**:
+
+- `hal::dt` is the vendor-neutral vocabulary: `UartNode`, `PinRef`
+  (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with
+  `const` builders (`led(..)`, `button(..).active_low()`).
+- Vendor pin dialects live with the vendor drivers:
+  `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)` — the
+  names the datasheet uses. A future SoC adds its own dialect (e.g. flat
+  `gpio(17)` for the RTD1619B); all produce the same neutral `PinRef`.
+- `boards/<name>` is a board: device-tree consts (`CONSOLE`, `LED_GREEN`,
+  `USER_BUTTON`, `SHARED_SRAM` + layout offsets) plus **owned device
+  singletons** — `take_led_green() -> Option<Led>` enforces single
+  ownership, and the returned types are behavioral: `Led::toggle()` knows
+  its polarity, `Button::wait_press()` hides the whole EXTI → NVIC →
+  semaphore chain.
+- On Cortex-A targets the plan is to parse the bootloader's flattened
+  device tree (`BootInfo::dtb`) into the *same* nodes at runtime, so
+  drivers never know where a node came from.
+
+### Which board is used, and adding a new one
+
+**The platform crate is the board choice.** Each `platform/*/Cargo.toml`
+selects its board on the `boards/current` facade:
+
+```toml
+board-current = { path = "../../boards/current", features = ["stm32h745i-disco"] }
+```
+
+Examples and libraries write `use board_current as board;` and never name
+a concrete board — cargo feature unification carries the platform's
+selection through the whole graph. To bring up a new board:
+
+1. Write `boards/my-board/` (device tree + `take_*` singletons; the board
+   contract is documented in `boards/current/src/lib.rs`).
+2. Register it in `boards/current` (an optional dependency + feature).
+3. Write its `platform/` crate (linker script, clocks, console glue) and
+   point its `board-current` feature at your board.
+
+The examples are untouched — not even their `Cargo.toml`.
+
+## Architecture notes
+
+- **Kernel/arch split**: the kernel is arch-agnostic; each `arch/*` crate
+  supplies boot, vectors, timer, and a bundled `SCHED_API` (context switch,
+  IRQ masking, stack frames) consumed via `BootInfo`.
+- **Two context-switch models** behind one scheduler: direct stack swap
+  (aarch64/riscv64, switching inside the IRQ handler tail) and deferred
+  PendSV (Cortex-M). Blocking primitives follow a "mark, schedule, retry
+  outside the critical section" contract so both models behave identically.
+- **Fault containment (Cortex-M)**: every task stack has a 256-byte
+  no-access MPU guard; MemManage/HardFault handlers run on a dedicated
+  stack (a guard-hit SP could lock the core otherwise) and recover by
+  rewriting the faulting thread's stacked PC into the thread-exit path —
+  the offender dies reported and reaped, everything else keeps running.
+  Try `overflow` in the shell.
+- **Dual-core AMP (STM32H745)**: each core boots its own kernel image
+  (CM7 = flash bank 1, CM4 = bank 2, flashed together). They share SRAM3
+  (MPU-mapped non-cacheable): a log ring gives both kernels one console,
+  typed `Channel`s carry application traffic, EXTI software-interrupt
+  lines 0/1 are the wake doorbells, and the boot handshake sequences
+  clock publication before the CM4 configures its timers.
+- **Clocks (H745)**: 64 MHz HSI boot → 400 MHz CM7 / 200 MHz CM4 via PLL1
+  at VOS1 (direct SMPS), flash wait states, I+D caches. Every wait is
+  bounded and falls back to HSI rather than hanging.
+
+## STM32H7 driver matrix
+
+**Done** (hardware-verified where a device exists): GPIO, EXTI, USART,
+RNG; **implemented, awaiting a bus device**: I2C master, SPI master;
+**planned**: TIM/PWM, ADC, DAC, DMA, SDMMC, FDCAN, ETH, USB, RTC, IWDG —
+copy the pattern of any `drivers/src/stm32h7` module (plain MMIO, RCC
+helper, `thyra_hal` traits, `kernel::irq` for interrupts).
+
+## Flashing mechanics (DISCO)
+
+`cargo xtask run disco` builds both AMP images, verifies the CM7 image's
+task-registration section is non-empty, combines them (bank 1 + 0xFF pad +
+bank 2), remounts the `DIS_H745XI` mass-storage drive fresh (a stale mount
+silently swallows the copy — the "phantom flash"), copies, and confirms
+the programmer **consumed** the file before tailing the console. The
+ST-LINK resets the target on programming, which also serves as a remote
+reset (reflash the same image). Hardware reset: the black B2 button.
+
+## XpressReal T3 (the Cortex-A future)
+
+- Serial console: 40-pin header pin 8 = UART0 TX, pin 10 = RX, 3.3 V,
+  **460800 baud**. No USB-TTL dongle? `tools/disco-uart-bridge/` turns the
+  DISCO into one (flash `disco-bridge.bin` by drag-and-drop; swap back to
+  ThyraOS with `cargo xtask run disco`).
+- Boot chain: mask ROM → SPI NOR → bootloader on eMMC. Plan: keep the
+  stock chain, chainload from U-Boot (TFTP/SD). Recovery: hold ctrl-q on
+  the serial console at power-on (Y-modem, see the wiki's unbrick guide).
+- RTD1619B has no public TRM; peripheral facts (16550-family UART with
+  `reg_shift = 2`, GIC, timers) come from the vendor device tree in the
+  [XpressReal GitHub org](https://github.com/XpressReal).
+
+## Roadmap
+
+- [x] M0–M1 — workspace; UART hello on QEMU aarch64 + riscv64
+- [x] M2 — exceptions/traps, GICv2 + SBI timers, 100 Hz tick;
+      M2.5 ARMv7E-M port on DISCO hardware
+- [x] M3 — preemptive scheduler, context switch both models; M3.5 mutex
+      with priority inheritance + semaphore + join; M3.6 placement + AMP
+      dual-kernel; M3.7 typed cross-core channels; M3.8 NVIC + EXTI
+      doorbells (zero-polling IPC); M3.9 stdin + shell; M3.10 cross-core ps
+- [x] M4 — 400 MHz clocks + caches + coherent IPC (M4.1); drift-free
+      timers (M4.2); shell diagnostics (M4.3); MPU stack guards + fault
+      recovery (M4.4); HAL + device tree + driver wave (M4.5); board
+      facade + rusty board API (M4.6)
+- [ ] M5 — more drivers (TIM/PWM, ADC, DMA…), I2C/SPI on a real bus
+      device, typed board contract if the roster grows
+- [ ] M6 — XpressReal T3: `rtd1619b` platform, U-Boot chainload, runtime
+      FDT → `hal::dt` nodes
+- [ ] M7 — SMP on the T3's 4× A55: PSCI bring-up, spinlocks, placement as
+      affinity masks, MMU protection

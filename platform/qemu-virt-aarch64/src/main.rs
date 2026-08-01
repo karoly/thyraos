@@ -1,0 +1,78 @@
+//! ThyraOS on QEMU `virt`, aarch64.
+//!
+//! Run: `cargo xtask run aarch64`
+
+#![no_std]
+#![no_main]
+
+use thyra_drivers::pl011::Pl011;
+use thyra_kernel::BootInfo;
+
+use board_qemu_virt_aarch64 as board;
+
+static UART: Pl011 = unsafe { Pl011::new(board::CONSOLE.mmio.base) };
+
+fn putc(b: u8) {
+    UART.write_byte(b);
+}
+
+fn irq_init() {
+    thyra_arch_aarch64::init_irqs_and_timer(board::GICD.base, board::GICC.base);
+}
+
+// Which application provides the tasks (see [features] in Cargo.toml).
+#[cfg(feature = "application")]
+use application::spawn_all;
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(any(feature = "application", feature = "examples")))]
+compile_error!("build through `cargo xtask` (or enable the `app` feature)");
+
+#[no_mangle]
+extern "C" fn kmain(dtb: usize) -> ! {
+    thyra_kernel::console::register(putc);
+    thyra_kernel::banner();
+    thyra_kernel::main(&BootInfo {
+        arch: "aarch64",
+        platform: "qemu-virt",
+        dtb,
+        irq_init,
+        idle: thyra_arch_aarch64::wait_for_interrupt,
+        park: thyra_arch_aarch64::park,
+        core_id: 0,
+        cluster_id: 0,
+        shared_ipc: 0,
+        irq_register: no_irq_register,
+        ipc_notify: no_notify,
+        app_tasks: spawn_all,
+        platform_tasks,
+        sched_api: thyra_arch_aarch64::SCHED_API,
+    })
+}
+
+// Poll the UART RX into the kernel's stdin at tick rate — QEMU virt
+// keyboard input without needing GIC/PLIC wiring yet.
+static INPUT_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn input_pump() {
+    loop {
+        while let Some(b) = UART.read_byte() {
+            thyra_kernel::console::stdin_push(b);
+        }
+        thyra_kernel::sched::sleep(2);
+    }
+}
+
+fn platform_tasks() {
+    INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+}
+
+fn no_notify() {}
+
+fn no_irq_register(_irq: usize, _handler: fn()) {}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    thyra_kernel::kprintln!("\nKERNEL PANIC: {info}");
+    thyra_arch_aarch64::park()
+}

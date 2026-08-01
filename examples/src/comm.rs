@@ -1,0 +1,77 @@
+//! Shared cross-core communication layout and helpers for the examples
+//! that talk between cores (`channel`, `shell`) — the layout lives in ONE
+//! place, typed, instead of hex offsets scattered per example.
+//!
+//! Offsets are relative to the platform's `shared_ipc` region (on the
+//! DISCO: `board::SHARED_SRAM + APP_IPC_OFF`). Local-mode (single-kernel)
+//! statics keep the same API on QEMU.
+
+use thyra_kernel::ipc::{self, Channel};
+use thyra_kernel::task::{ClusterId, CoreId, Placement};
+
+// ---- messages --------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Job {
+    pub id: u32,
+    pub n: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Reply {
+    pub id: u32,
+    pub is_prime: bool,
+    pub cost_ticks: u32,
+}
+
+pub type JobChan = Channel<Job, 8>;
+pub type ReplyChan = Channel<Reply, 8>;
+
+// ---- layout ----------------------------------------------------------------
+
+const JOBS_OFF: usize = 0x000;
+const REPLIES_OFF: usize = 0x400;
+pub const PSQ_OFF: usize = 0x800;
+pub const PSR_OFF: usize = 0xC00;
+/// App scratch begins past the platform's clock slot (+0x1000).
+pub const PEER_READY_OFF: usize = 0x1004;
+
+static LOCAL_JOBS: JobChan = Channel::new();
+static LOCAL_REPLIES: ReplyChan = Channel::new();
+
+pub fn channels() -> (&'static JobChan, &'static ReplyChan) {
+    match ipc::shared_region() {
+        // SAFETY: the platform reserves this region for IPC; requester and
+        // worker are the only producer/consumer pair per channel.
+        Some(base) => unsafe {
+            (Channel::at(base + JOBS_OFF), Channel::at(base + REPLIES_OFF))
+        },
+        None => (&LOCAL_JOBS, &LOCAL_REPLIES),
+    }
+}
+
+/// Worker lives on cluster 1 when this is an AMP system (H745 CM4), or
+/// alongside the requester when there's a single kernel (QEMU).
+pub fn worker_placement() -> Placement {
+    if ipc::shared_region().is_some() {
+        Placement::Cluster(ClusterId(1))
+    } else {
+        Placement::Core(CoreId(0))
+    }
+}
+
+pub fn is_prime(n: u64) -> bool {
+    if n < 2 || n % 2 == 0 {
+        return n == 2;
+    }
+    let mut i = 3;
+    while i * i <= n {
+        if n % i == 0 {
+            return false;
+        }
+        i += 2;
+    }
+    true
+}

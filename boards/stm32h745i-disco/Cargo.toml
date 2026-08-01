@@ -1,0 +1,8 @@
+[package]
+name = "board-stm32h745i-disco"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thyra-hal = { path = "../../hal" }
+thyra-drivers = { path = "../../drivers" }
