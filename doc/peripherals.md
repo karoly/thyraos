@@ -3,7 +3,9 @@
 The reference list driving the port-then-drivers plan (see ROADMAP.md).
 Sources: ST RM0399, Infineon XMC4700/4800 datasheet + reference manual,
 NXP i.MX 7Dual RM (IMX7DRM), Intel Cyclone V HPS TRM, SOPHGO SG2000 TRM
-(English version exists). Counts at IP-instance granularity; **pin-level
+(English version exists). The RTD1619B has **no public TRM** — its entry
+below is mined from the Realtek vendor device tree and the board
+schematic instead, and is marked accordingly. Counts at IP-instance granularity; **pin-level
 and instance-count facts get re-verified at bring-up** (project rule —
 datasheet recollections have burned us before).
 
@@ -43,6 +45,48 @@ Status: ✅ ThyraOS driver exists (STM32H7 family), ⬜ none yet, — absent.
 
 (Note: EtherCAT is XMC4800-only — our XMC4700 does not have it.)
 
+## Realtek RTD1619B (XpressReal T3)
+
+No public TRM. Addresses and interrupt numbers below come from the
+Realtek vendor device tree (`rtd-16xx.dtsi`, RTD1619 — the closest
+published sibling), cross-checked against mainline `rtd16xx.dtsi` and,
+where noted, verified on the board itself. **Treat as inferred until
+each is exercised.**
+
+SPI numbers are the GIC INTID (device-tree `GIC_SPI n` + 32).
+
+| block | base | INTID | compatible | notes |
+| --- | --- | --- | --- | --- |
+| GIC v3 | `0xff10_0000` D / `0xff14_0000` R | — | `arm,gic-v3` | **verified** — drives our tick |
+| UART0 | `0x9800_7800` | 100 | `snps,dw-apb-uart` | **verified** — our console, `reg_shift 2`, 27 MHz |
+| UART1 | `0x9801_b200` | 121 | `snps,dw-apb-uart` | same IP as UART0 |
+| UART2 | `0x9801_b400` | 122 | `snps,dw-apb-uart` | same IP as UART0 |
+| GPIO (ISO) | `0x9800_7100` (+`0x9800_7000` ISO_SYS) | mux 51/52 | `realtek,rtk16xx-iso-gpio-irq-mux` | 86 pins, ranges into pinctrl |
+| pin mux | `0x9804_e000` | 72 | `realtek,rtk16xx-pinctrl` | |
+| IRQ mux | `0x9801_b000` | 72, 73 | `Realtek,rtk-irq-mux` | **many peripherals hang off this, not the GIC** |
+| I2C ×5 | `…7d00`, `…7c00`, `9801_b900/ba00/bb00` | via IRQ mux | `Realtek,rtk-i2c` | I2C0 on GPIO_12/13 |
+| SPI | `0x9801_bd00` | — | `Realtek,rtk-dw-apb-ssi` | Designware APB SSI |
+| PWM | `0x9800_70d0` | — | `Realtek,rtd1295-pwm` | 4 channels muxed on GPIOs |
+| thermal | `0x9801_db00` | — | `realtek,rtd16xx-thermal-sensor` | die temperature |
+| eMMC | `0x9801_2000` | 74 | `Realtek,rtk1295-emmc` | holds FydeOS |
+| SD | `0x9801_0400` | 76 | `Realtek,rtk1295-sdmmc` | |
+| SDIO | `0x9801_0a00` | 77 | `Realtek,rtk1295-sdio` | |
+| Ethernet | `0x9801_6000` | 54 | `Realtek,r8168` | GbE |
+| hw semaphore | `0x9801_a000` | 68 | `realtek,sb2-sem` | useful for SMP |
+| message digest | `0x9800_b000` | 70 | `realtek,md` | hash engine |
+| security engine | `0x9800_c000` | 52 | `realtek,se` | crypto |
+| clock / reset | `0x9800_0000` (+gates `…0050`–`…005c`) | — | `realtek,clock-controller` | |
+| power domain | `0x9800_7000` | — | `realtek,rtd16xx-power-controller` | |
+| JPEG / VE1 | `0x9803_e000` / `0x9804_0000` | 84 / 85 | Realtek | |
+| GPU | `0x981d_0000` | — | `arm,mali-midgard` | |
+
+Board-level, from the schematic (`doc/XpressReal_V1.2.pdf`): **LED1**
+(green) and **LED2** (blue) with 4.7k pull-ups, a user key labelled
+`Install/User_KEY` on **GPIO_26**, Ethernet LEDs on GPIO_14/15/23, a
+2.54 mm 40-pin header, MIPI-DSI, mini-PCIe, SDIO WiFi and micro-SD. The
+GPIO driving LED1/LED2 is not recoverable from the flattened schematic —
+get it from the board device tree before writing an `led` command.
+
 ## Board-level devices (beyond the SoC)
 
 - **STM32H745I-DISCO**: WM8994 codec + FT5336 touch (I2C4 ✅ scanned),
@@ -55,6 +99,10 @@ Status: ✅ ThyraOS driver exists (STM32H7 family), ⬜ none yet, — absent.
 - **Chameleon96**: Cyclone V SE (5CSEBA6), 512MB DDR3, µSD boot,
   WiFi/BT module, HDMI out driven through the FPGA fabric, 96Boards
   CE connectors. (Module/HDMI-tx part numbers: verify at bring-up.)
+- **XpressReal T3**: RTD1619B (4× Cortex-A55 @ 1500 MHz per `bdinfo`),
+  2 GiB DDR (2666/3201 MT/s dual channel, 3.9 GiB effective), eMMC with
+  FydeOS, µSD, GbE, mini-PCIe, SDIO WiFi, MIPI-DSI, 40-pin header,
+  console UART0 at **460800** on header pins 8/10.
 - **MilkV DuoS**: 512MB DDR3 SiP, eMMC 8GB / µSD, 100M Ethernet jack,
   WiFi6/BT5 module on SDIO, USB2 host, 2× MIPI CSI, MIPI DSI, GPIO
   headers. Big-core A53/C906 selection via boot switch.
