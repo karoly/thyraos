@@ -71,6 +71,7 @@ dependencies = [
 name = "board-xpressreal-t3"
 version = "0.1.0"
 dependencies = [
+ "thyra-drivers",
  "thyra-hal",
 ]
 

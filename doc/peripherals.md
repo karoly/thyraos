@@ -68,7 +68,7 @@ SPI numbers are the GIC INTID (device-tree `GIC_SPI n` + 32).
 | UART0 | `0x9800_7800` | 100 | `snps,dw-apb-uart` | **verified** — our console, `reg_shift 2`, 27 MHz |
 | UART1 | `0x9801_b200` | 121 | `snps,dw-apb-uart` | same IP as UART0 |
 | UART2 | `0x9801_b400` | 122 | `snps,dw-apb-uart` | same IP as UART0 |
-| GPIO (ISO) | `0x9800_7100` (+`0x9800_7000` ISO_SYS) | mux 51/52 | `realtek,rtk16xx-iso-gpio-irq-mux` | 86 pins, ranges into pinctrl |
+| GPIO (ISO) | `0x9800_7100` | mux 19/20 | `realtek,rtd1619b-iso-gpio` | **verified** — 82 pins, three banks of 32 |
 | pin mux | `0x9804_e000` | 72 | `realtek,rtk16xx-pinctrl` | |
 | IRQ mux | `0x9801_b000` | 72, 73 | `Realtek,rtk-irq-mux` | **many peripherals hang off this, not the GIC** |
 | I2C ×5 | `…7d00`, `…7c00`, `9801_b900/ba00/bb00` | via IRQ mux | `Realtek,rtk-i2c` | I2C0 on GPIO_12/13 |

@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 thyra-hal = { path = "../../../hal" }
+thyra-drivers = { path = "../../../drivers" }

@@ -27,6 +27,10 @@ sets up its **own MMU**.
 | PSCI | 1.0, conduit `smc` | vendor DT |
 | SCPU wrapper | `0x9801_d000` | `rtd16xxb.dtsi` `syscon@1d000` on rbus `0x9800_0000` |
 | thermal | `0x9801_db00` | `thermal-sensor@b00` in the wrapper; reads 48.6 °C |
+| ISO GPIO | `0x9800_7100` | `gpio@100` in `iso`; 82 pins, three banks of 32 |
+| LED1 / LED2 | GPIO 62 / GPIO 47 | board DT `pwr-led` / `ssd-led` |
+| User_KEY | GPIO 26 | board DT `gpio-keys` |
+| DRAM | 6 banks, 3.95 GiB usable, LPDDR4 2666/3201 MT/s | `bdinfo`, U-Boot banner, schematic p.05 |
 
 Authoritative source for this SoC is the board's own vendor kernel,
 <https://github.com/XpressReal/linux>: `rtd16xxb.dtsi`,
@@ -81,6 +85,11 @@ register the kernel writes redirects to its EL2 equivalent.
 - **Install exception vectors before the interrupt controller.**
   `init_cpu()` is separate from `init_irqs_and_timer*` so faults report
   themselves during bring-up.
+- **Board-level polarity is not in the device tree.** LED2 and User_KEY
+  are both active-low on hardware, while the DT marks them
+  `GPIO_ACTIVE_HIGH` — that flag describes the SoC-side net, and LED2
+  reaches its LED through an inverting transistor (Q4) while User_KEY is
+  biased high and switches to ground. Verify polarity on the board.
 - The USB-serial adapter's device node changes across a board power cycle;
   address it by `/dev/serial/by-id/...`.
 
@@ -88,8 +97,7 @@ register the kernel writes redirects to its EL2 equivalent.
 
 - [x] EL2/VHE boot, own MMU, GICv3, preemptive shell at 100 Hz
 - [x] die temperature (`temp`)
-- [ ] GPIO — LED1/LED2 and `Install/User_KEY` on GPIO_26 exist per the
-      schematic; take the pin mapping from `rtd1619b-bleedingedge.dtsi`
-- [ ] `lsmem` data — six DRAM banks known from `bdinfo`
+- [x] GPIO — `led` and `button` over the shared board contract
+- [x] `lsmem` — six DRAM banks
 - [ ] `lscore` measured column: the PMU cycle counter reads 0 here
 - [ ] SMP across the 4 cores via PSCI (`smc`)

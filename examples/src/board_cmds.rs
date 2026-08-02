@@ -1,9 +1,9 @@
 //! Board-device shell commands: `led` and `button`.
 //!
-//! Written against the board contract (`take_led_green`, `take_led_red`,
-//! `take_user_button` — see `bsp/current/src/lib.rs`), so any board that
-//! follows it gets these commands by enabling the `board-devices`
-//! feature. Devices are claimed lazily on first use and then owned by
+//! Written against the board contract (`take_led`, `take_button`,
+//! `LED_NAMES`, `BUTTON_NAMES` — see `bsp/current/src/lib.rs`), so any
+//! board that follows it gets these commands by enabling the
+//! `board-devices` feature. Devices are claimed lazily on first use and then owned by
 //! the shell, which is why an example that also wants the LEDs (like
 //! `hal-demo`) is a separate image.
 
@@ -15,6 +15,8 @@ use thyra_kernel::sync::Mutex;
 use thyra_drivers::stm32h7::board_devices::{Button, Led};
 #[cfg(feature = "xmc4-bench")]
 use thyra_drivers::xmc4::board_devices::{Button, Led};
+#[cfg(feature = "rtd16xx-bench")]
+use thyra_drivers::rtd16xx::board_devices::{Button, Led};
 
 // Devices are addressed by index or by their SILKSCREEN label (the board
 // crate owns both) — never by colour, which nobody can verify from code.

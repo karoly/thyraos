@@ -37,6 +37,8 @@ fn input_pump() {
 }
 
 fn platform_tasks() {
+    // SAFETY: once, before any LED or button is bound.
+    unsafe { thyra_drivers::rtd16xx::board_devices::init(board::GPIO.base) };
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
 }
 
