@@ -67,15 +67,22 @@ pub fn park() -> ! {
 /// ecall returns an error and we park rather than pretend.
 pub fn reboot() -> ! {
     #[cfg(target_arch = "riscv64")]
-    unsafe {
-        core::arch::asm!(
-            "ecall",
-            in("a7") 0x5352_5354usize, // EID: SRST
-            in("a6") 0usize,           // FID: system_reset
-            in("a0") 1usize,           // cold reboot
-            in("a1") 0usize,           // reason: none
-            options(nostack)
-        );
+    {
+        // On success this never returns. SRST is an *optional* extension:
+        // QEMU's OpenSBI has it, the SG2000's build does not, so a return
+        // means "unsupported" and we say so instead of parking silently.
+        let err: isize;
+        unsafe {
+            core::arch::asm!(
+                "ecall",
+                inlateout("a0") 1usize => err, // cold reboot -> error code
+                in("a1") 0usize,               // reason: none
+                in("a6") 0usize,               // FID: system_reset
+                in("a7") 0x5352_5354usize,     // EID: SRST
+                options(nostack)
+            );
+        }
+        thyra_kernel::kprintln!("reboot: SBI SRST unavailable (error {err}) — halting instead");
     }
     park()
 }

@@ -63,15 +63,62 @@ To make it permanent later, `setenv bootcmd` to those two commands and
 | CLINT | `0x7400_0000` | SG2000 DT |
 | load address | `0x8020_0000` (OpenSBI owns the 2 MiB below) | boot layout |
 
+| DRAM | 512 MB, DDR3-1866 | FSBL prints `DDR3-4G-BGA` / `Data rate=1866` |
+| C906 clock | 1000 MHz declared, **1050 MHz measured** | `lscore` |
+
 **VERIFY at bring-up**: the UART0 PLIC source number (44 is the current
 guess) — it only matters once interrupt-driven RX replaces the polling
 pump.
 
+## Gotchas found on silicon
+
+- **U-Boot's prompt is `cv181x_c906#`**, not `=>`. Anything that catches
+  the prompt has to match it, or it will sit *at* U-Boot deciding it
+  failed. Interrupt autoboot by hammering **CR**: it stops the countdown,
+  re-prints the prompt so the catch is detectable, and leaves no junk on
+  the command line.
+- **`go` calls the image as `entry(argc, argv)`**, not with OpenSBI's
+  `(hartid, dtb)` pair that `boot.s` documents and that QEMU's direct
+  `-kernel` entry really does provide. `a1` is an argument vector, so the
+  platform reports no DTB rather than a plausible-looking junk pointer.
+  A real one means asking U-Boot for `fdtcontroladdr`.
+- **SBI SRST is not implemented** by this board's OpenSBI, so `reboot`
+  cannot reset the SoC — the ecall returns an error and we say so instead
+  of parking silently. It works in QEMU, so this only appears on silicon.
+- **`lscore` measures 1050 MHz where the datasheet says 1000.** The
+  measurement is cycles-per-`time`-tick, so it is only as good as the
+  25 MHz timebase constant; either the core runs slightly fast or the
+  timebase is not exactly 25 MHz. Worth resolving against the TRM — but
+  it is exactly the kind of discrepancy a hardcoded constant hides.
+
+## Recovering a board with no bootable media
+
+A Duo S with the eMMC variant ships **blank**, so the ROM prints
+`PARAM1 magic (0x0)`, `Boot failed (8)` and watchdog-resets forever. That
+is expected, not a fault. Two things make USB recovery work on Linux:
+
+- **Stop ModemManager** (`sudo systemctl stop ModemManager`). The ROM's
+  download port advertises itself as `Abstract (modem)/AT-commands`, so
+  ModemManager probes it and eats the replies — writes succeed, reads
+  time out.
+- **Pull both cables** to power-cycle. A USB-TTL adapter back-feeds the
+  board through its TX line, so unplugging only the board's USB-C does
+  not actually reset the SoC.
+
+`sg_boot` (Rust, talks to the CVITek mask ROM over CDC-ACM) gets as far
+as running the vendor FSBL and initialising DDR, but its `run` describes
+the whole file as BL2 — right for a raw bt0, wrong for a `fip.bin`, whose
+own header says BL2 is only 33 KB of 415 KB. The remaining stages are
+listed in param2 (`CVLD02`) as `{checksum, offset, size, load_addr}`
+records, which is more reliable than parsing the console: two cores share
+the UART and interleave their output mid-request.
+
 ## Status
 
 - [x] board + platform crates, image build via `cargo xtask run duos`
-- [ ] first boot on hardware (shell prompt over UART0)
+- [x] **first boot on hardware** — shell over UART0, preemptive 100 Hz
+      scheduling on the C906, `arch/riscv64` unchanged from QEMU
 - [ ] PLIC driver + `kernel::irq::register` for interrupt-driven RX
-- [ ] runtime FDT parsing (U-Boot passes a DTB in `a1`; `BootInfo::dtb`
-      already carries it) into `hal::dt` nodes
+- [ ] runtime FDT parsing into `hal::dt` nodes — note `go` does *not*
+      hand us a DTB (see gotchas); get one via `fdtcontroladdr`
 - [ ] SD/eMMC, Ethernet, WiFi/BT over SDIO

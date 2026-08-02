@@ -19,9 +19,10 @@ Principles, learned the hard way on the H745:
   with command registry (incl. cross-core sessions). `lscore` reports
   the SoC's cores with their clock **measured** against a core-independent
   reference, `lsmem` the memory map, `reboot` a per-platform SoC reset.
-- Architectures: armv8-a (aarch64, QEMU), riscv64 (QEMU), armv7e-m
-  (STM32H745, hardware-verified end to end at 400 MHz dual-core),
-  armv7-a (i.MX7D Cortex-A7, hardware-verified).
+- Architectures: armv8-a (aarch64, QEMU), armv7e-m (STM32H745,
+  hardware-verified end to end at 400 MHz dual-core), armv7-a (i.MX7D
+  Cortex-A7, hardware-verified), riscv64 (QEMU virt *and* SG2000 C906 —
+  one crate, hardware-verified).
 - Drivers (stm32h7): GPIO, EXTI, USART, RNG, ADC, TIM, I2C, CRC, DMA —
   all silicon-verified; SPI awaiting a bus device.
 
@@ -46,12 +47,20 @@ probe-rs instead of ST-LINK mass storage).
 
 Deliverable: shell prompt + `temp`-class driver bench on the Relax Kit.
 
-## Phase P2 — MilkV DuoS: RISC-V on silicon (the keystone) — IN PROGRESS
+## Phase P2 — MilkV DuoS: RISC-V on silicon (the keystone) ✅ DONE
 
-Board and platform crates are in (`bsp/milkv-duos/`), image builds with
-`cargo xtask run duos`. The SoC boots OpenSBI → U-Boot → S-mode, which is
-exactly the QEMU `virt` contract, so `arch/riscv64` needed no changes.
-Awaiting first hardware boot; then PLIC + runtime FDT parsing.
+Shell running on a T-Head C906 over UART0, preemptive 100 Hz scheduling,
+`arch/riscv64` **unchanged** from the QEMU port — the SoC boots OpenSBI →
+U-Boot → S-mode, exactly the QEMU `virt` contract, and the SBI/S-mode
+abstraction held on first contact with silicon.
+
+`lscore` measures the C906 at 1050 MHz against a declared 1000 — the kind
+of gap a hardcoded constant hides. Gotchas (U-Boot's `cv181x_c906#`
+prompt, `go` not passing a DTB, SBI SRST missing so `reboot` cannot reset
+this SoC, and USB recovery for a blank-eMMC board) are in
+[bsp/milkv-duos/README.md](bsp/milkv-duos/README.md).
+
+Follow-ups: PLIC driver + interrupt-driven RX, runtime FDT parsing.
 
 ### Original plan
 
