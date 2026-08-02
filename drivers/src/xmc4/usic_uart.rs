@@ -19,6 +19,10 @@ const FDR: usize = 0x010;
 const BRG: usize = 0x014;
 const INPR: usize = 0x018;
 const DX0CR: usize = 0x01C;
+const TBCTR: usize = 0x064;
+const RBCTR: usize = 0x068;
+const OUTR: usize = 0x09C;
+const TRBSR: usize = 0x060;
 const SCTR: usize = 0x034;
 const TCSR: usize = 0x038;
 const PCR: usize = 0x03C;
@@ -86,6 +90,22 @@ impl UsicUart {
         }
     }
 
+    /// Enable a 16-entry receive FIFO (buffer entries 0..15). Without it
+    /// the channel holds a single byte, and anything typed while the
+    /// console prints (interrupts masked) is lost.
+    pub fn enable_rx_fifo(&self) {
+        unsafe {
+            // RBCTR: SIZE=4 (16 entries), DPTR=0, LIMIT=0 (event per byte),
+            // LOF=1 (event when filling level exceeds LIMIT), SRBTEN.
+            write_volatile(
+                self.reg(RBCTR),
+                (4 << 24) | (0 << 0) | (0 << 8) | (1 << 28) | (1 << 30),
+            );
+            // Transmit stays unbuffered: SIZE=0 disables the TX FIFO.
+            write_volatile(self.reg(TBCTR), 0);
+        }
+    }
+
     /// Route receive events to service-request line 0 and enable them, so
     /// a byte wakes an interrupt instead of waiting for the next poll
     /// (the USIC's receive buffer is 1-2 bytes deep — polling at tick rate
@@ -114,6 +134,16 @@ impl SerialTx for UsicUart {
 impl SerialRx for UsicUart {
     fn read_byte(&mut self) -> Option<u8> {
         unsafe {
+            // With the FIFO enabled, RNEMPTY (TRBSR bit 3) is the truth and
+            // data comes from OUTR; without it, fall back to the PSR flags
+            // and RBUF.
+            if read_volatile(self.reg(RBCTR)) >> 24 & 0x7 != 0 {
+                if read_volatile(self.reg(TRBSR)) & (1 << 3) != 0 {
+                    write_volatile(self.reg(PSCR), PSR_RX_FLAGS);
+                    return Some(read_volatile(self.reg(OUTR)) as u8);
+                }
+                return None;
+            }
             if read_volatile(self.reg(PSR)) & PSR_RX_FLAGS != 0 {
                 write_volatile(self.reg(PSCR), PSR_RX_FLAGS);
                 Some(read_volatile(self.reg(RBUF)) as u8)

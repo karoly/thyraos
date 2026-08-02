@@ -9,7 +9,10 @@
 #![no_std]
 #![no_main]
 
+mod clocks;
+
 use core::ptr::write_volatile;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use board_xmc4700_relax as board;
 use thyra_drivers::xmc4::{gpio, scu, usic_uart::UsicUart};
@@ -17,6 +20,10 @@ use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;
 
 const BAUD: u32 = 115_200;
+
+/// Actual CPU/peripheral clock: 144 MHz once the PLL is up, else the
+/// board's measured boot clock.
+static CPU_HZ: AtomicU32 = AtomicU32::new(board::PERIPH_HZ);
 
 static mut UART: UsicUart = unsafe { UsicUart::new(0x4003_0000) };
 
@@ -31,7 +38,7 @@ fn console_init() {
     gpio::Pin::from_ref(board::CONSOLE_RX).set_mode(gpio::Mode::InputTristate);
     unsafe {
         (*core::ptr::addr_of_mut!(UART)).init(
-            board::CONSOLE.mmio.clock_hz,
+            CPU_HZ.load(Ordering::Relaxed),
             BAUD,
             board::CONSOLE_DX0_SOURCE,
         );
@@ -53,9 +60,12 @@ fn usic_rx_irq() {
 fn platform_tasks() {}
 
 fn irq_init() {
-    thyra_arch_armv7em::init_irqs_and_timer(board::PERIPH_HZ);
+    thyra_arch_armv7em::init_irqs_and_timer(CPU_HZ.load(Ordering::Relaxed));
     // SAFETY: console UART is initialized by now.
-    unsafe { (*core::ptr::addr_of_mut!(UART)).enable_rx_interrupt() };
+    unsafe {
+        (*core::ptr::addr_of_mut!(UART)).enable_rx_fifo();
+        (*core::ptr::addr_of_mut!(UART)).enable_rx_interrupt();
+    }
     thyra_kernel::irq::register(USIC0_SR0_IRQ, usic_rx_irq);
 }
 
@@ -72,9 +82,18 @@ compile_error!("build through `cargo xtask` (or enable the `application` feature
 extern "C" fn kmain() -> ! {
     // The boot ROM leaves VTOR at its own table; point it at ours.
     unsafe { write_volatile(0xE000_ED08 as *mut u32, 0x0800_0000) };
+    let pll = clocks::init();
+    if let Some(hz) = pll {
+        CPU_HZ.store(hz, Ordering::Relaxed);
+    }
     console_init();
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
+    thyra_kernel::kprintln!(
+        "clocks: cpu {} MHz{}",
+        CPU_HZ.load(Ordering::Relaxed) / 1_000_000,
+        if pll.is_none() { " (PLL bring-up failed — boot clock)" } else { "" }
+    );
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",
         platform: "xmc4700-relax",

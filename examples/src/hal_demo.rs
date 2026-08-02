@@ -59,7 +59,37 @@ mod hw {
     }
 }
 
-#[cfg(not(feature = "stm32h7-bench"))]
+#[cfg(feature = "xmc4-bench")]
+mod xmc_hw {
+    use super::*;
+    use board_current as board;
+
+    #[task(prio = 2, stack = 4096, on = core(0))]
+    pub fn blinky() {
+        let mut led = board::take_led_green().unwrap();
+        let mut every = Periodic::every_ms(250);
+        loop {
+            every.wait();
+            led.toggle();
+        }
+    }
+
+    #[task(prio = 2, stack = 8192, on = core(0))]
+    pub fn button() {
+        let btn = board::take_user_button().unwrap();
+        let mut led = board::take_led_red().unwrap();
+        let mut count = 0u32;
+        kprintln!("[button] press the USER button (BUTTON1)");
+        loop {
+            btn.wait_press(); // polled at tick rate (ERU upgrade pending)
+            count += 1;
+            led.toggle();
+            kprintln!("[button] press #{count}");
+        }
+    }
+}
+
+#[cfg(not(any(feature = "stm32h7-bench", feature = "xmc4-bench")))]
 #[task(prio = 2, stack = 4096)]
 fn hal_demo_note() {
     kprintln!("hal demo: drives STM32H745I-DISCO LEDs/button/RNG — run it on the board");

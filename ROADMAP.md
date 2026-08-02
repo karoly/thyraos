@@ -25,9 +25,11 @@ Principles, learned the hard way on the H745:
 ## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
 
 Shell running on silicon over the on-board J-Link VCP (115200 8N1), zero
-kernel changes. Follow-ups: explicit PLL clock bring-up (144 MHz) to
-replace the measured 36.6 MHz constant, USIC receive FIFO, ERU-based
-button interrupts, then the XMC driver wave (CCU4 timers, VADC, CAN).
+kernel changes. Parity with the STM32H745 port reached: explicit 144 MHz
+PLL bring-up, USIC receive FIFO, and a driver bench (CCU4 µs timebase,
+FCE CRC-32, die-temperature sensor) behind the same shell commands.
+Follow-ups: ERU pin interrupts (replacing the polled button), VADC,
+GPDMA, then CAN/Ethernet.
 
 ### Original plan
 

@@ -146,10 +146,12 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
             // Demo instead of the user's app: swap the application feature.
             c.args(["--no-default-features", "-F", "examples"]);
             c.args(["-F", &format!("thyra-examples/{e}")]);
-            if matches!(p.run, Run::DiscoFlash) {
-                // STM32H7-silicon test benches only exist on the DISCO.
-                c.args(["-F", "thyra-examples/stm32h7-bench"]);
-            }
+            // Silicon-specific benches: each board asks for its own.
+            match p.run {
+                Run::DiscoFlash => c.args(["-F", "thyra-examples/stm32h7-bench"]),
+                Run::Probe { .. } => c.args(["-F", "thyra-examples/xmc4-bench"]),
+                _ => &mut c,
+            };
         }
         if release {
             c.arg("--release");

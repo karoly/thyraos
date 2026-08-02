@@ -203,6 +203,50 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
     }
 });
 
+// ---- XMC4 driver test bench ------------------------------------------------
+
+#[cfg(feature = "xmc4-bench")]
+mod xmc_hw {
+    use super::*;
+    use board_current as board;
+    use thyra_drivers::xmc4::{ccu4, dts, fce};
+
+    thyra_kernel::command!("temp", "die temperature (SCU DTS)", |_| {
+        match dts::measure() {
+            None => kprintln!("dts: measurement timeout"),
+            Some((raw, approx_c)) => kprintln!(
+                "die temperature ~{approx_c} degC (raw {raw}; nominal transfer \
+                 function, no per-device calibration on this part)"
+            ),
+        }
+    });
+
+    thyra_kernel::command!("now", "microsecond timebase (CCU4)", |_| {
+        static INIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if !INIT.swap(true, core::sync::atomic::Ordering::AcqRel) {
+            ccu4::micros_init(board::PERIPH_HZ);
+        }
+        kprintln!("micros: {}", ccu4::micros());
+    });
+
+    thyra_kernel::command!("crc", "hardware CRC vs soft cross-check (FCE)", |_| {
+        let mut c = fce::Crc::new();
+        let data = [0x12345678u32, 0x9ABCDEF0, 0xDEADBEEF, 0xC0FFEE00];
+        let hw = c.checksum(&data);
+        let mut sw: u32 = 0xFFFF_FFFF;
+        for &w in &data {
+            sw ^= w;
+            for _ in 0..32 {
+                sw = if sw & 0x8000_0000 != 0 { (sw << 1) ^ 0x04C1_1DB7 } else { sw << 1 };
+            }
+        }
+        kprintln!(
+            "crc32 hw {hw:#010x}, soft {sw:#010x} — {}",
+            if hw == sw { "MATCH" } else { "MISMATCH" }
+        );
+    });
+}
+
 // ---- STM32H7 driver test bench ---------------------------------------------
 
 #[cfg(feature = "stm32h7-bench")]
