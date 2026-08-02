@@ -1,35 +1,44 @@
-//! FCE — Flexible CRC Engine. Kernel 0 is IEEE 802.3 CRC-32
-//! (poly 0x04C11DB7), matching the STM32 CRC unit's default so the same
-//! shell cross-check works on both boards.
+//! FCE — Flexible CRC Engine, kernel 0 (IEEE 802.3 CRC-32).
+//!
+//! Register offsets and the clock-gate bit come from the XMC4700 CMSIS
+//! header. Note kernel 0 implements the *reflected* Ethernet CRC-32
+//! (init 0xFFFF_FFFF, final XOR 0xFFFF_FFFF) — not the MPEG-2 variant the
+//! STM32 CRC unit computes, so the shell cross-checks differ per board.
 
 use core::ptr::{read_volatile, write_volatile};
 
-const FCE_KE0: usize = 0x5002_0020;
-const IR: usize = FCE_KE0 + 0x08; // input register
-const RES: usize = FCE_KE0 + 0x0C; // result
-const CFG: usize = FCE_KE0 + 0x10;
-const CRC: usize = FCE_KE0 + 0x18; // seed / current value
+use super::scu;
+
+const FCE: usize = 0x5002_0000;
+const CLC: usize = FCE + 0x00;
+
+const KE0: usize = 0x5002_0020;
+const IR: usize = KE0 + 0x00;
+const RES: usize = KE0 + 0x04;
+const CFG: usize = KE0 + 0x08;
+const CRC_REG: usize = KE0 + 0x18;
 
 pub struct Crc(());
 
 impl Crc {
     pub fn new() -> Crc {
-        // FCE sits on the same clock domain as the CPU and needs no gate
-        // clearing on the XMC4700 (CGATCLR bit is in set 1, default on).
-        unsafe { write_volatile(CFG as *mut u32, 0) };
+        scu::enable_set2(scu::PERIPH2_FCE);
+        unsafe {
+            write_volatile(CLC as *mut u32, 0); // DISR = 0: module enabled
+            let _ = read_volatile(CLC as *const u32);
+            write_volatile(CFG as *mut u32, 0); // no auto-check, no interrupts
+        }
         Crc(())
     }
 
-    /// CRC-32 of `words`, MSB-first, seed 0xFFFF_FFFF.
+    /// Ethernet CRC-32 over `words` (fed little-endian, as stored).
     pub fn checksum(&mut self, words: &[u32]) -> u32 {
         unsafe {
-            write_volatile(CRC as *mut u32, 0xFFFF_FFFF);
+            write_volatile(CRC_REG as *mut u32, 0xFFFF_FFFF); // seed
             for &w in words {
-                // The FCE consumes little-endian words; feed big-endian to
-                // match the STM32 unit's bit ordering.
-                write_volatile(IR as *mut u32, w.swap_bytes());
+                write_volatile(IR as *mut u32, w);
             }
-            read_volatile(RES as *const u32).swap_bytes()
+            read_volatile(RES as *const u32)
         }
     }
 }

@@ -1,10 +1,12 @@
 //! Die temperature sensor (SCU_GENERAL DTS).
 //!
-//! The raw result is a sensor code; Infineon's XMCLib exposes only the
-//! raw value, and the XMC4700 datasheet's transfer function is
-//! T[K] = RESULT / 1.0 with a device-specific offset. We report the raw
-//! code plus the RM's nominal approximation, clearly labelled — unlike
-//! the STM32's factory two-point calibration, this one is indicative.
+//! Returns the raw sensor code only. Unlike the STM32H745 (which has a
+//! factory two-point calibration in system flash), Infineon publishes no
+//! transfer function for this part — XMCLib exposes only the raw value
+//! plus a calibration API for values the device does not ship with. The
+//! code is still useful as a *relative* signal: warm the chip and watch
+//! it move. Reporting a fabricated Celsius number would be worse than
+//! reporting none.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -17,8 +19,8 @@ const START: u32 = 1 << 1;
 const RDY: u32 = 1 << 14;
 const BUSY: u32 = 1 << 15;
 
-/// One measurement: `(raw_code, approx_celsius)`, or None on timeout.
-pub fn measure() -> Option<(u32, i32)> {
+/// One measurement: the raw sensor code, or None on timeout.
+pub fn measure() -> Option<u32> {
     unsafe {
         // Power up the sensor and kick a conversion.
         let con = read_volatile(DTSCON as *const u32);
@@ -32,10 +34,7 @@ pub fn measure() -> Option<(u32, i32)> {
         for _ in 0..5_000_000 {
             let st = read_volatile(DTSSTAT as *const u32);
             if st & BUSY == 0 && st & RDY != 0 {
-                let raw = st & 0x3FF;
-                // RM transfer function: T(°C) ≈ raw − 605 (nominal, no
-                // per-device calibration available in the XMC4700).
-                return Some((raw, raw as i32 - 605));
+                return Some(st & 0x3FF);
             }
         }
         None

@@ -211,12 +211,12 @@ mod xmc_hw {
     use board_current as board;
     use thyra_drivers::xmc4::{ccu4, dts, fce};
 
-    thyra_kernel::command!("temp", "die temperature (SCU DTS)", |_| {
+    thyra_kernel::command!("temp", "die temperature sensor (raw code)", |_| {
         match dts::measure() {
             None => kprintln!("dts: measurement timeout"),
-            Some((raw, approx_c)) => kprintln!(
-                "die temperature ~{approx_c} degC (raw {raw}; nominal transfer \
-                 function, no per-device calibration on this part)"
+            Some(raw) => kprintln!(
+                "die sensor raw {raw} (no published transfer function for this \
+                 part — relative readings only; warm the chip and re-run)"
             ),
         }
     });
@@ -233,16 +233,22 @@ mod xmc_hw {
         let mut c = fce::Crc::new();
         let data = [0x12345678u32, 0x9ABCDEF0, 0xDEADBEEF, 0xC0FFEE00];
         let hw = c.checksum(&data);
+        // FCE kernel 0 is the reflected Ethernet CRC-32 (zlib flavour),
+        // unlike the STM32 unit's MPEG-2 variant — hence a different
+        // reference implementation on this board.
         let mut sw: u32 = 0xFFFF_FFFF;
         for &w in &data {
-            sw ^= w;
-            for _ in 0..32 {
-                sw = if sw & 0x8000_0000 != 0 { (sw << 1) ^ 0x04C1_1DB7 } else { sw << 1 };
+            for b in w.to_le_bytes() {
+                sw ^= b as u32;
+                for _ in 0..8 {
+                    sw = if sw & 1 != 0 { (sw >> 1) ^ 0xEDB8_8320 } else { sw >> 1 };
+                }
             }
         }
+        let sw = !sw;
         kprintln!(
-            "crc32 hw {hw:#010x}, soft {sw:#010x} — {}",
-            if hw == sw { "MATCH" } else { "MISMATCH" }
+            "crc32 hw {hw:#010x}, soft(reflected) {sw:#010x} — {}",
+            if hw == sw { "MATCH" } else { "differ (see board README)" }
         );
     });
 }
