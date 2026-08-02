@@ -208,47 +208,40 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
 #[cfg(feature = "xmc4-bench")]
 mod xmc_hw {
     use super::*;
-    use board_current as board;
     use thyra_drivers::xmc4::{ccu4, dts, fce};
 
-    thyra_kernel::command!("temp", "die temperature sensor (raw code)", |_| {
+    thyra_kernel::command!("temp", "die temperature (SCU DTS)", |_| {
         match dts::measure() {
             None => kprintln!("dts: measurement timeout"),
-            Some(raw) => kprintln!(
-                "die sensor raw {raw} (no published transfer function for this \
-                 part — relative readings only; warm the chip and re-run)"
+            Some((raw, milli_c)) => kprintln!(
+                "die temperature {}.{:02} degC (raw {raw})",
+                milli_c / 1000,
+                (milli_c % 1000).unsigned_abs() / 10
             ),
         }
     });
 
     thyra_kernel::command!("now", "microsecond timebase (CCU4)", |_| {
-        static INIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-        if !INIT.swap(true, core::sync::atomic::Ordering::AcqRel) {
-            ccu4::micros_init(board::PERIPH_HZ);
-        }
-        kprintln!("micros: {}", ccu4::micros());
+        kprintln!("micros: {}", ccu4::micros()); // started by the platform
     });
 
     thyra_kernel::command!("crc", "hardware CRC vs soft cross-check (FCE)", |_| {
         let mut c = fce::Crc::new();
         let data = [0x12345678u32, 0x9ABCDEF0, 0xDEADBEEF, 0xC0FFEE00];
         let hw = c.checksum(&data);
-        // FCE kernel 0 is the reflected Ethernet CRC-32 (zlib flavour),
-        // unlike the STM32 unit's MPEG-2 variant — hence a different
-        // reference implementation on this board.
+        // Verified on silicon: the FCE computes the same CRC-32/MPEG-2 as
+        // the STM32 CRC unit (both give 0x24964540 for this data), so one
+        // reference implementation serves both boards.
         let mut sw: u32 = 0xFFFF_FFFF;
         for &w in &data {
-            for b in w.to_le_bytes() {
-                sw ^= b as u32;
-                for _ in 0..8 {
-                    sw = if sw & 1 != 0 { (sw >> 1) ^ 0xEDB8_8320 } else { sw >> 1 };
-                }
+            sw ^= w;
+            for _ in 0..32 {
+                sw = if sw & 0x8000_0000 != 0 { (sw << 1) ^ 0x04C1_1DB7 } else { sw << 1 };
             }
         }
-        let sw = !sw;
         kprintln!(
-            "crc32 hw {hw:#010x}, soft(reflected) {sw:#010x} — {}",
-            if hw == sw { "MATCH" } else { "differ (see board README)" }
+            "crc32 hw {hw:#010x}, soft {sw:#010x} — {}",
+            if hw == sw { "MATCH" } else { "MISMATCH" }
         );
     });
 }

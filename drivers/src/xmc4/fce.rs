@@ -1,9 +1,10 @@
 //! FCE — Flexible CRC Engine, kernel 0 (IEEE 802.3 CRC-32).
 //!
 //! Register offsets and the clock-gate bit come from the XMC4700 CMSIS
-//! header. Note kernel 0 implements the *reflected* Ethernet CRC-32
-//! (init 0xFFFF_FFFF, final XOR 0xFFFF_FFFF) — not the MPEG-2 variant the
-//! STM32 CRC unit computes, so the shell cross-checks differ per board.
+//! header (the gate lives in CGATCLR2, a different set from most
+//! peripherals — missing it makes every result read back as zero).
+//! Verified on silicon to produce the same CRC-32/MPEG-2 as the STM32
+//! CRC unit, so both boards share one soft cross-check.
 
 use core::ptr::{read_volatile, write_volatile};
 

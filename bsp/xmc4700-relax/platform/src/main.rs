@@ -15,7 +15,7 @@ use core::ptr::write_volatile;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use board_xmc4700_relax as board;
-use thyra_drivers::xmc4::{gpio, scu, usic_uart::UsicUart};
+use thyra_drivers::xmc4::{ccu4, gpio, scu, usic_uart::UsicUart};
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;
 
@@ -60,7 +60,9 @@ fn usic_rx_irq() {
 fn platform_tasks() {}
 
 fn irq_init() {
-    thyra_arch_armv7em::init_irqs_and_timer(CPU_HZ.load(Ordering::Relaxed));
+    let hz = CPU_HZ.load(Ordering::Relaxed);
+    ccu4::micros_init(hz); // microsecond timebase available from boot
+    thyra_arch_armv7em::init_irqs_and_timer(hz);
     // SAFETY: console UART is initialized by now.
     unsafe {
         (*core::ptr::addr_of_mut!(UART)).enable_rx_fifo();

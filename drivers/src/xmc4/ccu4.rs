@@ -10,6 +10,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::scu;
 
+/// SCU_CLK.CLKSET / CLKSTAT — the CCU *clock domain* enable, which sits
+/// above the per-peripheral gate: without CCUCEN the module is
+/// addressable but unclocked, so every register reads back 0.
+const SCU_CLKSET: usize = 0x5000_4604;
+const SCU_CLKSTAT: usize = 0x5000_4600;
+const CCUCEN: u32 = 1 << 4;
+
 const CCU40: usize = 0x4000_C000;
 const GCTRL: usize = CCU40 + 0x00;
 const GIDLC: usize = CCU40 + 0x0C; // clear slice idle (starts its clock)
@@ -30,6 +37,13 @@ static HIGH: AtomicU32 = AtomicU32::new(0);
 pub fn micros_init(module_clock_hz: u32) {
     scu::enable(scu::PERIPH_CCU40);
     unsafe {
+        // Enable the CCU clock domain and wait for it.
+        write_volatile(SCU_CLKSET as *mut u32, CCUCEN);
+        for _ in 0..100_000 {
+            if read_volatile(SCU_CLKSTAT as *const u32) & CCUCEN != 0 {
+                break;
+            }
+        }
         // Prescaler: fCCU / 2^PSC = 1 MHz (144 MHz → 2^7 = 128 → 1.125 MHz;
         // close enough for interval timing, exact for 128 MHz inputs).
         let mut psc = 0u32;
@@ -37,7 +51,10 @@ pub fn micros_init(module_clock_hz: u32) {
             psc += 1;
         }
         write_volatile(GCTRL as *mut u32, 0); // module clock = fCCU, no suspend
-        write_volatile(GIDLC as *mut u32, 1 << 0); // slice 0 out of idle
+        // CS0I: slice 0 out of idle; SPRB: start the module prescaler —
+        // without the prescaler running the slice gets no clock and TIMER
+        // stays at 0; PSIC clears the prescaler first.
+        write_volatile(GIDLC as *mut u32, (1 << 0) | (1 << 8) | (1 << 9));
         write_volatile((CC40 + 0x00) as *mut u32, 0); // INS: no external inputs
         write_volatile(TC as *mut u32, 0); // edge-aligned, continuous count
         write_volatile(PSL as *mut u32, 0);

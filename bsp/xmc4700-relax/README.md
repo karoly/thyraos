@@ -34,6 +34,16 @@ changes.
     this; their examples don't idle.)
 - **Drivers**: USIC-UART, GPIO, SCU, CCU4 (µs timebase), FCE (CRC-32),
   DTS (die temperature). Shell bench: `now`, `crc`, `temp`.
+  - CCU4 needs **two** gates: the peripheral gate (CGATCLR0) *and* the
+    CCU clock domain (`SCU_CLK.CLKSET.CCUCEN`) — without the latter every
+    register reads 0. Its slices also need the module prescaler started
+    (`GIDLC.SPRB`), not just their idle bit cleared.
+  - FCE's gate lives in **CGATCLR2** (bit 6), a different set from most
+    peripherals. It computes CRC-32/MPEG-2 — verified identical to the
+    STM32 CRC unit on the same data (0x24964540).
+  - DTS conversion is `T[°C] = (RESULT − 605) / 2.05` (datasheet V1.1
+    §3.2.5), valid with `DTSCON.BGTRIM = 8`, `REFTRIM = 4`, which the
+    driver programs. ±1 °C linearity, ±6 °C offset.
   Planned: ERU (pin interrupts, replacing the polled button), VADC,
   GPDMA, CAN, Ethernet.
 - **Unverified**: LED pins (P5.9/P5.8) and button (P15.13) come from the

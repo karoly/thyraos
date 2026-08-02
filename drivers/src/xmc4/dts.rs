@@ -1,12 +1,16 @@
 //! Die temperature sensor (SCU_GENERAL DTS).
 //!
-//! Returns the raw sensor code only. Unlike the STM32H745 (which has a
-//! factory two-point calibration in system flash), Infineon publishes no
-//! transfer function for this part — XMCLib exposes only the raw value
-//! plus a calibration API for values the device does not ship with. The
-//! code is still useful as a *relative* signal: warm the chip and watch
-//! it move. Reporting a fabricated Celsius number would be worse than
-//! reporting none.
+//! Transfer function, from the XMC4700/XMC4800 datasheet (V1.1 §3.2.5,
+//! Table 29):
+//!
+//! ```text
+//! T_DTS [°C] = (DTSSTAT.RESULT - 605) / 2.05
+//! ```
+//!
+//! valid with the calibration trims the same section specifies —
+//! `DTSCON.BGTRIM = 0x8`, `DTSCON.REFTRIM = 0x4` — which `measure`
+//! programs before converting. Accuracy per the datasheet: ±1 °C
+//! linearity, ±6 °C offset (uncalibrated part).
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -19,10 +23,19 @@ const START: u32 = 1 << 1;
 const RDY: u32 = 1 << 14;
 const BUSY: u32 = 1 << 15;
 
-/// One measurement: the raw sensor code, or None on timeout.
-pub fn measure() -> Option<u32> {
+// Datasheet calibration trims the transfer function assumes.
+const REFTRIM_POS: u32 = 17;
+const BGTRIM_POS: u32 = 20;
+
+/// One measurement: `(raw_code, milli_degrees_celsius)`, or None on
+/// timeout.
+pub fn measure() -> Option<(u32, i32)> {
     unsafe {
-        // Power up the sensor and kick a conversion.
+        // Program the datasheet trims and power the sensor up.
+        write_volatile(
+            DTSCON as *mut u32,
+            (4 << REFTRIM_POS) | (8 << BGTRIM_POS),
+        );
         let con = read_volatile(DTSCON as *const u32);
         write_volatile(DTSCON as *mut u32, con & !PWD);
         for _ in 0..100_000 {
@@ -34,7 +47,11 @@ pub fn measure() -> Option<u32> {
         for _ in 0..5_000_000 {
             let st = read_volatile(DTSSTAT as *const u32);
             if st & BUSY == 0 && st & RDY != 0 {
-                return Some(st & 0x3FF);
+                let raw = st & 0x3FF;
+                // T = (raw - 605) / 2.05, computed in milli-degrees:
+                // (raw - 605) * 1000 / 2.05 == (raw - 605) * 100_000 / 205.
+                let milli_c = (raw as i32 - 605) * 100_000 / 205;
+                return Some((raw, milli_c));
             }
         }
         None
