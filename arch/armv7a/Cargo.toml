@@ -1,0 +1,8 @@
+[package]
+name = "thyra-arch-armv7a"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thyra-kernel = { path = "../../kernel" }
+thyra-drivers = { path = "../../drivers" }

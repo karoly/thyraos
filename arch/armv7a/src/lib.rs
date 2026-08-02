@@ -1,0 +1,62 @@
+//! ARMv7-A (Cortex-A7 and friends) architecture support, 32-bit.
+//!
+//! Boot contract: a bootloader (U-Boot `go`) enters `_start` in SVC mode
+//! with the DTB pointer in r2. We park secondary cores, set up per-mode
+//! stacks, zero .bss and call the platform's `kmain(dtb)`.
+//!
+//! Interrupts come through the same GICv2 driver the aarch64 port uses;
+//! the timer is the ARM generic timer reached through CP15.
+
+#![no_std]
+
+#[cfg(target_arch = "arm")]
+mod imp;
+#[cfg(target_arch = "arm")]
+pub use imp::*;
+
+// Stubs so host-side `cargo check` stays green.
+#[cfg(not(target_arch = "arm"))]
+mod stub {
+    pub fn init_cpu() {}
+    pub fn init_irqs_and_timer(_gicd: usize, _gicc: usize) {
+        unimplemented!("armv7a only")
+    }
+    pub fn wait_for_interrupt() {}
+    pub fn irq_save() -> usize {
+        0
+    }
+    pub fn irq_restore(_flags: usize) {}
+    pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+    pub unsafe fn init_stack(
+        _top: *mut u8,
+        _entry: extern "C" fn(usize),
+        _arg: usize,
+    ) -> *mut u8 {
+        unimplemented!("armv7a only")
+    }
+    pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
+        unimplemented!("armv7a only")
+    }
+}
+#[cfg(not(target_arch = "arm"))]
+pub use stub::*;
+
+/// The scheduler hooks bundled for `BootInfo::sched_api`.
+pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi {
+    irq_save,
+    irq_restore,
+    init_stack,
+    context_switch,
+    protect_stack,
+    deferred_switch: false,
+};
+
+/// Low-power halt, forever.
+pub fn park() -> ! {
+    loop {
+        #[cfg(target_arch = "arm")]
+        unsafe {
+            core::arch::asm!("wfi", options(nomem, nostack));
+        }
+    }
+}

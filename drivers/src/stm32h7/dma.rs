@@ -9,6 +9,47 @@ use core::ptr::{read_volatile, write_volatile};
 
 use super::rcc;
 
+// Cortex-M7 cache maintenance, inline: this driver only ever runs on an
+// STM32H7, and depending on the arch crate for it would pull Cortex-M
+// assembly into every build of this crate — including Cortex-A targets,
+// which share `target_arch = "arm"` and cannot be told apart by cfg.
+const SCB_DCCMVAC: usize = 0xE000_EF68; // clean by address
+const SCB_DCIMVAC: usize = 0xE000_EF5C; // invalidate by address
+const CACHE_LINE: usize = 32;
+
+// The drivers crate is compiled for every target ThyraOS supports, so
+// the barriers are cfg-gated: RISC-V has no `dsb`, and this driver only
+// ever runs on an STM32H7 anyway.
+#[cfg(target_arch = "arm")]
+fn barrier() {
+    unsafe {
+        core::arch::asm!("dsb sy", "isb sy");
+    }
+}
+
+#[cfg(not(target_arch = "arm"))]
+fn barrier() {}
+
+fn dcache_clean(addr: usize, len: usize) {
+    barrier();
+    let mut a = addr & !(CACHE_LINE - 1);
+    while a < addr + len {
+        unsafe { write_volatile(SCB_DCCMVAC as *mut u32, a as u32) };
+        a += CACHE_LINE;
+    }
+    barrier();
+}
+
+fn dcache_invalidate(addr: usize, len: usize) {
+    barrier();
+    let mut a = addr & !(CACHE_LINE - 1);
+    while a < addr + len {
+        unsafe { write_volatile(SCB_DCIMVAC as *mut u32, a as u32) };
+        a += CACHE_LINE;
+    }
+    barrier();
+}
+
 const DMA1: usize = 0x4002_0000;
 const LISR: usize = DMA1 + 0x00;
 const LIFCR: usize = DMA1 + 0x08;
@@ -38,8 +79,8 @@ impl Dma {
     /// # Safety
     /// `src`/`dst` must be valid for `words * 4` bytes and non-overlapping.
     pub unsafe fn copy_words(&mut self, src: *const u32, dst: *mut u32, words: usize) -> bool {
-        thyra_arch_armv7em::dcache_clean(src as usize, words * 4);
-        thyra_arch_armv7em::dcache_clean(dst as usize, words * 4);
+        dcache_clean(src as usize, words * 4);
+        dcache_clean(dst as usize, words * 4);
         write_volatile(S0CR as *mut u32, 0);
         while read_volatile(S0CR as *const u32) & CR_EN != 0 {}
         write_volatile(LIFCR as *mut u32, 0x3D); // clear stream 0 flags
@@ -52,7 +93,7 @@ impl Dma {
         );
         for _ in 0..10_000_000 {
             if read_volatile(LISR as *const u32) & LISR_TCIF0 != 0 {
-                thyra_arch_armv7em::dcache_invalidate(dst as usize, words * 4);
+                dcache_invalidate(dst as usize, words * 4);
                 return true;
             }
         }

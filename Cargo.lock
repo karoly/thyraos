@@ -15,6 +15,7 @@ name = "board-current"
 version = "0.1.0"
 dependencies = [
  "board-milkv-duos",
+ "board-pico-pi-imx7",
  "board-qemu-virt-aarch64",
  "board-qemu-virt-riscv64",
  "board-stm32h745i-disco",
@@ -23,6 +24,13 @@ dependencies = [
 
 [[package]]
 name = "board-milkv-duos"
+version = "0.1.0"
+dependencies = [
+ "thyra-hal",
+]
+
+[[package]]
+name = "board-pico-pi-imx7"
 version = "0.1.0"
 dependencies = [
  "thyra-hal",
@@ -97,6 +105,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pico-pi-imx7"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "board-current",
+ "board-pico-pi-imx7",
+ "thyra-arch-armv7a",
+ "thyra-drivers",
+ "thyra-examples",
+ "thyra-hal",
+ "thyra-kernel",
+]
+
+[[package]]
 name = "qemu-virt-aarch64"
 version = "0.1.0"
 dependencies = [
@@ -131,6 +153,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "thyra-arch-armv7a"
+version = "0.1.0"
+dependencies = [
+ "thyra-drivers",
+ "thyra-kernel",
+]
+
+[[package]]
 name = "thyra-arch-armv7em"
 version = "0.1.0"
 dependencies = [
@@ -148,7 +178,6 @@ dependencies = [
 name = "thyra-drivers"
 version = "0.1.0"
 dependencies = [
- "thyra-arch-armv7em",
  "thyra-hal",
  "thyra-kernel",
 ]

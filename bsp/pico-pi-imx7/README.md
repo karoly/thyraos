@@ -1,0 +1,96 @@
+# TechNexion Pico-Pi i.MX7D
+
+NXP i.MX7D: 2× Cortex-A7 (ARMv7-A, 32-bit) + 1× Cortex-M4. First
+**ARMv7-A** target — `arch/armv7a` is a new arch crate (aarch32 boot,
+eight-entry vector table, banked per-mode stacks, GICv2 reuse). The
+kernel itself needed no changes.
+
+- **Console**: **UART5** at `0x30A7_0000` → the on-board FTDI FT232R,
+  **115200 8N1** (`picocom -b 115200 /dev/ttyUSB0`). This is the same
+  port U-Boot and Linux (`/dev/ttymxc4`) use, so it is already clocked
+  and muxed at hand-off — the driver only moves bytes. Transmit waits on
+  the FIFO are bounded and drop the byte rather than block forever, so a
+  missing character means the TxFIFO stopped draining (see the gotchas).
+- **Boot**: chainloaded by U-Boot 2015.04 over Y-modem.
+  `cargo xtask run pico [--example NAME]` does the whole sequence:
+  `loady 0x80800000`, transfer, `dcache flush`, `icache off`, `go`.
+  Linux stays on eMMC untouched; nothing is flashed.
+- **Timer**: ARM generic timer, **CNTFRQ = 8 MHz** (measured), driving
+  the 100 Hz tick.
+- **GIC**: GICv2, distributor `0x3100_1000`, CPU interface `0x3100_2000`.
+
+## Gotchas found on silicon
+
+All fixed in-tree. Several of these produce a *totally silent* hang, so
+they are worth reading before porting the next A-profile board.
+
+- **Never `dcache off` before `go`.** U-Boot's `dcache_disable()` clears
+  `SCTLR.M` as well as `SCTLR.C`, so it turns the **MMU** off, not just
+  the cache. With the MMU off ARMv7-A treats all memory as
+  Strongly-Ordered, where `LDREX`/`STREX` is UNPREDICTABLE — and that is
+  what every Rust atomic RMW compiles to (`Task::spawn`'s `taken.swap`,
+  the tick counter, the scheduler). They spin forever, with no fault and
+  no output. Use `dcache flush` instead and inherit U-Boot's mapping.
+- **The flush is mandatory, not hygiene.** Instruction fetch does not
+  snoop L1D on a Cortex-A7, so the freshly `loady`-ed image must be
+  written back to DRAM before `go` branches into it. Verify with
+  `md.l 0x80800000 4` *after* the flush — before it, the read comes from
+  the D-cache and cannot fail.
+- **UART TX readiness is `UTS.TXFULL` (`0xB4`, bit 4), not `USR1.TRDY`
+  (bit 13).** `TRDY` only asserts once the TxFIFO drops *below*
+  `UFCR.TXTL`, and U-Boot leaves `TXTL` at 0 — a level the FIFO can never
+  fall below — so `TRDY` reads 0 forever on an idle port and polling it
+  wedges the console on its first character. U-Boot and Linux both avoid
+  `TRDY` for this reason. (`USR1` reads `0x250` on an idle port: RRDY,
+  RXDS, AWAKE — no TRDY.) The driver also bounds the spin, so a wrong
+  status bit can never again hang the whole system.
+- **The physical-timer PPI is 29, not 30.** U-Boot hands off in *Secure*
+  SVC, where the CP15 `CNTP_*` registers drive the **secure** physical
+  timer (PPI 29). PPI 30 is the non-secure timer — the right answer for
+  aarch64/EL1, which is where the constant was inherited from. With only
+  30 enabled the tick never arrives, the idle loop is never preempted,
+  and tasks never run even though they spawned fine. `arch/armv7a`
+  enables both and accepts either.
+- **`go` does not pass a device tree.** It calls the image as
+  `entry(argc, argv)`, not with the ATAG/machine/DTB triple a Linux
+  kernel gets, so `r2` is junk. `boot.s` passes 0 for `dtb`.
+- **Every mode that can take an exception needs its own stack** — IRQ,
+  ABT, UND *and* FIQ. A handler entered on an unset `SP_fiq` crashes
+  inside the crash handler.
+- **AAPCS in the IRQ path**: realigning `sp` to 8 and then pushing a
+  single register puts it back to 4, and LLVM does emit `LDRD`/`STRD` in
+  the handler. Push a pair.
+
+## Bring-up technique
+
+When a new A-profile board is silent, drop a byte straight into `UTXD`
+(`base + 0x40`) with **no readiness poll** — polling is precisely what
+hangs when a base is wrong or a peripheral is clock-gated:
+
+```rust
+unsafe { core::ptr::write_volatile((base + 0x40) as *mut u32, b'A' as u32) }
+```
+
+Markers at the first Rust instruction, after `init_cpu`, and after
+`console::register` localise the failure to one stage in a single boot.
+That is how the `TRDY` hang above was found: `A B C` printed, the banner
+did not.
+
+## Recovering a wedged board
+
+The FTDI's DTR/RTS are **not** wired to reset, so there is no remote
+reset — iterating costs a physical unplug/replug of the USB cable.
+
+- If the console is silent but emits a periodic `C`, U-Boot is sitting in
+  a Y-modem receive (`loady`). Send **8× CAN (`0x18`)** to cancel it and
+  the `=>` prompt comes back.
+- To interrupt autoboot, spam **CR**, not a printable character. CR stops
+  the countdown, re-prints `=>` so the catch is detectable, and leaves no
+  junk on the command line. A printable key can be swallowed by a stray
+  `loady` as transfer payload.
+
+## Status
+
+A7 side boots: console, vectors, preemptive 100 Hz scheduling, and the
+`application/` task running. The M4 side (`bootaux`) and the MU mailbox
+transport are still to come — see `ROADMAP.md` Phase P3.

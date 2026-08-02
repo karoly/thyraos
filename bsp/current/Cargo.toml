@@ -9,6 +9,7 @@ board-qemu-virt-aarch64 = { path = "../qemu-virt-aarch64/board", optional = true
 board-qemu-virt-riscv64 = { path = "../qemu-virt-riscv64/board", optional = true }
 board-xmc4700-relax = { path = "../xmc4700-relax/board", optional = true }
 board-milkv-duos = { path = "../milkv-duos/board", optional = true }
+board-pico-pi-imx7 = { path = "../pico-pi-imx7/board", optional = true }
 
 [features]
 # Selected by the PLATFORM crate (it knows which board it is); feature
@@ -18,3 +19,4 @@ qemu-virt-aarch64 = ["dep:board-qemu-virt-aarch64"]
 qemu-virt-riscv64 = ["dep:board-qemu-virt-riscv64"]
 xmc4700-relax = ["dep:board-xmc4700-relax"]
 milkv-duos = ["dep:board-milkv-duos"]
+pico-pi-imx7 = ["dep:board-pico-pi-imx7"]

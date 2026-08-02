@@ -1,0 +1,163 @@
+//! The real ARMv7-A implementation (compiled only for the arm target).
+
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use thyra_drivers::gicv2::{GicV2, SPURIOUS};
+use thyra_kernel::{kprintln, timer};
+
+global_asm!(include_str!("boot.s"));
+global_asm!(include_str!("vectors.s"));
+global_asm!(include_str!("switch.s"));
+
+extern "C" {
+    fn _thyra_switch(save: *mut *mut u8, load: *mut u8);
+    fn _thyra_thread_tramp();
+    static _vector_table: u8;
+}
+
+/// Physical-timer PPIs. Which one the CP15 `CNTP_*` registers drive
+/// depends on the security state we inherited: in Secure PL1 they are the
+/// *secure* physical timer, which signals PPI 29; in Non-secure PL1 they
+/// are the non-secure timer on PPI 30 (the aarch64 port's EL1 case).
+/// U-Boot hands off in Secure SVC on this SoC, but rather than depend on
+/// that, enable both and treat either as the tick.
+const TIMER_INTID_S: u32 = 29;
+const TIMER_INTID_NS: u32 = 30;
+
+static GICD: AtomicUsize = AtomicUsize::new(0);
+static GICC: AtomicUsize = AtomicUsize::new(0);
+
+fn gic() -> GicV2 {
+    // SAFETY: bases published by the platform in `init_irqs_and_timer`.
+    unsafe { GicV2::new(GICD.load(Ordering::Relaxed), GICC.load(Ordering::Relaxed)) }
+}
+
+/// Install the vector table and put the core in a known state. Call first
+/// in `kmain`: U-Boot leaves VBAR pointing at its own handlers.
+pub fn init_cpu() {
+    unsafe {
+        let vbar = core::ptr::addr_of!(_vector_table) as u32;
+        asm!("mcr p15, 0, {}, c12, c0, 0", in(reg) vbar); // VBAR
+        // SCTLR: clear A (strict alignment) so unaligned accesses work as
+        // the compiler assumes, keep the rest as the bootloader left it.
+        let mut sctlr: u32;
+        asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) sctlr);
+        sctlr &= !(1 << 1);
+        asm!("mcr p15, 0, {}, c1, c0, 0", in(reg) sctlr);
+        asm!("dsb", "isb");
+    }
+}
+
+/// Bring up the GIC and the generic timer at [`timer::TICK_HZ`].
+pub fn init_irqs_and_timer(gicd: usize, gicc: usize) {
+    GICD.store(gicd, Ordering::Relaxed);
+    GICC.store(gicc, Ordering::Relaxed);
+    let gic = gic();
+    gic.init();
+    gic.enable(TIMER_INTID_S);
+    gic.enable(TIMER_INTID_NS);
+
+    timer_rearm();
+    unsafe {
+        asm!("mcr p15, 0, {}, c14, c2, 1", in(reg) 1u32); // CNTP_CTL: enable
+        asm!("cpsie i");
+    }
+}
+
+fn timer_rearm() {
+    unsafe {
+        let freq: u32;
+        asm!("mrc p15, 0, {}, c14, c0, 0", out(reg) freq); // CNTFRQ
+        let ticks = freq / timer::TICK_HZ as u32;
+        asm!("mcr p15, 0, {}, c14, c2, 0", in(reg) ticks); // CNTP_TVAL
+    }
+}
+
+pub fn wait_for_interrupt() {
+    unsafe {
+        asm!("wfi", options(nomem, nostack));
+    }
+}
+
+/// Mask IRQs, returning the previous CPSR.
+pub fn irq_save() -> usize {
+    let cpsr: u32;
+    unsafe {
+        asm!("mrs {}, cpsr", "cpsid i", out(reg) cpsr);
+    }
+    cpsr as usize
+}
+
+pub fn irq_restore(flags: usize) {
+    // Only restore the I bit; the rest of CPSR belongs to the caller.
+    if flags & (1 << 7) == 0 {
+        unsafe {
+            asm!("cpsie i");
+        }
+    }
+}
+
+/// Build the initial `_thyra_switch` frame: r4 = entry, r5 = arg,
+/// lr = trampoline (see switch.s for the layout).
+///
+/// # Safety
+/// `top` must be the 8-aligned top of an exclusively-owned stack.
+pub unsafe fn init_stack(top: *mut u8, entry: extern "C" fn(usize), arg: usize) -> *mut u8 {
+    let frame = ((top as usize & !7) - 36) as *mut u32;
+    for i in 0..9 {
+        frame.add(i).write(0);
+    }
+    frame.add(0).write(entry as usize as u32); // r4
+    frame.add(1).write(arg as u32); // r5
+    frame.add(8).write(_thyra_thread_tramp as *const () as u32); // lr
+    frame as *mut u8
+}
+
+/// # Safety
+/// Standard context-switch contract: IRQs masked, valid frames.
+pub unsafe fn context_switch(save: *mut *mut u8, load: *mut u8) {
+    _thyra_switch(save, load);
+}
+
+/// No MPU/MMU protection wired yet on this port.
+pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+
+#[no_mangle]
+extern "C" fn armv7a_irq_handler() {
+    let gic = gic();
+    let iar = gic.ack();
+    let intid = iar & 0x3ff;
+    if intid == TIMER_INTID_S || intid == TIMER_INTID_NS {
+        timer_rearm();
+        timer::tick();
+    } else if intid < SPURIOUS {
+        kprintln!("\nspurious IRQ, intid {intid} with no handler — masking it");
+        gic.disable(intid);
+    }
+    if intid < SPURIOUS {
+        gic.eoi(iar);
+    }
+    thyra_kernel::sched::maybe_preempt();
+}
+
+/// Names for the eight ARMv7-A vector entries.
+const VECTOR_NAMES: [&str; 8] = [
+    "reset", "undefined instruction", "supervisor call", "prefetch abort",
+    "data abort", "reserved", "irq", "fiq",
+];
+
+#[no_mangle]
+extern "C" fn armv7a_unhandled_exception(vector: u32) -> ! {
+    let (dfsr, dfar, ifsr): (u32, u32, u32);
+    unsafe {
+        asm!("mrc p15, 0, {}, c5, c0, 0", out(reg) dfsr);
+        asm!("mrc p15, 0, {}, c6, c0, 0", out(reg) dfar);
+        asm!("mrc p15, 0, {}, c5, c0, 1", out(reg) ifsr);
+    }
+    kprintln!(
+        "\nFATAL EXCEPTION: {} (vector {vector}), dfsr {dfsr:#010x}, dfar {dfar:#010x}, ifsr {ifsr:#010x}",
+        VECTOR_NAMES[(vector as usize).min(7)]
+    );
+    crate::park()
+}

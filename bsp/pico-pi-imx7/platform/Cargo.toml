@@ -1,0 +1,24 @@
+[package]
+name = "pico-pi-imx7"
+version.workspace = true
+edition.workspace = true
+autobins = false
+
+[[bin]]
+name = "pico-pi-imx7"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../kernel" }
+thyra-examples = { path = "../../../examples", optional = true }
+board-current = { path = "../../current", features = ["pico-pi-imx7"] }
+board-pico-pi-imx7 = { path = "../board" }
+thyra-drivers = { path = "../../../drivers" }
+thyra-hal = { path = "../../../hal" }
+thyra-arch-armv7a = { path = "../../../arch/armv7a" }
+application = { path = "../../../application", optional = true }
+
+[features]
+default = ["application"]
+application = ["dep:application"]
+examples = ["dep:thyra-examples"]

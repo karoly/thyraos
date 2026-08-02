@@ -79,6 +79,13 @@ const PLATFORMS: &[Platform] = &[
         example_features: &[],
     },
     Platform {
+        arch: "pico",
+        package: "pico-pi-imx7",
+        target: "armv7a-none-eabi",
+        run: Run::UBoot { load_addr: "0x80800000" },
+        example_features: &[],
+    },
+    Platform {
         arch: "xmc",
         package: "xmc4700-relax",
         target: "thumbv7em-none-eabi",
@@ -258,7 +265,18 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
     stty.args(["-F", &tty, "115200", "raw", "-echo"]);
     exec(&mut stty);
 
-    match ymodem_to_uboot(&tty, &image, load_addr) {
+    // `loady` lands the image in the D-cache; it has to reach DRAM before
+    // we branch to it, and stale instruction lines have to go. Flush
+    // rather than `dcache off`: on ARMv7-A that would clear SCTLR.M too,
+    // and with the MMU off all memory is Strongly-Ordered, where
+    // LDREX/STREX — every atomic RMW in the kernel — never succeeds.
+    let pre_go: &[&str] = if p.target.starts_with("armv7a") {
+        &["dcache flush", "icache off"]
+    } else {
+        &[]
+    };
+
+    match ymodem_to_uboot(&tty, &image, load_addr, pre_go) {
         Ok(()) => {
             println!("+ transferred; starting at {load_addr}");
             let mut tail = Command::new("sh");
@@ -295,7 +313,12 @@ fn console_port() -> Option<String> {
 ///
 /// Y-modem here is deliberately minimal: one file, 1 KiB data blocks,
 /// CRC-16/XMODEM, and the trailing empty header that ends the batch.
-fn ymodem_to_uboot(tty: &str, image: &[u8], load_addr: &str) -> Result<(), String> {
+fn ymodem_to_uboot(
+    tty: &str,
+    image: &[u8],
+    load_addr: &str,
+    pre_go: &[&str],
+) -> Result<(), String> {
     use std::io::Write;
 
     let mut port = std::fs::OpenOptions::new()
@@ -341,6 +364,11 @@ fn ymodem_to_uboot(tty: &str, image: &[u8], load_addr: &str) -> Result<(), Strin
     let _ = expect_ack(&mut port);
 
     std::thread::sleep(std::time::Duration::from_millis(300));
+    for c in pre_go {
+        port.write_all(format!("{c}\n").as_bytes())
+            .map_err(|e| e.to_string())?;
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
     port.write_all(format!("go {load_addr}\n").as_bytes())
         .map_err(|e| e.to_string())?;
     Ok(())

@@ -18,7 +18,8 @@ Principles, learned the hard way on the H745:
   doorbell-driven typed channels, MPU guards + fault recovery, shell
   with command registry (incl. cross-core sessions).
 - Architectures: armv8-a (aarch64, QEMU), riscv64 (QEMU), armv7e-m
-  (STM32H745, hardware-verified end to end at 400 MHz dual-core).
+  (STM32H745, hardware-verified end to end at 400 MHz dual-core),
+  armv7-a (i.MX7D Cortex-A7, hardware-verified).
 - Drivers (stm32h7): GPIO, EXTI, USART, RNG, ADC, TIM, I2C, CRC, DMA —
   all silicon-verified; SPI awaiting a bus device.
 
@@ -64,7 +65,20 @@ remaining A-class board reuses:
 Deliverable: shell prompt on the C906; `hal::dt` nodes parsed from the
 DTB U-Boot hands us.
 
-## Phase P3 — TechNexion Pico-Pi i.MX7D: heterogeneous AMP, take two
+## Phase P3 — TechNexion Pico-Pi i.MX7D: heterogeneous AMP, take two — A7 SIDE DONE
+
+`arch/armv7a` is in and **hardware-verified**: the A7 boots over U-Boot
+Y-modem chainload to console, vectors, and preemptive 100 Hz scheduling,
+with the `application/` task running. Third ARM flavour, zero kernel
+changes. Every gotcha is written up in
+[bsp/pico-pi-imx7/README.md](bsp/pico-pi-imx7/README.md) — the two that
+cost the most were `dcache off` silently disabling the **MMU** (making
+`LDREX`/`STREX`, and so every kernel atomic, never succeed) and the
+secure-vs-non-secure physical-timer PPI (29, not 30).
+
+Remaining for P3: the M4 side (`bootaux`) and the MU mailbox transport.
+
+### Original plan
 
 2× Cortex-A7 (ARMv7-A, 32-bit — a NEW arch crate: aarch32 boot,
 vectors, context switch, GICv2 reuse) + 1× Cortex-M4 (existing arch,
