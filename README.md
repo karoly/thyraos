@@ -9,7 +9,8 @@ three architectures:
 | QEMU `virt` | ARMv8-A (aarch64) | all features, CI-style regression target |
 | QEMU `virt` | RISC-V (riscv64) | all features, CI-style regression target |
 | STM32H745I-DISCO | ARMv7E-M (Cortex-M7 + M4) | **primary hardware target**: 400 MHz, dual-core AMP, everything below verified on silicon |
-| XMC4700 Relax Kit | ARMv7E-M (Cortex-M4) | second MCU vendor, hardware-verified: shell over the on-board J-Link VCP |
+| XMC4700 Relax Kit | ARMv7E-M (Cortex-M4) | second MCU vendor, hardware-verified: 144 MHz, shell + driver bench over the on-board J-Link VCP |
+| Milk-V Duo S | RISC-V (T-Head C906) | first RISC-V silicon: builds, awaiting first boot (U-Boot chainload) |
 | [XpressReal T3](https://wiki.xpressreal.io) (RTD1619B, 4× Cortex-A55) | ARMv8-A | planned (M6): U-Boot chainload, runtime device tree, SMP |
 
 Feature highlights, all hardware-verified: preemptive fixed-priority

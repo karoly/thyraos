@@ -1,0 +1,7 @@
+[package]
+name = "board-milkv-duos"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thyra-hal = { path = "../../../hal" }

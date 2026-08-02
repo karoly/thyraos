@@ -14,10 +14,18 @@ dependencies = [
 name = "board-current"
 version = "0.1.0"
 dependencies = [
+ "board-milkv-duos",
  "board-qemu-virt-aarch64",
  "board-qemu-virt-riscv64",
  "board-stm32h745i-disco",
  "board-xmc4700-relax",
+]
+
+[[package]]
+name = "board-milkv-duos"
+version = "0.1.0"
+dependencies = [
+ "thyra-hal",
 ]
 
 [[package]]
@@ -71,6 +79,19 @@ dependencies = [
  "board-current",
  "board-stm32h745i-disco",
  "thyra-arch-armv7em",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "milkv-duos"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "board-current",
+ "board-milkv-duos",
+ "thyra-arch-riscv64",
+ "thyra-drivers",
  "thyra-examples",
  "thyra-kernel",
 ]

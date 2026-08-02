@@ -32,3 +32,6 @@ pub use board_qemu_virt_riscv64::*;
 
 #[cfg(feature = "xmc4700-relax")]
 pub use board_xmc4700_relax::*;
+
+#[cfg(feature = "milkv-duos")]
+pub use board_milkv_duos::*;

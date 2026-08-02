@@ -43,7 +43,14 @@ probe-rs instead of ST-LINK mass storage).
 
 Deliverable: shell prompt + `temp`-class driver bench on the Relax Kit.
 
-## Phase P2 — MilkV DuoS: RISC-V on silicon (the keystone)
+## Phase P2 — MilkV DuoS: RISC-V on silicon (the keystone) — IN PROGRESS
+
+Board and platform crates are in (`bsp/milkv-duos/`), image builds with
+`cargo xtask run duos`. The SoC boots OpenSBI → U-Boot → S-mode, which is
+exactly the QEMU `virt` contract, so `arch/riscv64` needed no changes.
+Awaiting first hardware boot; then PLIC + runtime FDT parsing.
+
+### Original plan
 
 SOPHGO SG2000 (C906 RV64GCV @ 1 GHz). Builds the machinery every
 remaining A-class board reuses:

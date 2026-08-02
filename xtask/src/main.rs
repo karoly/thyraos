@@ -12,6 +12,10 @@ use std::path::PathBuf;
 use std::process::{exit, Command};
 
 enum Run {
+    /// No flasher: produce a raw image for the board's own bootloader.
+    Image {
+        load_addr: &'static str,
+    },
     /// Flash over a debug probe (J-Link, else probe-rs).
     Probe {
         chip: &'static str,
@@ -56,6 +60,12 @@ const PLATFORMS: &[Platform] = &[
         package: "disco-h745",
         target: "thumbv7em-none-eabi",
         run: Run::DiscoFlash,
+    },
+    Platform {
+        arch: "duos",
+        package: "milkv-duos",
+        target: "riscv64gc-unknown-none-elf",
+        run: Run::Image { load_addr: "0x80200000" },
     },
     Platform {
         arch: "xmc",
@@ -120,6 +130,7 @@ fn main() {
                 Run::Probe { chip, jlink_device, load_addr } => {
                     flash_probe(p, release, chip, jlink_device, load_addr)
                 }
+                Run::Image { load_addr } => make_image(p, release, load_addr),
             }
         }
         _ => {
@@ -213,6 +224,23 @@ fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load
             exit(1);
         }
     }
+}
+
+/// Produce a raw binary for a board that boots through its own loader
+/// (U-Boot on the Duo S) and print the incantation to run it.
+fn make_image(p: &Platform, release: bool, load_addr: &str) {
+    let elf = elf_path(p, release);
+    let bin = format!("target/{}.bin", p.package);
+    exec(&mut objcopy_cmd(
+        &llvm_tool("llvm-objcopy"),
+        [&elf, "-O", "binary", &bin],
+    ));
+    let size = std::fs::metadata(&bin).map(|m| m.len()).unwrap_or(0);
+    println!("image: {bin} ({size} bytes), load at {load_addr}");
+    println!("  copy it to the SD card's FAT partition, then at the U-Boot prompt:");
+    println!("    fatload mmc 0:1 {load_addr} {}.bin", p.package);
+    println!("    go {load_addr}");
+    println!("  console: 115200 8N1 on header pins 8/10 (GND pin 6)");
 }
 
 /// JLinkExe from PATH, or the usual extracted/installed locations.
