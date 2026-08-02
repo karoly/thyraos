@@ -25,6 +25,7 @@ const ISR_TXIS: u32 = 1 << 1;
 const ISR_RXNE: u32 = 1 << 2;
 const ISR_NACKF: u32 = 1 << 4;
 const ISR_STOPF: u32 = 1 << 5;
+const ISR_BUSY: u32 = 1 << 15;
 
 /// 100 kHz standard mode from a 100 MHz kernel clock (PRESC=9 → 10 MHz,
 /// SCLL/SCLH ≈ 47/40, data setup/hold per RM0399 example table).
@@ -49,11 +50,12 @@ impl I2c {
         I2c { base }
     }
 
+    /// Wait for `flag` or a NACK. Does NOT clear anything — flag
+    /// housekeeping belongs to [`I2c::finish`], after STOP completes.
     fn wait(&self, flag: u32) -> Result<(), BusError> {
         for _ in 0..1_000_000 {
             let isr = unsafe { read_volatile((self.base + ISR) as *const u32) };
             if isr & ISR_NACKF != 0 {
-                unsafe { write_volatile((self.base + ICR) as *mut u32, ISR_NACKF | ISR_STOPF) };
                 return Err(BusError::Nack);
             }
             if isr & flag != 0 {
@@ -63,7 +65,37 @@ impl I2c {
         Err(BusError::Timeout)
     }
 
+    /// End of transaction: wait for the STOP to actually complete, THEN
+    /// sample NACK and clear the sticky flags. Clearing before the STOP
+    /// lands leaves a stale STOPF that makes the next transfer lie.
+    fn finish(&self) -> Result<(), BusError> {
+        let mut stopped = false;
+        for _ in 0..1_000_000 {
+            if unsafe { read_volatile((self.base + ISR) as *const u32) } & ISR_STOPF != 0 {
+                stopped = true;
+                break;
+            }
+        }
+        let nacked =
+            unsafe { read_volatile((self.base + ISR) as *const u32) } & ISR_NACKF != 0;
+        unsafe { write_volatile((self.base + ICR) as *mut u32, ISR_NACKF | ISR_STOPF) };
+        if !stopped {
+            Err(BusError::Timeout)
+        } else if nacked {
+            Err(BusError::Nack)
+        } else {
+            Ok(())
+        }
+    }
+
     fn start(&self, addr: u8, len: usize, read: bool, autoend: bool) {
+        // A START issued while the previous STOP is still completing makes
+        // the next transaction inherit stale flags (the ghost-ACK bug).
+        for _ in 0..1_000_000 {
+            if unsafe { read_volatile((self.base + ISR) as *const u32) } & ISR_BUSY == 0 {
+                break;
+            }
+        }
         let mut cr2 = ((addr as u32) << 1) | ((len as u32) << 16) | CR2_START;
         if read {
             cr2 |= CR2_RD_WRN;
@@ -74,41 +106,44 @@ impl I2c {
         unsafe { write_volatile((self.base + CR2) as *mut u32, cr2) };
     }
 
-    fn finish(&self) {
-        unsafe { write_volatile((self.base + ICR) as *mut u32, ISR_STOPF) };
-    }
 }
 
 impl I2cBus for I2c {
     fn write(&mut self, addr: u8, bytes: &[u8]) -> Result<(), BusError> {
         self.start(addr, bytes.len(), false, true);
         for &b in bytes {
-            self.wait(ISR_TXIS)?;
+            if self.wait(ISR_TXIS).is_err() {
+                break; // NACK mid-write: fall through to finish()
+            }
             unsafe { write_volatile((self.base + TXDR) as *mut u32, b as u32) };
         }
-        self.wait(ISR_STOPF)?;
-        self.finish();
-        Ok(())
+        self.finish()
     }
 
     fn read(&mut self, addr: u8, buf: &mut [u8]) -> Result<(), BusError> {
         self.start(addr, buf.len(), true, true);
         for b in buf.iter_mut() {
-            self.wait(ISR_RXNE)?;
+            if self.wait(ISR_RXNE).is_err() {
+                break;
+            }
             *b = unsafe { read_volatile((self.base + RXDR) as *const u32) } as u8;
         }
-        self.wait(ISR_STOPF)?;
-        self.finish();
-        Ok(())
+        self.finish()
     }
 
     fn write_read(&mut self, addr: u8, bytes: &[u8], buf: &mut [u8]) -> Result<(), BusError> {
         self.start(addr, bytes.len(), false, false); // no autoend: repeated start
         for &b in bytes {
-            self.wait(ISR_TXIS)?;
+            if let Err(e) = self.wait(ISR_TXIS) {
+                let _ = self.finish(); // hardware stops on NACK
+                return Err(e);
+            }
             unsafe { write_volatile((self.base + TXDR) as *mut u32, b as u32) };
         }
-        self.wait(1 << 6)?; // TC
+        if let Err(e) = self.wait(1 << 6) {
+            let _ = self.finish();
+            return Err(e);
+        }
         self.read(addr, buf)
     }
 }

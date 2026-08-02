@@ -201,11 +201,16 @@ The examples are untouched — not even their `Cargo.toml`.
 
 ## STM32H7 driver matrix
 
-**Done** (hardware-verified where a device exists): GPIO, EXTI, USART,
-RNG; **implemented, awaiting a bus device**: I2C master, SPI master;
-**planned**: TIM/PWM, ADC, DAC, DMA, SDMMC, FDCAN, ETH, USB, RTC, IWDG —
-copy the pattern of any `drivers/src/stm32h7` module (plain MMIO, RCC
-helper, `thyra_hal` traits, `kernel::irq` for interrupts).
+**Hardware-verified**: GPIO, EXTI, USART, RNG, ADC (die temp + VDDA via
+factory calibration), TIM (µs timebase + periodic IRQs), I2C master (the
+on-board WM8994 answers its ID register: 0x8994), CRC (cross-checked
+against a soft implementation), DMA mem-to-mem (with the D-cache
+clean/invalidate contract inside the driver). **Implemented, awaiting a
+device**: SPI master. **Planned**: PWM output, DAC, SDMMC, FDCAN, ETH,
+USB, RTC, IWDG, HSEM — copy the pattern of any `drivers/src/stm32h7`
+module (plain MMIO, RCC helper, `thyra_hal` traits, `kernel::irq` for
+interrupts). The shell doubles as the driver test bench: `temp`, `now`,
+`i2cscan`, `crc`, `dmatest`.
 
 ## Flashing mechanics (DISCO)
 
@@ -243,8 +248,13 @@ reset (reflash the same image). Hardware reset: the black B2 button.
       timers (M4.2); shell diagnostics (M4.3); MPU stack guards + fault
       recovery (M4.4); HAL + device tree + driver wave (M4.5); board
       facade + rusty board API (M4.6)
-- [ ] M5 — more drivers (TIM/PWM, ADC, DMA…), I2C/SPI on a real bus
-      device, typed board contract if the roster grows
+- [x] M5.1 — second driver wave, all shell-verified on silicon: ADC
+      internal channels with factory cal, TIM2 µs timebase + TIM3 periodic
+      IRQs, DMA1 M2M with in-driver cache maintenance, CRC, and I2C proven
+      against the on-board WM8994 (including the BUSY-gate fix for the H7
+      I2C ghost-ACK trap)
+- [ ] M5.2 — remaining drivers (PWM, DAC, SDMMC, RTC, IWDG, HSEM…), SPI
+      on a real device, typed board contract if the roster grows
 - [ ] M6 — XpressReal T3: `rtd1619b` platform, U-Boot chainload, runtime
       FDT → `hal::dt` nodes
 - [ ] M7 — SMP on the T3's 4× A55: PSCI bring-up, spinlocks, placement as

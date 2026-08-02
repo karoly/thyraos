@@ -408,3 +408,37 @@ unsafe fn fault_common(kind: &str) -> u32 {
     MM_NESTED.store(false, core::sync::atomic::Ordering::Release);
     frame as u32
 }
+
+// ---- D-cache maintenance (for DMA coherency) -------------------------------
+
+const SCB_DCCMVAC: usize = 0xE000_EF68; // clean by address
+const SCB_DCIMVAC: usize = 0xE000_EF5C; // invalidate by address
+const CACHE_LINE: usize = 32;
+
+/// Write back any dirty cache lines covering [addr, addr+len) to memory
+/// (call BEFORE a DMA device reads the buffer).
+pub fn dcache_clean(addr: usize, len: usize) {
+    unsafe {
+        asm!("dsb");
+        let mut a = addr & !(CACHE_LINE - 1);
+        while a < addr + len {
+            write_volatile(SCB_DCCMVAC as *mut u32, a as u32);
+            a += CACHE_LINE;
+        }
+        asm!("dsb", "isb");
+    }
+}
+
+/// Drop any cached lines covering [addr, addr+len) (call AFTER a DMA
+/// device wrote the buffer, before the CPU reads it).
+pub fn dcache_invalidate(addr: usize, len: usize) {
+    unsafe {
+        asm!("dsb");
+        let mut a = addr & !(CACHE_LINE - 1);
+        while a < addr + len {
+            write_volatile(SCB_DCIMVAC as *mut u32, a as u32);
+            a += CACHE_LINE;
+        }
+        asm!("dsb", "isb");
+    }
+}

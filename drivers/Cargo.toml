@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 thyra-hal = { path = "../hal" }
 thyra-kernel = { path = "../kernel" }
+thyra-arch-armv7em = { path = "../arch/armv7em" }

@@ -118,6 +118,7 @@ dependencies = [
 name = "thyra-drivers"
 version = "0.1.0"
 dependencies = [
+ "thyra-arch-armv7em",
  "thyra-hal",
  "thyra-kernel",
 ]

@@ -37,6 +37,8 @@ mod stub {
     pub fn irq_register(_irq: usize, _handler: fn()) {}
     pub fn irq_enable(_irq: usize) {}
     pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+    pub fn dcache_clean(_addr: usize, _len: usize) {}
+    pub fn dcache_invalidate(_addr: usize, _len: usize) {}
 }
 #[cfg(not(target_arch = "arm"))]
 pub use stub::*;

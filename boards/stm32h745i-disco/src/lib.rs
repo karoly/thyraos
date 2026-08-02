@@ -15,7 +15,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use thyra_drivers::stm32h7::board_devices::{Button, Led};
-use thyra_drivers::stm32h7::pins::{pb, pc, pi, pj};
+use thyra_drivers::stm32h7::pins::{pb, pc, pd, pi, pj};
 use thyra_hal::dt::{button, led, MemRegion, MmioNode, UartNode};
 
 pub const APB1_HZ: u32 = 100_000_000;
@@ -46,6 +46,12 @@ pub const LOG_RING_OFF: usize = 0x0000;
 pub const APP_IPC_OFF: usize = 0x1800;
 /// The same RAM through the CM4's D2 alias.
 pub const SHARED_SRAM_CM4: MemRegion = MemRegion { base: 0x1004_0000, len: 0x8000 };
+
+/// I2C4 — the on-board bus: WM8994 audio codec (0x1a), FT5336 touch
+/// controller (0x38), also routed to the Arduino header.
+pub const I2C4: MmioNode = MmioNode { base: 0x5800_1C00, irq: None, clock_hz: APB4_HZ };
+pub const I2C4_SCL: thyra_hal::dt::PinRef = pd(12).af(4);
+pub const I2C4_SDA: thyra_hal::dt::PinRef = pd(13).af(4);
 
 /// True random number generator.
 pub const RNG: MmioNode = MmioNode { base: 0x4802_1800, irq: None, clock_hz: 48_000_000 };

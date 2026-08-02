@@ -150,6 +150,124 @@ fn wrk_main(_: usize) {
 
 // ---- the shell -------------------------------------------------------------
 
+#[cfg(target_arch = "arm")]
+mod hw {
+    use super::*;
+    use board_current as board;
+    use thyra_drivers::stm32h7::{adc, crc, dma, gpio, i2c, tim};
+    use thyra_hal::I2cBus;
+
+    pub fn cmd_temp() {
+        match adc::Adc::new() {
+            None => kprintln!("adc: bring-up failed"),
+            Some(mut a) => {
+                match (a.temperature_mc(), a.vdda_mv(), a.read(adc::CH_VBAT)) {
+                    (Some(t), Some(v), _) => kprintln!(
+                        "die temperature {}.{:03} degC, vdda {} mV",
+                        t / 1000, (t % 1000).unsigned_abs(), v
+                    ),
+                    _ => kprintln!("adc: conversion timeout"),
+                }
+            }
+        }
+    }
+
+    pub fn cmd_now() {
+        static INIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if !INIT.swap(true, core::sync::atomic::Ordering::AcqRel) {
+            tim::micros_init();
+        }
+        let a = tim::micros();
+        let b = tim::micros();
+        kprintln!("micros: {a} (read-to-read overhead {} us)", b.wrapping_sub(a));
+    }
+
+    pub fn cmd_i2cscan() {
+        // Route the on-board bus pins once and probe every 7-bit address
+        // with a zero-length write.
+        static ROUTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if !ROUTED.swap(true, core::sync::atomic::Ordering::AcqRel) {
+            let scl = gpio::Pin::from_ref(board::I2C4_SCL);
+            scl.open_drain();
+            scl.into_alternate(board::I2C4_SCL.af);
+            let sda = gpio::Pin::from_ref(board::I2C4_SDA);
+            sda.open_drain();
+            sda.into_alternate(board::I2C4_SDA.af);
+            thyra_drivers::stm32h7::rcc::enable(thyra_drivers::stm32h7::rcc::APB4ENR, 7); // I2C4EN
+        }
+        let mut bus = i2c::I2c::new(&board::I2C4, i2c::timing_100khz_at_100mhz());
+        let mut found = 0;
+        for addr in 0x08..0x78u8 {
+            if bus.write(addr, &[]).is_ok() {
+                kprint!("  {addr:#04x}");
+                match addr {
+                    0x1a => kprint!(" (WM8994 audio codec)"),
+                    0x38 => kprint!(" (FT5336 touch)"),
+                    _ => {}
+                }
+                kprintln!("");
+                found += 1;
+            }
+        }
+        kprintln!("{found} device(s) on I2C4");
+        // The definitive proof: the WM8994's chip-ID register reads 0x8994.
+        let mut id = [0u8; 2];
+        match bus.write_read(0x1a, &[0x00, 0x00], &mut id) {
+            Ok(()) => kprintln!("codec id register: {:#06x}", u16::from_be_bytes(id)),
+            Err(e) => kprintln!("codec id read failed: {e:?}"),
+        }
+    }
+
+    pub fn cmd_crc() {
+        let mut c = crc::Crc::new();
+        let data = [0x12345678u32, 0x9ABCDEF0, 0xDEADBEEF, 0xC0FFEE00];
+        let hw = c.checksum(&data);
+        // Bitwise soft CRC-32/MPEG-2 as the independent cross-check.
+        let mut sw: u32 = 0xFFFF_FFFF;
+        for &w in &data {
+            sw ^= w;
+            for _ in 0..32 {
+                sw = if sw & 0x8000_0000 != 0 { (sw << 1) ^ 0x04C1_1DB7 } else { sw << 1 };
+            }
+        }
+        kprintln!(
+            "crc32 hw {hw:#010x}, soft {sw:#010x} — {}",
+            if hw == sw { "MATCH" } else { "MISMATCH" }
+        );
+    }
+
+    pub fn cmd_dmatest() {
+        // Buffers in AXI SRAM (D1, unused by either image, DMA-reachable —
+        // DTCM is not). Cache coherency is handled inside the driver.
+        const SRC: usize = 0x2400_0000;
+        const DST: usize = 0x2401_0000;
+        const WORDS: usize = 16 * 1024; // 64 KiB
+        unsafe {
+            for i in 0..WORDS {
+                core::ptr::write_volatile((SRC as *mut u32).add(i), i as u32 ^ 0xA5A5_5A5A);
+                core::ptr::write_volatile((DST as *mut u32).add(i), 0);
+            }
+            let t0 = super::timer::ticks();
+            let ok = dma::Dma::new().copy_words(SRC as *const u32, DST as *mut u32, WORDS);
+            let dt = super::timer::ticks().wrapping_sub(t0);
+            if !ok {
+                kprintln!("dma: transfer timeout");
+                return;
+            }
+            let mut errors = 0;
+            for i in 0..WORDS {
+                if core::ptr::read_volatile((DST as *const u32).add(i)) != i as u32 ^ 0xA5A5_5A5A {
+                    errors += 1;
+                }
+            }
+            kprintln!(
+                "dma: 64 KiB mem-to-mem in {dt} tick(s), {errors} error(s) — {}",
+                if errors == 0 { "PASS" } else { "FAIL" }
+            );
+        }
+    }
+}
+
 fn cmd_help() {
     kprintln!("commands:");
     kprintln!("  help           this text");
@@ -161,6 +279,7 @@ fn cmd_help() {
     kprintln!("  echo <args>    print arguments");
     kprintln!("  prime <n>      ask the worker core whether n is prime");
     kprintln!("  overflow       (test) a victim thread overflows; watch it die cleanly");
+    kprintln!("  temp | now | i2cscan | crc | dmatest   peripheral drivers (hardware)");
 }
 
 fn cmd_uptime() {
@@ -287,6 +406,16 @@ fn execute(line: &str) {
             }
             kprintln!("");
         }
+        #[cfg(target_arch = "arm")]
+        Some("temp") => hw::cmd_temp(),
+        #[cfg(target_arch = "arm")]
+        Some("now") => hw::cmd_now(),
+        #[cfg(target_arch = "arm")]
+        Some("i2cscan") => hw::cmd_i2cscan(),
+        #[cfg(target_arch = "arm")]
+        Some("crc") => hw::cmd_crc(),
+        #[cfg(target_arch = "arm")]
+        Some("dmatest") => hw::cmd_dmatest(),
         Some("overflow") => {
             kprintln!("spawning a sacrificial thread that recurses into its stack guard...");
             match VICTIM.spawn("victim", 3, victim_main) {

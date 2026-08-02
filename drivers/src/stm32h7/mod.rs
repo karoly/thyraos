@@ -7,11 +7,15 @@
 //! interrupts matter) integration with the kernel's NVIC/semaphore
 //! machinery instead of busy-waiting.
 
+pub mod adc;
 pub mod board_devices;
+pub mod crc;
+pub mod dma;
 pub mod exti;
 pub mod gpio;
 pub mod i2c;
 pub mod pins;
 pub mod rcc;
 pub mod rng;
+pub mod tim;
 pub mod spi;
