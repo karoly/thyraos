@@ -9,23 +9,13 @@ _start:
 1:  wfe
     b       1b
 
-    // Which EL did the previous stage leave us in? QEMU's -kernel entry
-    // gives EL1; a bootloader on ATF (Realtek's chain) hands off at EL2,
-    // because U-Boot's `boot_jump_linux` ends in
-    // `armv8_switch_to_el2(..., ES_TO_AARCH64)`.
+    // Entered at EL2, stay there; entered at EL1, carry on. The level
+    // decides the arch timer: at EL2 CNTP_* is the EL2 physical timer
+    // (PPI 26), below it the non-secure EL1 one (PPI 30).
     //
-    // Stay at EL2 in that case rather than dropping. The exception level
-    // decides which arch timer the OS gets: Linux's
-    // `is_kernel_in_hyp_mode()` is just `CurrentEL == EL2`, and
-    // `arch_timer_select_ppi()` then picks ARCH_TIMER_HYP_PPI — the EL2
-    // physical timer, `GIC_PPI 10` (INTID 26). That is the PPI firmware
-    // configures for the normal world; the EL1 timers (27, 30) are left in
-    // GIC Group 0 and are unreachable, which is exactly what dropping to
-    // EL1 cost us on the RTD1619B.
-    //
-    // VHE makes this free: with HCR_EL2.E2H set, every *_EL1 register this
-    // kernel writes — SCTLR, VBAR, TTBR0, TCR, MAIR, CPACR, and CNTP_* —
-    // redirects to its EL2 equivalent. The kernel stays written for EL1.
+    // E2H redirects the *_EL1 registers this kernel writes — SCTLR, VBAR,
+    // TTBR0, TCR, MAIR, CPACR, CNTP_* — to their EL2 equivalents, so the
+    // code below is unchanged either way.
 2:  mrs     x1, CurrentEL
     and     x1, x1, #0xc
     cmp     x1, #8                  // 0b10 << 2 == EL2
@@ -38,11 +28,11 @@ _start:
     msr     hcr_el2, x1
     isb
 
-    // Counter offset zero so virtual and physical agree.
+    // Zero offset: virtual and physical counters agree.
     msr     cntvoff_el2, xzr
 
-    // GICv3's CPU interface is reached through ICC_* system registers;
-    // ICC_SRE_EL2.SRE must be set before they are usable.
+    // ICC_SRE_EL2: SRE enables the GICv3 system-register interface,
+    // Enable permits EL1 to access ICC_SRE_EL1.
     mrs     x1, s3_4_c12_c9_5       // ICC_SRE_EL2
     orr     x1, x1, #1              // SRE
     orr     x1, x1, #(1 << 3)       // Enable

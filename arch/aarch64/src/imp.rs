@@ -16,19 +16,13 @@ extern "C" {
     fn _thyra_thread_tramp();
 }
 
-/// Arch-timer PPIs, per the `arm,armv8-timer` binding (device-tree PPI
-/// numbers are relative to 16): secure physical 29, non-secure physical
-/// 30, virtual 27, EL2 physical 26.
+// Arch-timer PPIs, per `arm,armv8-timer` (device-tree PPI numbers +16):
+// 29 secure physical, 30 non-secure physical, 27 virtual, 26 EL2 physical.
 const TIMER_INTID: u32 = 30; // non-secure EL1 physical
-const TIMER_INTID_VIRT: u32 = 27;
 const TIMER_INTID_HYP: u32 = 26; // EL2 physical — `GIC_PPI 10`
 
-/// Which arch-timer PPI this core's `CNTP_*` accesses actually raise.
-///
-/// Mirrors Linux's `arch_timer_select_ppi()`: running at EL2 makes
-/// `is_kernel_in_hyp_mode()` true and selects `ARCH_TIMER_HYP_PPI`,
-/// because with VHE the `CNTP_*` registers *are* the EL2 physical timer.
-/// Below EL2 the same registers are the non-secure EL1 physical timer.
+/// The PPI this core's `CNTP_*` accesses raise: at EL2 under VHE they are
+/// the EL2 physical timer, below EL2 the non-secure EL1 one.
 fn timer_intid() -> u32 {
     let el: u64;
     unsafe {
@@ -51,17 +45,12 @@ fn gic() -> GicV2 {
 }
 
 // ---- MMU ------------------------------------------------------------------
-// The kernel's atomics compile to LDXR/STXR, and those are only supported
-// on Normal memory. With the MMU off ARMv8 treats everything as
-// Device-nGnRnE, so the first `taken.swap` in `Task::spawn` aborts with
-// DFSC 0x35, "unsupported exclusive access" — which is exactly how the
-// RTD1619B failed. Rather than inherit whatever mapping a bootloader
-// happens to leave (U-Boot hands the T3 over at EL2, and dropping to EL1
-// leaves EL1 with no translation regime at all), own the tables.
+// Flat identity map: one level-1 table of 512 × 1 GiB blocks covers a
+// 39-bit VA space in a single 4 KiB page.
 //
-// One level-1 table of 512×1 GiB blocks covers a 39-bit VA space in a
-// single 4 KiB page: DRAM as Normal Inner-Shareable Write-Back so
-// exclusives work, everything else as Device for MMIO.
+// DRAM must be mapped Normal, not Device: LDXR/STXR are only supported on
+// Normal memory and every kernel atomic RMW compiles to them. On Device
+// memory they abort with DFSC 0x35.
 
 const GIB: usize = 1 << 30;
 
@@ -74,22 +63,19 @@ static mut L1: PageTable = PageTable([0; 512]);
 const ATTR_DEVICE: u64 = 0; // nGnRnE
 const ATTR_NORMAL: u64 = 1; // Write-Back, Read/Write-Allocate
 
-/// Identity-map the address space, with `[dram_base, dram_base+dram_len)`
-/// as Normal cacheable and everything else as Device, then enable the MMU
-/// and caches.
+/// Identity-map the address space — `[dram_base, dram_base + dram_len)`
+/// as Normal Inner-Shareable Write-Back, the rest as Device — then enable
+/// the MMU, D-cache and I-cache.
 ///
 /// # Safety
-/// Call once, early in `kmain`, before anything performs an atomic
-/// read-modify-write. The mapping is identity, so the currently executing
-/// code and stack stay addressable across the switch.
+/// Call once, early in `kmain`, before any atomic read-modify-write.
 pub fn init_mmu(dram_base: usize, dram_len: usize) {
     unsafe {
         let table = &mut *core::ptr::addr_of_mut!(L1);
         for (i, e) in table.0.iter_mut().enumerate() {
             let pa = i * GIB;
-            // Normal only where the block lies wholly inside DRAM; a
-            // partially covered block stays Device, which is the safe way
-            // to be wrong.
+            // Only fully-covered blocks become Normal; a partially
+            // covered one stays Device.
             let normal = pa >= dram_base && pa + GIB <= dram_base + dram_len;
             let (attr, sh) = if normal {
                 (ATTR_NORMAL, 3u64) // inner shareable
@@ -151,12 +137,11 @@ pub fn init_cpu() {
 }
 
 // ---- GICv3 ----------------------------------------------------------------
-// v3 keeps the distributor in MMIO (drivers::gicv3) but moves the per-core
-// CPU interface into system registers, which only exist on aarch64 — hence
-// this half living here rather than in the shared drivers crate.
+// Distributor and redistributor are MMIO (`drivers::gicv3`); the CPU
+// interface is `ICC_*_EL1` system registers, hence this half.
 
-/// Which controller `init_irqs_and_timer*` brought up, so the IRQ handler
-/// acknowledges through the right interface. 0 = none yet.
+/// GIC generation in use, so the IRQ handler acknowledges through the
+/// matching interface. 0 before `init_irqs_and_timer*` runs.
 static GIC_GEN: AtomicUsize = AtomicUsize::new(0);
 static GICR: AtomicUsize = AtomicUsize::new(0);
 
@@ -167,29 +152,28 @@ fn gicv3() -> GicV3 {
 /// Enable the system-register CPU interface and open the priority mask.
 fn gicv3_cpu_interface_on() {
     unsafe {
-        // SRE must be set before any other ICC_* register is touched;
-        // without it they are trapped or RAZ/WI.
+        // SRE first: until it is set the other ICC_* registers are
+        // trapped or RAZ/WI.
         let mut sre: u64;
         asm!("mrs {}, icc_sre_el1", out(reg) sre);
         asm!("msr icc_sre_el1, {}", "isb", in(reg) sre | 1);
 
         asm!("msr icc_pmr_el1, {}", in(reg) 0xFFu64); // no priority masked
         asm!("msr icc_bpr1_el1, {}", in(reg) 0u64); // no preemption grouping
-        asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64); // Group 1 on
-        // Also Group 0. Where secure firmware owns the grouping and leaves
-        // the timer PPI in Group 0, this is the only interface that will
-        // ever offer it — and it arrives as FIQ, not IRQ.
+        asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64); // Group 1
+        // Group 0 too: on parts where secure firmware keeps an interrupt
+        // in Group 0 it is only ever offered here, and arrives as FIQ.
         asm!("msr icc_igrpen0_el1, {}", "isb", in(reg) 1u64);
     }
 }
 
-/// Group 0 interrupts arrive as FIQ. Same work as the IRQ handler, but
-/// acknowledged through the Group 0 registers.
+/// FIQ handler: Group 0 interrupts, acknowledged through `ICC_IAR0_EL1`
+/// / `ICC_EOIR0_EL1` rather than the Group 1 pair.
 #[no_mangle]
 extern "C" fn aarch64_fiq_handler() {
     let iar = icc_iar0();
     let intid = iar & 0x3ff;
-    if intid == timer_intid() || intid == TIMER_INTID_VIRT {
+    if intid == timer_intid() {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
@@ -230,8 +214,8 @@ fn icc_eoir1(iar: u32) {
     }
 }
 
-/// Bring up a GICv3 and arm the EL1 physical timer. `gicr` is *this
-/// core's* redistributor frame.
+/// Bring up a GICv3 and arm the physical timer. `gicr` is *this core's*
+/// redistributor frame.
 pub fn init_irqs_and_timer_gicv3(gicd: usize, gicr: usize) {
     init_cpu();
 
@@ -243,100 +227,14 @@ pub fn init_irqs_and_timer_gicv3(gicd: usize, gicr: usize) {
     gic.init();
     gic.private_to_group1();
     gicv3_cpu_interface_on();
-    // Enable both candidates. Firmware owns the physical EL1 timer on some
-    // parts (ATF marks it Secure), leaving only the virtual one usable
-    // from Non-secure EL1; enabling both costs nothing and the handler
-    // accepts either.
     gic.enable(timer_intid());
 
     timer_rearm();
     unsafe {
-        // CNTP_*, which under VHE at EL2 is the EL2 physical timer — the
-        // same registers Linux programs for ARCH_TIMER_HYP_PPI.
+        // Under VHE at EL2 these are the EL2 physical timer.
         asm!("msr cntp_ctl_el0, {}", in(reg) 1u64);
+        asm!("msr daifclr, #3"); // I and F: Group 0 arrives as FIQ
     }
-
-    unsafe {
-        // Clear both I and F: Group 0 is delivered as FIQ.
-        asm!("msr daifclr, #3");
-    }
-
-    gicv3_report(gicd, gicr);
-}
-
-/// Unmask a shared peripheral interrupt on whichever GIC is live.
-pub fn irq_enable(intid: u32) {
-    if GIC_GEN.load(Ordering::Relaxed) == 3 {
-        gicv3().enable(intid);
-    } else {
-        gic().enable(intid);
-    }
-}
-
-/// Bring-up diagnostic that runs *after* interrupts are unmasked, so it
-/// can distinguish the remaining causes of a missing tick instead of
-/// guessing:
-///
-/// * `ISTATUS` never sets            -> the timer itself is not firing
-/// * pending on the redistributor?   -> if not, this is the wrong frame
-///   (`GICR_TYPER`'s affinity says whose it is) or the PPI is not enabled
-/// * pending but `HPPIR1` is 1023    -> not a Group 1 interrupt, so
-///   `ICC_IGRPEN1_EL1` will never deliver it
-/// * `HPPIR1` == 30                  -> the CPU interface has it and
-///   delivery is being blocked (DAIF or priority mask)
-fn gicv3_report(gicd: usize, gicr: usize) {
-    let (sre, pmr, grpen): (u64, u64, u64);
-    let freq: u64;
-    unsafe {
-        asm!("mrs {}, icc_sre_el1", out(reg) sre);
-        asm!("mrs {}, icc_pmr_el1", out(reg) pmr);
-        asm!("mrs {}, icc_igrpen1_el1", out(reg) grpen);
-        asm!("mrs {}, cntfrq_el0", out(reg) freq);
-    }
-
-    // Wait out at least one tick period so the timer has certainly fired.
-    let mut ctl: u64 = 0;
-    for _ in 0..40 {
-        unsafe {
-            for _ in 0..100_000 {
-                asm!("nop", options(nomem, nostack));
-            }
-            asm!("mrs {}, cntv_ctl_el0", out(reg) ctl);
-        }
-        if (ctl >> 2) & 1 == 1 {
-            break;
-        }
-    }
-
-    let (typer, ispend, isenab, hppir): (u64, u32, u32, u64);
-    unsafe {
-        typer = core::ptr::read_volatile((gicr + 0x0008) as *const u64);
-        ispend = core::ptr::read_volatile((gicr + 0x1_0200) as *const u32);
-        isenab = core::ptr::read_volatile((gicr + 0x1_0100) as *const u32);
-        asm!("mrs {}, icc_hppir1_el1", out(reg) hppir);
-    }
-    let dctlr = unsafe { core::ptr::read_volatile(gicd as *const u32) };
-
-    kprintln!("[gicv3] SRE {sre:#x} PMR {pmr:#x} IGRPEN1 {grpen:#x} GICD_CTLR {dctlr:#x}");
-    kprintln!(
-        "[gicv3] GICR_TYPER {typer:#x} (affinity {:#x}, last {}) ISENABLER0 {isenab:#x}",
-        typer >> 32,
-        (typer >> 4) & 1
-    );
-    let hppir0: u64;
-    unsafe {
-        asm!("mrs {}, icc_hppir0_el1", out(reg) hppir0);
-    }
-    kprintln!(
-        "[gicv3] CNTV_CTL {ctl:#x} (ISTATUS {}) ISPENDR0 {ispend:#x} HPPIR1 {hppir} HPPIR0 {hppir0}",
-        (ctl >> 2) & 1
-    );
-    let _ = freq;
-    kprintln!(
-        "[gicv3] IGROUPR0 {:#x} ticks so far: {}",
-        gicv3().igroupr0(),
-        timer::ticks()
-    );
 }
 
 /// Install the vector table, bring up a GICv2, arm the EL1 physical timer
@@ -421,7 +319,7 @@ extern "C" fn aarch64_irq_handler() {
     // v3 acknowledges through ICC_IAR1_EL1 rather than an MMIO register.
     let iar = if v3 { icc_iar1() } else { gic().ack() };
     let intid = iar & 0x3ff;
-    if intid == timer_intid() || intid == TIMER_INTID_VIRT {
+    if intid == timer_intid() {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {

@@ -1,13 +1,11 @@
-//! ARM GICv3 distributor + redistributor.
+//! ARM GICv3 distributor + redistributor (the MMIO half).
 //!
-//! GICv3 splits the controller differently from v2: the per-core CPU
-//! interface moved out of MMIO into system registers (`ICC_*_EL1`), and
-//! each core gained a **redistributor** frame that owns its private
-//! interrupts (SGIs 0–15, PPIs 16–31). Only the MMIO half lives here —
-//! the system-register half is architecture-specific and belongs in
-//! `arch/aarch64`, so this crate stays buildable for every target.
+//! Each core has a redistributor frame owning its private interrupts —
+//! SGIs 0–15 and PPIs 16–31; SPIs from 32 up belong to the distributor.
+//! The CPU interface is `ICC_*_EL1` system registers and lives in
+//! `arch/aarch64`, keeping this crate buildable for every target.
 //!
-//! Enough for a timer PPI and ordinary SPIs; LPIs/ITS are not modelled.
+//! Covers timer PPIs and ordinary SPIs. LPIs and the ITS are not modelled.
 
 use core::ptr;
 
@@ -62,13 +60,12 @@ impl GicV3 {
     }
 
     /// Wake this core's redistributor and enable Group 1 on the
-    /// distributor. Firmware has usually configured the distributor
-    /// already, so the control register is read-modify-written rather
-    /// than overwritten.
+    /// distributor. `GICD_CTLR` is read-modify-written, since firmware
+    /// has usually configured it already.
     pub fn init(&self) {
         unsafe {
-            // A redistributor comes out of reset asleep and routes
-            // nothing until ProcessorSleep is cleared.
+            // Routes nothing until ProcessorSleep is cleared and
+            // ChildrenAsleep goes low.
             let mut waker = ptr::read_volatile(self.rreg(GICR_WAKER));
             waker &= !GICR_WAKER_PROCESSOR_SLEEP;
             ptr::write_volatile(self.rreg(GICR_WAKER), waker);
@@ -82,21 +79,16 @@ impl GicV3 {
         }
     }
 
-    /// Claim every SGI and PPI for Group 1 Non-secure, which is what Linux's
-    /// GICv3 driver does in `gic_cpu_init`. A read-modify-write is no good
-    /// here: on a two-security-state GIC these registers can read back as
-    /// zero from Non-secure even when the write lands, so preserving bits
-    /// we cannot see would leave the timer PPI in Group 0 — where
-    /// `ICC_IGRPEN1_EL1` never delivers it.
+    /// Claim every SGI and PPI for Group 1 Non-secure.
+    ///
+    /// Writes the register whole rather than read-modify-write: with two
+    /// security states `GICR_IGROUPR0` can read as zero from Non-secure
+    /// even when writes land, and preserving unseen bits would leave
+    /// interrupts in Group 0, which `ICC_IGRPEN1_EL1` never delivers.
     pub fn private_to_group1(&self) {
         unsafe {
             ptr::write_volatile(self.rreg(GICR_IGROUPR0), !0);
         }
-    }
-
-    /// Read back the private-interrupt group assignment (diagnostics).
-    pub fn igroupr0(&self) -> u32 {
-        unsafe { ptr::read_volatile(self.rreg(GICR_IGROUPR0)) }
     }
 
     /// Route an interrupt to Group 1 (so `ICC_IGRPEN1_EL1` gates it),

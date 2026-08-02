@@ -38,13 +38,8 @@ _vector_table:
     ventry  _unh_15             // lower EL, aarch32: SError
 
 // Full-context interrupt path: save x0-x30 + ELR/SPSR (272-byte frame),
-// call the Rust handler, restore, eret. This frame layout becomes the
-// scheduler's context-switch frame in M3.
-//
-// Instantiated twice: IRQ carries Group 1 interrupts, FIQ carries Group 0.
-// A kernel at Non-secure EL1 cannot change interrupt grouping when the GIC
-// has two security states, so on such parts the arch timer arrives as FIQ
-// and this is the only path that will ever see it.
+// call the Rust handler, restore, eret. Instantiated twice — IRQ carries
+// Group 1 interrupts, FIQ carries Group 0.
 .macro exc_path name, handler
 \name:
     sub     sp, sp, #272

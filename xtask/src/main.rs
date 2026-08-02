@@ -272,11 +272,10 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
     stty.args(["-F", &tty, "115200", "raw", "-echo"]);
     exec(&mut stty);
 
-    // `loady` lands the image in the D-cache; it has to reach DRAM before
-    // we branch to it, and stale instruction lines have to go. Flush
-    // rather than `dcache off`: on ARMv7-A that would clear SCTLR.M too,
-    // and with the MMU off all memory is Strongly-Ordered, where
-    // LDREX/STREX — every atomic RMW in the kernel — never succeeds.
+    // `loady` leaves the image in the D-cache; it must reach DRAM before
+    // we branch to it, and stale instruction lines must go. Flush rather
+    // than `dcache off`, which also clears SCTLR.M: with the MMU off all
+    // memory is Strongly-Ordered, where LDREX/STREX never succeed.
     let pre_go: &[&str] = if p.target.starts_with("armv7a") {
         &["dcache flush", "icache off"]
     } else {
@@ -363,11 +362,9 @@ fn ymodem_to_uboot(
     }
 
     // Terminating handshake, which differs by U-Boot vintage: 2015.04
-    // (Pico-Pi, Duo S) NAKs the first EOT and wants a second, while
-    // 2024.01 (XpressReal T3) ACKs it and immediately sends 'C' for the
-    // next file — a second EOT there is answered with CAN and cancels the
-    // whole transfer. So send one, and only repeat it if the receiver has
-    // not already moved on.
+    // NAKs the first EOT and needs a second; 2024.01 ACKs it and sends
+    // 'C' for the next file, answering a second EOT with CAN and
+    // cancelling the transfer. Send one; repeat only if no 'C' arrived.
     port.write_all(&[0x04]).map_err(|e| e.to_string())?; // EOT
     if wait_for(&mut port, b'C', 3).is_err() {
         port.write_all(&[0x04]).map_err(|e| e.to_string())?;

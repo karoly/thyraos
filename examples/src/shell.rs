@@ -206,7 +206,7 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
     }
 });
 
-// ---- RTD16xx (XpressReal T3) driver test bench -----------------------------
+// ---- RTD1619B (XpressReal T3) driver test bench ----------------------------
 
 #[cfg(feature = "rtd16xx-bench")]
 mod rtd16xx_hw {
@@ -215,11 +215,10 @@ mod rtd16xx_hw {
     use thyra_drivers::rtd16xx::thermal::Thermal;
 
     thyra_kernel::command!("temp", "die temperature (RTD1619B sensor)", |_| {
-        // SAFETY: the board declares both blocks; the shell is the only
-        // user and the sensor is stateless once configured.
+        // SAFETY: the board declares both blocks and the shell is the
+        // only user.
         let t = unsafe { Thermal::new(board::THERMAL.base, board::SCPU_WRAPPER.base) };
         t.configure();
-        // The vendor's rtd1619b descriptor states reset_time_ms = 12.
         thyra_kernel::sched::sleep_ms(thyra_drivers::rtd16xx::thermal::SETTLE_MS);
         let (s0, s1) = t.status();
         let mc = t.read_millicelsius();

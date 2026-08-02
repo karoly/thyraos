@@ -175,9 +175,9 @@ pub struct BootInfo {
     pub cpus: &'static [thyra_hal::dt::CpuNode],
     /// The SoC memory map as `lsmem` prints it. Empty where undeclared.
     pub memories: &'static [thyra_hal::dt::MemNode],
-    /// Whether `irq_init` actually established a periodic tick. False
-    /// means the scheduler cannot preempt — the board runs, but it is not
-    /// an RTOS, and the banner must not claim otherwise.
+    /// Whether `irq_init` established a periodic tick. False means the
+    /// scheduler cannot preempt, and the banner says so instead of
+    /// claiming "preemptive".
     pub preemptive: bool,
     /// Measure this core's actual clock, in Hz. `lscore` reports it
     /// beside the board's declared figure, so a wrong constant or an
