@@ -1,5 +1,7 @@
 # ThyraOS Roadmap — platforms and peripherals
 
+Peripheral inventory for all targets: [doc/peripherals.md](doc/peripherals.md).
+
 Principles, learned the hard way on the H745:
 1. **Verifiability drives order** — a port isn't done until its board
    answers over its own console; prefer boards whose proof needs no
