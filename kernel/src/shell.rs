@@ -93,6 +93,109 @@ command!("free", "stack high-water marks", |_| {
     });
 });
 
+/// A table cell rendered into a stack buffer, so a column can be padded
+/// to a fixed width whether it holds a number or a dash. Avoids a
+/// combinatorial pile of format branches per row.
+struct Cell {
+    buf: [u8; 24],
+    len: usize,
+}
+
+impl Cell {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("?")
+    }
+}
+
+impl core::fmt::Write for Cell {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for &b in s.as_bytes() {
+            if self.len < self.buf.len() {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn cell(args: core::fmt::Arguments) -> Cell {
+    let mut c = Cell { buf: [0; 24], len: 0 };
+    let _ = core::fmt::Write::write_fmt(&mut c, args);
+    c
+}
+
+command!("lscore", "cores of this SoC, arch and clock", |_| {
+    let p = crate::platform();
+    if p.cpus.is_empty() {
+        kprintln!("lscore: this board has not declared its cores");
+        return;
+    }
+    // Measured against a clock source independent of the core, so a
+    // stale constant or an unexpected bootloader setup shows up here
+    // rather than being quietly repeated back to us.
+    let measured_khz = (p.measure_cpu_hz)() / 1000;
+    kprintln!("  core    arch         MHz  measured  cluster  state");
+    for c in p.cpus {
+        // Only the core running this kernel can be measured, or reported
+        // as running — an AMP peer may not even be powered.
+        let this = c.id == p.core_id;
+        let nominal = if c.mhz == 0 {
+            cell(format_args!("-"))
+        } else {
+            cell(format_args!("{}", c.mhz))
+        };
+        let measured = if this && measured_khz > 0 {
+            cell(format_args!("{}.{:02}", measured_khz / 1000, (measured_khz % 1000) / 10))
+        } else {
+            cell(format_args!("-"))
+        };
+        let cluster = match c.cluster {
+            Some(cl) => cell(format_args!("{cl}")),
+            None => cell(format_args!("-")),
+        };
+        kprintln!(
+            "  {:<7} {:<11} {:>4}  {:>8}  {:>7}  {}",
+            c.name,
+            c.arch,
+            nominal.as_str(),
+            measured.as_str(),
+            cluster.as_str(),
+            if this { "running ThyraOS" } else { "-" }
+        );
+    }
+    if measured_khz == 0 {
+        kprintln!("  (no clock reference independent of the core here — MHz is declared, not measured)");
+    }
+});
+
+command!("lsmem", "memory map: kind, size and speed", |_| {
+    let p = crate::platform();
+    if p.memories.is_empty() {
+        kprintln!("lsmem: this board has not declared its memories");
+    } else {
+        kprintln!("  {:<12} {:<6}  {:<10}  {:>7}     {}", "name", "kind", "base", "size", "speed");
+        let mut total = 0usize;
+        for m in p.memories {
+            total += m.len;
+            kprintln!(
+                "  {:<12} {:<6}  {:#010x}  {:>7} kB  {}",
+                m.name,
+                m.kind.as_str(),
+                m.base,
+                m.len / 1024,
+                if m.speed.is_empty() { "-" } else { m.speed }
+            );
+        }
+        kprintln!("  total {} kB across {} regions", total / 1024, p.memories.len());
+    }
+});
+
+command!("reboot", "reset the SoC", |_| {
+    kprintln!("rebooting…");
+    (crate::platform().reboot)()
+});
+
 command!("kill", "kill <id>: terminate a thread", |args| {
     match args.parse::<usize>() {
         Err(_) => kprintln!("usage: kill <id>"),

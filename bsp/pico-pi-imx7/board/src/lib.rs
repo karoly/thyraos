@@ -10,7 +10,7 @@
 
 #![no_std]
 
-use thyra_hal::dt::{MemRegion, MmioNode, UartNode};
+use thyra_hal::dt::{CpuNode, MemKind, MemNode, MemRegion, MmioNode, UartNode};
 
 /// UART5 → the on-board FT232R on the micro-USB debug port, 115200 8N1.
 /// The bootloader leaves it configured, so the driver only moves bytes.
@@ -29,3 +29,37 @@ pub const DRAM: MemRegion = MemRegion { base: 0x8000_0000, len: 0x2000_0000 };
 /// Where U-Boot loads and enters our image: clear of its own relocation
 /// (0x9FF6_0000 and up) and of the low DDR U-Boot uses for scratch.
 pub const LOAD_ADDR: usize = 0x8080_0000;
+
+/// WDOG1. The i.MX7 has no architectural reset, so `reboot` drives the
+/// watchdog's software-reset path (see the platform crate).
+pub const WDOG1: MmioNode = MmioNode { base: 0x3028_0000, irq: Some(78), clock_hz: 0 };
+
+/// Every core of the part, for `lscore`. The A7 clock is the one U-Boot
+/// reports and the kernel device tree carries (792 MHz); the M4's 200 MHz
+/// is its datasheet maximum — it is not running yet (see ROADMAP P3).
+pub const CPUS: [CpuNode; 3] = [
+    CpuNode { name: "A7-0", arch: "armv7-a", mhz: 792, cluster: Some(0), id: 0 },
+    CpuNode { name: "A7-1", arch: "armv7-a", mhz: 792, cluster: Some(0), id: 1 },
+    CpuNode { name: "M4", arch: "armv7e-m", mhz: 200, cluster: None, id: 2 },
+];
+
+/// Memory map for `lsmem`. Only regions confirmed from the SoC device
+/// tree or from U-Boot on this board are listed — the further on-chip
+/// RAMs (OCRAM_S/EPDC/PXP and the M4 TCMs) go in as they get verified,
+/// rather than being transcribed from memory.
+pub const MEMORIES: [MemNode; 2] = [
+    MemNode {
+        name: "DRAM",
+        kind: MemKind::Dram,
+        base: DRAM.base,
+        len: DRAM.len,
+        speed: "DDR3L",
+    },
+    MemNode {
+        name: "OCRAM",
+        kind: MemKind::Sram,
+        base: 0x0090_0000,
+        len: 0x2_0000,
+        speed: "",
+    },
+];

@@ -61,3 +61,71 @@ pub fn park() -> ! {
         }
     }
 }
+
+/// Reset the machine via PSCI `SYSTEM_RESET`. QEMU's `virt` implements
+/// PSCI for the guest; the conduit depends on whether we booted under
+/// EL2, so try HVC and fall back to SMC before giving up.
+pub fn reboot() -> ! {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        const SYSTEM_RESET: u64 = 0x8400_0009;
+        core::arch::asm!("hvc #0", in("x0") SYSTEM_RESET, options(nomem, nostack));
+        core::arch::asm!("smc #0", in("x0") SYSTEM_RESET, options(nomem, nostack));
+    }
+    park()
+}
+
+#[cfg(target_arch = "aarch64")]
+fn cntpct() -> u64 {
+    let v: u64;
+    unsafe {
+        core::arch::asm!("mrs {}, cntpct_el0", out(reg) v, options(nomem, nostack));
+    }
+    v
+}
+
+#[cfg(target_arch = "aarch64")]
+fn pmccntr() -> u64 {
+    let v: u64;
+    unsafe {
+        core::arch::asm!("mrs {}, pmccntr_el0", out(reg) v, options(nomem, nostack));
+    }
+    v
+}
+
+/// Measure the CPU clock rather than trusting a transcribed constant:
+/// count CPU cycles (PMU) across a fixed window of the generic timer,
+/// which ticks at `CNTFRQ_EL0` independently of the core clock. Returns
+/// 0 where no reference is available.
+pub fn measure_cpu_hz() -> u32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let freq: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq);
+        }
+        if freq == 0 {
+            return 0;
+        }
+        unsafe {
+            let mut pmcr: u64;
+            core::arch::asm!("mrs {}, pmcr_el0", out(reg) pmcr);
+            pmcr = (pmcr | 1 | (1 << 2)) & !(1 << 3); // enable, reset, no /64
+            core::arch::asm!("msr pmcr_el0, {}", in(reg) pmcr);
+            core::arch::asm!("msr pmcntenset_el0, {}", in(reg) 1u64 << 31);
+            core::arch::asm!("isb");
+        }
+        let window = freq / 50; // 20 ms
+        let t0 = cntpct();
+        let c0 = pmccntr();
+        while cntpct().wrapping_sub(t0) < window {}
+        let dt = cntpct().wrapping_sub(t0);
+        let cycles = pmccntr().wrapping_sub(c0);
+        if dt == 0 {
+            return 0;
+        }
+        return ((cycles * freq) / dt) as u32;
+    }
+    #[allow(unreachable_code)]
+    0
+}

@@ -93,3 +93,62 @@ pub struct MemRegion {
     pub base: usize,
     pub len: usize,
 }
+
+/// One CPU core of the SoC — including cores this kernel does not run on.
+/// On AMP parts each image describes the whole part, so `lscore` shows the
+/// same picture from either side.
+#[derive(Clone, Copy)]
+pub struct CpuNode {
+    /// Silkscreen/datasheet name for the core, e.g. "A7-0" or "CM4".
+    pub name: &'static str,
+    /// Architecture string, matching what a kernel on it would report
+    /// (e.g. "armv7-a", "armv7e-m", "riscv64").
+    pub arch: &'static str,
+    /// Nominal clock in MHz, 0 when it isn't a meaningful fixed number
+    /// (emulated targets).
+    pub mhz: u32,
+    /// Cluster this core belongs to; `None` for cores outside the
+    /// cluster topology (a companion MCU on an AMP part).
+    pub cluster: Option<u8>,
+    /// Core id, matched against `BootInfo::core_id` to mark which core is
+    /// running this kernel.
+    pub id: u8,
+}
+
+/// What kind of storage a [`MemNode`] describes. Kept coarse on purpose:
+/// enough to explain an address map, not a memory-controller model.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MemKind {
+    Dram,
+    Sram,
+    /// Tightly-coupled memory (ITCM/DTCM) — core-private, core-speed.
+    Tcm,
+    Flash,
+    /// Backup/retention domain that survives standby.
+    Backup,
+}
+
+impl MemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemKind::Dram => "DRAM",
+            MemKind::Sram => "SRAM",
+            MemKind::Tcm => "TCM",
+            MemKind::Flash => "FLASH",
+            MemKind::Backup => "BACKUP",
+        }
+    }
+}
+
+/// One entry of the SoC memory map, as `lsmem` prints it.
+#[derive(Clone, Copy)]
+pub struct MemNode {
+    /// Datasheet name, e.g. "OCRAM" or "AXI SRAM".
+    pub name: &'static str,
+    pub kind: MemKind,
+    pub base: usize,
+    pub len: usize,
+    /// Human-readable speed where the part documents one ("533 MHz",
+    /// "core clock"); empty when it would be invented.
+    pub speed: &'static str,
+}

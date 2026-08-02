@@ -16,7 +16,9 @@ Principles, learned the hard way on the H745:
 
 - Kernel: preemptive scheduling, priority inheritance, AMP placement,
   doorbell-driven typed channels, MPU guards + fault recovery, shell
-  with command registry (incl. cross-core sessions).
+  with command registry (incl. cross-core sessions). `lscore` reports
+  the SoC's cores with their clock **measured** against a core-independent
+  reference, `lsmem` the memory map, `reboot` a per-platform SoC reset.
 - Architectures: armv8-a (aarch64, QEMU), riscv64 (QEMU), armv7e-m
   (STM32H745, hardware-verified end to end at 400 MHz dual-core),
   armv7-a (i.MX7D Cortex-A7, hardware-verified).

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 thyra-macros = { path = "../macros" }
+thyra-hal = { path = "../hal" }
 
 [features]
 shell = []

@@ -63,3 +63,26 @@ pub fn park() -> ! {
         }
     }
 }
+
+/// Reset the SoC via `AIRCR.SYSRESETREQ` — architectural on Cortex-M, so
+/// every armv7e-m board gets this for free. On dual-core parts this
+/// resets the whole device, not just the requesting core.
+pub fn reboot() -> ! {
+    #[cfg(target_arch = "arm")]
+    unsafe {
+        const AIRCR: *mut u32 = 0xE000_ED0C as *mut u32;
+        // VECTKEY (0x05FA) must accompany the write or it is ignored.
+        core::ptr::write_volatile(AIRCR, 0x05FA_0004);
+        core::arch::asm!("dsb");
+    }
+    park()
+}
+
+/// Cortex-M has a cycle counter (DWT) but no clock source independent of
+/// the core — SysTick is derived from it, so timing cycles against ticks
+/// is circular. Measuring here needs a board-level reference (the LSE
+/// crystal on the H745), so report "unknown" rather than a number we
+/// cannot stand behind.
+pub fn measure_cpu_hz() -> u32 {
+    0
+}

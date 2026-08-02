@@ -43,6 +43,20 @@ fn irq_init() {
     thyra_arch_armv7a::init_irqs_and_timer(board::GICD.base, board::GICC.base);
 }
 
+/// Reset the SoC. The i.MX7 has no architectural reset, so drive WDOG1's
+/// software-reset path: clearing `WCR.SRS` (bit 4) asserts the system
+/// reset immediately. `WCR` is a 16-bit register — a 32-bit write does
+/// not take. This lands back in U-Boot, which will autoboot Linux; use
+/// `cargo xtask run pico` to get ThyraOS back.
+fn reboot() -> ! {
+    const WCR: usize = 0x00; // watchdog control register
+    const WCR_WDE: u16 = 1 << 2; // watchdog enable
+    unsafe {
+        core::ptr::write_volatile((board::WDOG1.base + WCR) as *mut u16, WCR_WDE);
+    }
+    thyra_arch_armv7a::park()
+}
+
 fn no_notify() {}
 
 fn no_irq_register(_irq: usize, _handler: fn()) {}
@@ -66,6 +80,10 @@ extern "C" fn kmain(dtb: usize) -> ! {
         irq_init,
         idle: thyra_arch_armv7a::wait_for_interrupt,
         park: thyra_arch_armv7a::park,
+        reboot,
+        measure_cpu_hz: thyra_arch_armv7a::measure_cpu_hz,
+        cpus: &board::CPUS,
+        memories: &board::MEMORIES,
         core_id: 0,
         cluster_id: 0,
         shared_ipc: 0,

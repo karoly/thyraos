@@ -22,6 +22,9 @@ mod stub {
         unimplemented!("armv7a only")
     }
     pub fn wait_for_interrupt() {}
+    pub fn measure_cpu_hz() -> u32 {
+        0
+    }
     pub fn irq_save() -> usize {
         0
     }

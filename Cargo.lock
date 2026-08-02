@@ -200,6 +200,7 @@ version = "0.1.0"
 name = "thyra-kernel"
 version = "0.1.0"
 dependencies = [
+ "thyra-hal",
  "thyra-macros",
 ]
 

@@ -60,3 +60,57 @@ pub fn park() -> ! {
         }
     }
 }
+
+/// Reset the machine through the SBI System Reset extension (EID
+/// "SRST", FID 0, type 1 = cold reboot). Both our RISC-V targets boot
+/// through OpenSBI, which implements it; if a firmware does not, the
+/// ecall returns an error and we park rather than pretend.
+pub fn reboot() -> ! {
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            in("a7") 0x5352_5354usize, // EID: SRST
+            in("a6") 0usize,           // FID: system_reset
+            in("a0") 1usize,           // cold reboot
+            in("a1") 0usize,           // reason: none
+            options(nostack)
+        );
+    }
+    park()
+}
+
+/// Measure the CPU clock: `cycle` counts core cycles while `time` ticks
+/// at the platform timebase, so their ratio is the real frequency. Both
+/// CSRs are readable from S-mode when M-mode firmware enables them
+/// (OpenSBI does); returns 0 if the timebase is unknown.
+pub fn measure_cpu_hz(#[allow(unused_variables)] timebase_hz: u32) -> u32 {
+    #[cfg(target_arch = "riscv64")]
+    {
+        if timebase_hz == 0 {
+            return 0;
+        }
+        let rd = |csr: &str| -> u64 {
+            let v: u64;
+            unsafe {
+                match csr {
+                    "time" => core::arch::asm!("rdtime {}", out(reg) v, options(nomem, nostack)),
+                    _ => core::arch::asm!("rdcycle {}", out(reg) v, options(nomem, nostack)),
+                }
+            }
+            v
+        };
+        let window = (timebase_hz / 50) as u64; // 20 ms
+        let t0 = rd("time");
+        let c0 = rd("cycle");
+        while rd("time").wrapping_sub(t0) < window {}
+        let dt = rd("time").wrapping_sub(t0);
+        let cycles = rd("cycle").wrapping_sub(c0);
+        if dt == 0 {
+            return 0;
+        }
+        return ((cycles * timebase_hz as u64) / dt) as u32;
+    }
+    #[allow(unreachable_code)]
+    0
+}

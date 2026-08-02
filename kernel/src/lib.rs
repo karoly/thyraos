@@ -37,6 +37,68 @@ pub mod prelude {
 pub const NAME: &str = "ThyraOS";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Platform facts the shell reports (`lscore`, `lsmem`, `reboot`). Set
+/// once from [`main`] before any task runs, read-only thereafter, so a
+/// plain static needs no lock.
+#[cfg(feature = "shell")]
+pub(crate) struct Platform {
+    pub cpus: &'static [thyra_hal::dt::CpuNode],
+    pub memories: &'static [thyra_hal::dt::MemNode],
+    pub reboot: fn() -> !,
+    pub measure_cpu_hz: fn() -> u32,
+    pub core_id: u8,
+}
+
+#[cfg(feature = "shell")]
+pub(crate) static mut PLATFORM: Platform = Platform {
+    cpus: &[],
+    memories: &[],
+    reboot: no_reboot,
+    measure_cpu_hz: no_measure,
+    core_id: 0,
+};
+
+#[cfg(feature = "shell")]
+pub(crate) fn platform() -> &'static Platform {
+    // SAFETY: written once in `main` before the scheduler starts; every
+    // later access is a read.
+    unsafe { &*core::ptr::addr_of!(PLATFORM) }
+}
+
+/// Latch the platform facts the shell reports. Only the shell reads
+/// them, so without that feature this is a no-op and the storage does
+/// not exist at all.
+#[cfg(feature = "shell")]
+fn record_platform(boot_info: &BootInfo) {
+    // SAFETY: single-threaded here — the scheduler has not started, so
+    // nothing else can observe this write.
+    unsafe {
+        PLATFORM = Platform {
+            cpus: boot_info.cpus,
+            memories: boot_info.memories,
+            reboot: boot_info.reboot,
+            measure_cpu_hz: boot_info.measure_cpu_hz,
+            core_id: boot_info.core_id,
+        };
+    }
+}
+
+#[cfg(not(feature = "shell"))]
+fn record_platform(_boot_info: &BootInfo) {}
+
+/// Fallback where the core has no independent clock reference.
+pub fn no_measure() -> u32 {
+    0
+}
+
+/// Fallback for platforms with no reset path wired yet.
+pub fn no_reboot() -> ! {
+    console::println(format_args!("reboot: not wired for this platform"));
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 /// Print the product banner. Called once, by the platform that owns the
 /// console (secondary AMP cores must not repeat it).
 pub fn banner() {
@@ -53,6 +115,7 @@ pub fn main(boot_info: &BootInfo) -> ! {
         task::CoreId(boot_info.core_id),
         task::ClusterId(boot_info.cluster_id),
     );
+    record_platform(boot_info);
     ipc::set_shared_region(boot_info.shared_ipc);
     ipc::set_notify(boot_info.ipc_notify);
     irq::set_registrar(boot_info.irq_register);
@@ -98,6 +161,21 @@ pub struct BootInfo {
     pub idle: fn(),
     /// Low-power "halt forever" for this architecture.
     pub park: fn() -> !,
+    /// Reset the SoC. Not architectural on most parts (Cortex-M has
+    /// `AIRCR.SYSRESETREQ`, but an i.MX7 needs its watchdog), so the
+    /// platform supplies it; `no_reboot` where nothing is wired.
+    pub reboot: fn() -> !,
+    /// Every core of the SoC, including ones this kernel does not run on
+    /// — `lscore` prints these. Empty where a board hasn't declared them.
+    pub cpus: &'static [thyra_hal::dt::CpuNode],
+    /// The SoC memory map as `lsmem` prints it. Empty where undeclared.
+    pub memories: &'static [thyra_hal::dt::MemNode],
+    /// Measure this core's actual clock, in Hz. `lscore` reports it
+    /// beside the board's declared figure, so a wrong constant or an
+    /// unexpected bootloader clock setup shows up instead of hiding.
+    /// Returns 0 where the part has no clock reference independent of
+    /// the core (any Cortex-M).
+    pub measure_cpu_hz: fn() -> u32,
     /// Which core and cluster this kernel instance runs on. On AMP parts
     /// each image states its own; under SMP (M5) the boot core reports and
     /// secondaries discover theirs.

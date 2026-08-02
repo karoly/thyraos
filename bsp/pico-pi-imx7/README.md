@@ -17,6 +17,15 @@ kernel itself needed no changes.
   Linux stays on eMMC untouched; nothing is flashed.
 - **Timer**: ARM generic timer, **CNTFRQ = 8 MHz** (measured), driving
   the 100 Hz tick.
+- **Clock**: the A7s run at **792 MHz**. `lscore` measures this rather
+  than reporting the constant — it counts CPU cycles with the PMU across
+  a fixed window of the generic timer, which is clocked independently of
+  the core. On silicon that reads **791.99 MHz** against the 792 MHz the
+  SoC device tree and U-Boot both state.
+- **Reset**: `reboot` drives WDOG1 (`0x3028_0000`); verified on hardware.
+  It lands back in U-Boot, which autoboots Linux — reload ThyraOS with
+  `cargo xtask run pico`. Handy during bring-up: it removes the need to
+  unplug the USB cable to get back to a `=>` prompt.
 - **GIC**: GICv2, distributor `0x3100_1000`, CPU interface `0x3100_2000`.
 
 ## Gotchas found on silicon
@@ -91,6 +100,13 @@ reset — iterating costs a physical unplug/replug of the USB cable.
 
 ## Status
 
-A7 side boots: console, vectors, preemptive 100 Hz scheduling, and the
-`application/` task running. The M4 side (`bootaux`) and the MU mailbox
-transport are still to come — see `ROADMAP.md` Phase P3.
+A7 side boots: console, vectors, preemptive 100 Hz scheduling, the
+`application/` task running, and the interactive shell (including
+`lscore`, `lsmem` and `reboot`) over UART5. The M4 side (`bootaux`) and
+the MU mailbox transport are still to come — see `ROADMAP.md` Phase P3.
+
+`lsmem` lists only what has been verified against the SoC device tree or
+the board itself. The i.MX7's remaining on-chip RAMs (OCRAM_S, OCRAM_EPDC,
+OCRAM_PXP) and the M4's TCMs are deliberately absent until checked
+against the reference manual — the same rule that kept every other fact
+in this file honest.

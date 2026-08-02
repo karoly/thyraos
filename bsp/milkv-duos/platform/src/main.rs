@@ -52,6 +52,12 @@ use thyra_examples::spawn_all;
 #[cfg(not(any(feature = "application", feature = "examples")))]
 compile_error!("build through `cargo xtask` (or enable the `application` feature)");
 
+/// The `time` CSR runs at the platform timebase, independent of the
+/// core clock, so cycles-per-tick gives the real frequency.
+fn measure_cpu_hz() -> u32 {
+    thyra_arch_riscv64::measure_cpu_hz(board::TIMEBASE_HZ as u32)
+}
+
 #[no_mangle]
 extern "C" fn kmain(_hartid: usize, dtb: usize) -> ! {
     thyra_kernel::console::register(putc);
@@ -63,6 +69,10 @@ extern "C" fn kmain(_hartid: usize, dtb: usize) -> ! {
         irq_init,
         idle: thyra_arch_riscv64::wait_for_interrupt,
         park: thyra_arch_riscv64::park,
+        reboot: thyra_arch_riscv64::reboot,
+        measure_cpu_hz,
+        cpus: &[],
+        memories: &[],
         core_id: 0,
         cluster_id: 0,
         shared_ipc: 0,

@@ -43,6 +43,43 @@ pub const LED_NODES: [thyra_hal::dt::LedNode; 2] = [led(pi(13)), led(pj(2))];
 pub const BUTTON_NAMES: [&str; 1] = ["B1"];
 pub const BUTTON_NODES: [thyra_hal::dt::ButtonNode; 1] = [button(pc(13))];
 
+/// Both cores of the part, for `lscore`. Clocks are the post-
+/// `clocks::init` tree the CM7 sets up: PLL1 gives 400 MHz to the CM7,
+/// and the CM4's D2 domain runs at HCLK = 200 MHz.
+pub const CPUS: [thyra_hal::dt::CpuNode; 2] = [
+    thyra_hal::dt::CpuNode {
+        name: "CM7", arch: "armv7e-m", mhz: 400, cluster: Some(0), id: 0,
+    },
+    thyra_hal::dt::CpuNode {
+        name: "CM4", arch: "armv7e-m", mhz: 200, cluster: Some(0), id: 1,
+    },
+];
+
+/// STM32H745XI memory map for `lsmem`: 2 MB flash in two banks, and
+/// ~1 MB of RAM spread over TCM, AXI and the D2/D3 SRAMs. Speeds are the
+/// domain each sits on — TCM is core-speed by construction, the rest
+/// follow their bus.
+pub const MEMORIES: [thyra_hal::dt::MemNode; 8] = [
+    m("FLASH", thyra_hal::dt::MemKind::Flash, 0x0800_0000, 2 * 1024 * 1024, ""),
+    m("ITCM", thyra_hal::dt::MemKind::Tcm, 0x0000_0000, 64 * 1024, "core clock"),
+    m("DTCM", thyra_hal::dt::MemKind::Tcm, 0x2000_0000, 128 * 1024, "core clock"),
+    m("AXI SRAM", thyra_hal::dt::MemKind::Sram, 0x2400_0000, 512 * 1024, "200 MHz"),
+    m("SRAM1", thyra_hal::dt::MemKind::Sram, 0x3000_0000, 128 * 1024, "200 MHz"),
+    m("SRAM2", thyra_hal::dt::MemKind::Sram, 0x3002_0000, 128 * 1024, "200 MHz"),
+    m("SRAM3", thyra_hal::dt::MemKind::Sram, 0x3004_0000, 32 * 1024, "200 MHz"),
+    m("SRAM4", thyra_hal::dt::MemKind::Sram, 0x3800_0000, 64 * 1024, "200 MHz"),
+];
+
+const fn m(
+    name: &'static str,
+    kind: thyra_hal::dt::MemKind,
+    base: usize,
+    len: usize,
+    speed: &'static str,
+) -> thyra_hal::dt::MemNode {
+    thyra_hal::dt::MemNode { name, kind, base, len, speed }
+}
+
 /// SRAM3, uncached on both cores: the cross-core communication area.
 pub const SHARED_SRAM: MemRegion = MemRegion { base: 0x3004_0000, len: 0x8000 };
 /// Layout within [`SHARED_SRAM`] (offsets shared by both images).

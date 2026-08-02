@@ -74,6 +74,63 @@ fn timer_rearm() {
     }
 }
 
+/// 64-bit physical count of the generic timer.
+fn cntpct() -> u64 {
+    let (lo, hi): (u32, u32);
+    unsafe {
+        asm!("mrrc p15, 0, {}, {}, c14", out(reg) lo, out(reg) hi, options(nomem, nostack));
+    }
+    ((hi as u64) << 32) | lo as u64
+}
+
+/// PMU cycle counter (32-bit; wraps every ~5 s at 800 MHz, so the
+/// measurement window below must stay well under that).
+fn pmccntr() -> u32 {
+    let v: u32;
+    unsafe {
+        asm!("mrc p15, 0, {}, c9, c13, 0", out(reg) v, options(nomem, nostack));
+    }
+    v
+}
+
+/// Measure the CPU clock instead of trusting a transcribed constant.
+///
+/// The generic timer runs at `CNTFRQ` independently of the core clock,
+/// so counting CPU cycles across a fixed number of timer ticks gives the
+/// real frequency — and follows DVFS or a bootloader that configured the
+/// part differently than expected. Returns 0 if the reference is absent.
+pub fn measure_cpu_hz() -> u32 {
+    let freq: u32;
+    unsafe {
+        asm!("mrc p15, 0, {}, c14, c0, 0", out(reg) freq); // CNTFRQ
+    }
+    if freq == 0 {
+        return 0;
+    }
+
+    unsafe {
+        // PMCR: enable, reset the cycle counter, and clear the /64
+        // divider so PMCCNTR counts every cycle.
+        let mut pmcr: u32;
+        asm!("mrc p15, 0, {}, c9, c12, 0", out(reg) pmcr);
+        pmcr = (pmcr | (1 << 0) | (1 << 2)) & !(1 << 3);
+        asm!("mcr p15, 0, {}, c9, c12, 0", in(reg) pmcr);
+        asm!("mcr p15, 0, {}, c9, c12, 1", in(reg) 1u32 << 31); // PMCNTENSET
+        asm!("isb");
+    }
+
+    let window = (freq / 50) as u64; // 20 ms — long enough to be stable
+    let t0 = cntpct();
+    let c0 = pmccntr();
+    while cntpct().wrapping_sub(t0) < window {}
+    let dt = cntpct().wrapping_sub(t0);
+    let cycles = pmccntr().wrapping_sub(c0) as u64;
+    if dt == 0 {
+        return 0;
+    }
+    ((cycles * freq as u64) / dt) as u32
+}
+
 pub fn wait_for_interrupt() {
     unsafe {
         asm!("wfi", options(nomem, nostack));
