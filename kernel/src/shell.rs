@@ -151,21 +151,22 @@ fn execute(line: &str) {
     kprintln!("unknown command '{word}' (try: help)");
 }
 
-fn shell_main(_: usize) {
-    // Small grace so AMP peers' boot lines land above the first prompt.
-    sched::sleep_ms(300);
-    kprintln!("ThyraOS shell — type 'help'");
+/// Run a shell session forever: `read` supplies keystrokes (blocking),
+/// output goes to the console — which on a remote AMP core means the log
+/// ring, so a peer-driven shell needs nothing more than a byte channel
+/// for its input (see the shell example's `connect`).
+pub fn serve(prompt: &str, read: fn() -> u8) -> ! {
     let mut line = [0u8; 128];
     let mut len = 0;
-    kprint!("thyra> ");
+    kprint!("{prompt}");
     loop {
-        let b = console::stdin_read();
+        let b = read();
         match b {
             b'\r' | b'\n' => {
                 kprintln!("");
                 execute(core::str::from_utf8(&line[..len]).unwrap_or(""));
                 len = 0;
-                kprint!("thyra> ");
+                kprint!("{prompt}");
             }
             0x08 | 0x7f => {
                 if len > 0 {
@@ -183,6 +184,13 @@ fn shell_main(_: usize) {
             _ => {}
         }
     }
+}
+
+fn shell_main(_: usize) {
+    // Small grace so AMP peers' boot lines land above the first prompt.
+    sched::sleep_ms(300);
+    kprintln!("ThyraOS shell — type 'help'");
+    serve("thyra> ", console::stdin_read);
 }
 
 // Self-register the shell task on the console-owning core.

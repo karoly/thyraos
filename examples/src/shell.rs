@@ -36,7 +36,42 @@ fn chan_init(_: usize) {
     let (psq, psr) = ps_channels();
     psq.reset();
     psr.reset();
+    crate::comm::key_channel().reset();
 }
+
+/// Remote shell server: a full shell session on the peer core, fed by the
+/// keystroke tunnel; its output rides the log ring home. AMP only.
+fn remote_shell_placement() -> Placement {
+    if ipc::shared_region().is_some() {
+        Placement::Cluster(ClusterId(1))
+    } else {
+        Placement::Core(CoreId(255)) // matches nothing: no peer, no server
+    }
+}
+
+#[task(name = "rshell", prio = 2, stack = 8192, on = remote_shell_placement())]
+fn rshell_main(_: usize) {
+    fn read_key() -> u8 {
+        crate::comm::key_channel().recv()
+    }
+    thyra_kernel::shell::serve("cm4> ", read_key);
+}
+
+thyra_kernel::command!("connect", "shell into the peer core (ctrl-d detaches)", |_| {
+    if ipc::shared_region().is_none() {
+        return kprintln!("no peer core on this target");
+    }
+    let keys = crate::comm::key_channel();
+    kprintln!("connected to cm4 — ctrl-d to detach");
+    keys.send(b'\r'); // coax the remote prompt out
+    loop {
+        let b = console::stdin_read();
+        if b == 0x04 {
+            return kprintln!("(detached)");
+        }
+        keys.send(b);
+    }
+});
 
 thyra_kernel::command!("prime", "prime <n>: ask the worker core", |args| {
     let Ok(n) = args.parse::<u64>() else {
@@ -140,8 +175,8 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
     sched::threads(|id, name, state, prio, base| {
         kprintln!("  c{here}  {:>2} {name:<20} {state:<9} {prio} (base {base})", id.index());
     });
-    if ipc::shared_region().is_none() {
-        return; // single kernel: the local table is the whole story
+    if ipc::shared_region().is_none() || task::current_core().0 != 0 {
+        return; // single kernel, or already ON the remote core
     }
     let (psq, psr) = ps_channels();
     while psr.try_recv().is_some() {}

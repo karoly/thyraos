@@ -37,6 +37,20 @@ pub const PSQ_OFF: usize = 0x800;
 pub const PSR_OFF: usize = 0xC00;
 /// App scratch begins past the platform's clock slot (+0x1000).
 pub const PEER_READY_OFF: usize = 0x1004;
+/// Keystroke tunnel for the remote (CM4) shell session.
+pub const SHELL_KEYS_OFF: usize = 0x1100;
+
+pub type KeyChan = Channel<u8, 64>;
+
+static LOCAL_KEYS: KeyChan = Channel::new();
+
+pub fn key_channel() -> &'static KeyChan {
+    match ipc::shared_region() {
+        // SAFETY: platform-reserved region; connect/serve are the only pair.
+        Some(base) => unsafe { Channel::at(base + SHELL_KEYS_OFF) },
+        None => &LOCAL_KEYS,
+    }
+}
 
 static LOCAL_JOBS: JobChan = Channel::new();
 static LOCAL_REPLIES: ReplyChan = Channel::new();
