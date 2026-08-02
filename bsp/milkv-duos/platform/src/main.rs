@@ -76,6 +76,7 @@ extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
         idle: thyra_arch_riscv64::wait_for_interrupt,
         park: thyra_arch_riscv64::park,
         reboot: thyra_arch_riscv64::reboot,
+        preemptive: true,
         measure_cpu_hz,
         cpus: &board::CPUS,
         memories: &board::MEMORIES,

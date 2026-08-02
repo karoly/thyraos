@@ -81,6 +81,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         idle: thyra_arch_armv7a::wait_for_interrupt,
         park: thyra_arch_armv7a::park,
         reboot,
+        preemptive: true,
         measure_cpu_hz: thyra_arch_armv7a::measure_cpu_hz,
         cpus: &board::CPUS,
         memories: &board::MEMORIES,

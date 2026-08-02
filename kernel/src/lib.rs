@@ -128,15 +128,20 @@ pub fn main(boot_info: &BootInfo) -> ! {
     (boot_info.platform_tasks)();
 
     (boot_info.irq_init)();
+    let sched = if boot_info.preemptive {
+        "preemptive"
+    } else {
+        "NO TIMER INTERRUPT — scheduler cannot preempt"
+    };
     if boot_info.dtb != 0 {
         console::println(format_args!(
-            "core {} (cluster {}) online — {} / {}, {} Hz preemptive, dtb {:#x}",
+            "core {} (cluster {}) online — {} / {}, {} Hz {sched}, dtb {:#x}",
             boot_info.core_id, boot_info.cluster_id, boot_info.arch, boot_info.platform,
             timer::TICK_HZ, boot_info.dtb
         ));
     } else {
         console::println(format_args!(
-            "core {} (cluster {}) online — {} / {}, {} Hz preemptive",
+            "core {} (cluster {}) online — {} / {}, {} Hz {sched}",
             boot_info.core_id, boot_info.cluster_id, boot_info.arch, boot_info.platform,
             timer::TICK_HZ
         ));
@@ -170,6 +175,10 @@ pub struct BootInfo {
     pub cpus: &'static [thyra_hal::dt::CpuNode],
     /// The SoC memory map as `lsmem` prints it. Empty where undeclared.
     pub memories: &'static [thyra_hal::dt::MemNode],
+    /// Whether `irq_init` actually established a periodic tick. False
+    /// means the scheduler cannot preempt — the board runs, but it is not
+    /// an RTOS, and the banner must not claim otherwise.
+    pub preemptive: bool,
     /// Measure this core's actual clock, in Hz. `lscore` reports it
     /// beside the board's declared figure, so a wrong constant or an
     /// unexpected bootloader clock setup shows up instead of hiding.

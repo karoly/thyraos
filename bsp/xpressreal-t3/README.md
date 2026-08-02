@@ -99,6 +99,13 @@ to look next.
 
 ## Status
 
+**Not a working RTOS port on this firmware.** ThyraOS is preemptive by
+definition; without a timer interrupt the scheduler cannot preempt, and a
+cooperative fallback would only make the board *look* like it works while
+withholding the one guarantee the kernel exists to provide. The board
+therefore declares `preemptive: false` in its `BootInfo`, and the banner
+says so out loud rather than printing "100 Hz preemptive".
+
 - [x] console, U-Boot chainload, EL2→EL1, own MMU, `kernel::main` to
       completion — "core 0 (cluster 0) online" on the A55
 - [x] `drivers/gicv3.rs` — redistributor woken via `GICR_WAKER`, CPU

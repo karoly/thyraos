@@ -96,6 +96,7 @@ extern "C" fn kmain() -> ! {
         idle: thyra_arch_armv7em::wait_for_interrupt,
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,
+        preemptive: true,
         measure_cpu_hz: thyra_arch_armv7em::measure_cpu_hz,
         cpus: &board::CPUS,
         memories: &board::MEMORIES,
