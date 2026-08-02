@@ -34,6 +34,10 @@ struct Platform {
     package: &'static str,
     target: &'static str,
     run: Run,
+    /// Example features this board can satisfy — silicon test benches and
+    /// the `led`/`button` commands, which need devices the board actually
+    /// declares. Listing them per board beats guessing from the run mode.
+    example_features: &'static [&'static str],
 }
 
 const PLATFORMS: &[Platform] = &[
@@ -45,6 +49,7 @@ const PLATFORMS: &[Platform] = &[
             qemu: "qemu-system-aarch64",
             args: &["-machine", "virt", "-cpu", "cortex-a53", "-smp", "1", "-m", "512M"],
         },
+        example_features: &[],
     },
     Platform {
         arch: "riscv64",
@@ -54,18 +59,22 @@ const PLATFORMS: &[Platform] = &[
             qemu: "qemu-system-riscv64",
             args: &["-machine", "virt", "-smp", "1", "-m", "512M", "-bios", "default"],
         },
+        example_features: &[],
     },
     Platform {
         arch: "disco",
         package: "disco-h745",
         target: "thumbv7em-none-eabi",
         run: Run::DiscoFlash,
+        example_features: &["stm32h7-bench", "board-devices"],
     },
     Platform {
         arch: "duos",
         package: "milkv-duos",
         target: "riscv64gc-unknown-none-elf",
         run: Run::Image { load_addr: "0x80200000" },
+        // No user LEDs/buttons declared yet, and no SG2000 driver bench.
+        example_features: &[],
     },
     Platform {
         arch: "xmc",
@@ -77,6 +86,7 @@ const PLATFORMS: &[Platform] = &[
             // Uncached flash alias; the cached alias is not programmable.
             load_addr: "0x0C000000",
         },
+        example_features: &["xmc4-bench", "board-devices"],
     },
 ];
 
@@ -157,15 +167,8 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
             // Demo instead of the user's app: swap the application feature.
             c.args(["--no-default-features", "-F", "examples"]);
             c.args(["-F", &format!("thyra-examples/{e}")]);
-            // Silicon-specific benches: each board asks for its own.
-            match p.run {
-                Run::DiscoFlash => c.args(["-F", "thyra-examples/stm32h7-bench"]),
-                Run::Probe { .. } => c.args(["-F", "thyra-examples/xmc4-bench"]),
-                _ => &mut c,
-            };
-            // Boards with LEDs/buttons also get the `led`/`button` commands.
-            if !matches!(p.run, Run::Qemu { .. }) {
-                c.args(["-F", "thyra-examples/board-devices"]);
+            for f in p.example_features {
+                c.args(["-F", &format!("thyra-examples/{f}")]);
             }
         }
         if release {
