@@ -58,14 +58,20 @@ fn measure_cpu_hz() -> u32 {
     thyra_arch_riscv64::measure_cpu_hz(board::TIMEBASE_HZ as u32)
 }
 
+/// Chainloaded by U-Boot's `go`, which calls us as `entry(argc, argv)` —
+/// *not* with OpenSBI's `(hartid, dtb)` pair that `boot.s` documents and
+/// that QEMU's direct `-kernel` entry really does provide. So `a1` here
+/// is an argument vector, not a device tree: report no DTB rather than a
+/// pointer that looks plausible and would mislead the FDT parser when it
+/// lands. Getting a real one means asking U-Boot for `fdtcontroladdr`.
 #[no_mangle]
-extern "C" fn kmain(_hartid: usize, dtb: usize) -> ! {
+extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
     thyra_kernel::main(&BootInfo {
         arch: "riscv64",
         platform: "milkv-duos",
-        dtb,
+        dtb: 0,
         irq_init,
         idle: thyra_arch_riscv64::wait_for_interrupt,
         park: thyra_arch_riscv64::park,
