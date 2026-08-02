@@ -193,6 +193,14 @@ The examples are untouched — not even their `Cargo.toml`.
   rewriting the faulting thread's stacked PC into the thread-exit path —
   the offender dies reported and reaped, everything else keeps running.
   Try `overflow` in the shell.
+- **Cross-core contract**: everything inter-core (log ring, channels,
+  doorbells, the remote shell) bottoms out on some mutually addressable
+  RAM. Single-kernel targets degrade gracefully at runtime (peer features
+  report their absence; cost: one unused task stack — compile-time
+  capability gating is the known, deferred fix). Multicore chips WITHOUT
+  shared RAM would need the channel transport reimplemented over their
+  hardware mailbox — deliberately deferred until such a chip exists here;
+  everything above `send`/`recv` is already transport-agnostic.
 - **Dual-core AMP (STM32H745)**: each core boots its own kernel image
   (CM7 = flash bank 1, CM4 = bank 2, flashed together). They share SRAM3
   (MPU-mapped non-cacheable): a log ring gives both kernels one console,
