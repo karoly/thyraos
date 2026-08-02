@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-board-stm32h745i-disco = { path = "../stm32h745i-disco", optional = true }
-board-qemu-virt-aarch64 = { path = "../qemu-virt-aarch64", optional = true }
-board-qemu-virt-riscv64 = { path = "../qemu-virt-riscv64", optional = true }
-board-xmc4700-relax = { path = "../xmc4700-relax", optional = true }
+board-stm32h745i-disco = { path = "../stm32h745i-disco/board", optional = true }
+board-qemu-virt-aarch64 = { path = "../qemu-virt-aarch64/board", optional = true }
+board-qemu-virt-riscv64 = { path = "../qemu-virt-riscv64/board", optional = true }
+board-xmc4700-relax = { path = "../xmc4700-relax/board", optional = true }
 
 [features]
 # Selected by the PLATFORM crate (it knows which board it is); feature

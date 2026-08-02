@@ -7,7 +7,7 @@ edition.workspace = true
 thyra-kernel = { path = "../kernel" }
 thyra-hal = { path = "../hal" }
 thyra-drivers = { path = "../drivers" }
-board-current = { path = "../boards/current" }
+board-current = { path = "../bsp/current" }
 
 [features]
 # Exactly one example must be selected (xtask does this via --example NAME;
