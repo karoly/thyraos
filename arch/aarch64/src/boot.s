@@ -35,6 +35,16 @@ _start:
     movk    x1, #0x30d0, lsl #16
     msr     sctlr_el1, x1
 
+    // A GICv3's CPU interface is reached through ICC_* system registers,
+    // and EL1 may only touch them when ICC_SRE_EL2.Enable is set. Do it
+    // here, while we still have EL2. (Only boards that hand off at EL2
+    // reach this, and those are the GICv3 ones.)
+    mrs     x1, s3_4_c12_c9_5       // ICC_SRE_EL2
+    orr     x1, x1, #1              // SRE
+    orr     x1, x1, #(1 << 3)       // Enable: EL1 access permitted
+    msr     s3_4_c12_c9_5, x1
+    isb
+
     mov     x1, #0x3c5              // EL1h, DAIF masked
     msr     spsr_el2, x1
     adr     x1, 5f

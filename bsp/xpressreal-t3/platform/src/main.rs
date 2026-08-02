@@ -32,10 +32,12 @@ fn putc(b: u8) {
     UART.write_byte(b);
 }
 
-/// Stage 1: no GICv3 driver yet, so nothing is unmasked. Deliberately not
-/// a call into the GICv2 code — pointing that at a v3 distributor would
-/// half-work and mislead.
-fn irq_init() {}
+/// The RTD1619B has a GICv3: distributor in MMIO, CPU interface in
+/// `ICC_*_EL1`, and this core's private interrupts (including the timer
+/// PPI) behind its own redistributor frame.
+fn irq_init() {
+    thyra_arch_aarch64::init_irqs_and_timer_gicv3(board::GICD.base, board::GICR.base);
+}
 
 static INPUT_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
 

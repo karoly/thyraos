@@ -22,6 +22,9 @@ mod stub {
     }
     pub fn init_cpu() {}
     pub fn init_mmu(_dram_base: usize, _dram_len: usize) {}
+    pub fn init_irqs_and_timer_gicv3(_gicd: usize, _gicr: usize) {
+        unimplemented!("aarch64 only")
+    }
     pub fn wait_for_interrupt() {}
     pub fn irq_save() -> usize {
         0

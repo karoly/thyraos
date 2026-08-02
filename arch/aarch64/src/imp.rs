@@ -4,6 +4,7 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use thyra_drivers::gicv2::{GicV2, SPURIOUS};
+use thyra_drivers::gicv3::GicV3;
 use thyra_kernel::{kprintln, timer};
 
 global_asm!(include_str!("boot.s"));
@@ -15,8 +16,11 @@ extern "C" {
     fn _thyra_thread_tramp();
 }
 
-/// EL1 physical timer PPI.
-const TIMER_INTID: u32 = 30;
+/// Arch-timer PPIs, per the `arm,armv8-timer` binding (device-tree PPI
+/// numbers are relative to 16): secure physical 29, non-secure physical
+/// 30, virtual 27, EL2 physical 26.
+const TIMER_INTID: u32 = 30; // non-secure EL1 physical
+const TIMER_INTID_VIRT: u32 = 27;
 
 // GIC register bases, set once by `init_irqs_and_timer`. Kept as raw
 // atomics so the IRQ handler can rebuild the driver handle without locks.
@@ -27,8 +31,6 @@ fn gic() -> GicV2 {
     unsafe { GicV2::new(GICD.load(Ordering::Relaxed), GICC.load(Ordering::Relaxed)) }
 }
 
-/// Install the vector table, bring up the GIC, arm the EL1 physical timer
-/// at [`timer::TICK_HZ`], and unmask IRQs on this core.
 // ---- MMU ------------------------------------------------------------------
 // The kernel's atomics compile to LDXR/STXR, and those are only supported
 // on Normal memory. With the MMU off ARMv8 treats everything as
@@ -129,8 +131,149 @@ pub fn init_cpu() {
     }
 }
 
+// ---- GICv3 ----------------------------------------------------------------
+// v3 keeps the distributor in MMIO (drivers::gicv3) but moves the per-core
+// CPU interface into system registers, which only exist on aarch64 — hence
+// this half living here rather than in the shared drivers crate.
+
+/// Which controller `init_irqs_and_timer*` brought up, so the IRQ handler
+/// acknowledges through the right interface. 0 = none yet.
+static GIC_GEN: AtomicUsize = AtomicUsize::new(0);
+static GICR: AtomicUsize = AtomicUsize::new(0);
+
+fn gicv3() -> GicV3 {
+    unsafe { GicV3::new(GICD.load(Ordering::Relaxed), GICR.load(Ordering::Relaxed)) }
+}
+
+/// Enable the system-register CPU interface and open the priority mask.
+fn gicv3_cpu_interface_on() {
+    unsafe {
+        // SRE must be set before any other ICC_* register is touched;
+        // without it they are trapped or RAZ/WI.
+        let mut sre: u64;
+        asm!("mrs {}, icc_sre_el1", out(reg) sre);
+        asm!("msr icc_sre_el1, {}", "isb", in(reg) sre | 1);
+
+        asm!("msr icc_pmr_el1, {}", in(reg) 0xFFu64); // no priority masked
+        asm!("msr icc_bpr1_el1, {}", in(reg) 0u64); // no preemption grouping
+        asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64); // Group 1 on
+    }
+}
+
+fn icc_iar1() -> u32 {
+    let v: u64;
+    unsafe {
+        asm!("mrs {}, icc_iar1_el1", out(reg) v, options(nomem, nostack));
+    }
+    v as u32
+}
+
+fn icc_eoir1(iar: u32) {
+    unsafe {
+        asm!("msr icc_eoir1_el1, {}", in(reg) iar as u64, options(nomem, nostack));
+    }
+}
+
+/// Bring up a GICv3 and arm the EL1 physical timer. `gicr` is *this
+/// core's* redistributor frame.
+pub fn init_irqs_and_timer_gicv3(gicd: usize, gicr: usize) {
+    init_cpu();
+
+    GICD.store(gicd, Ordering::Relaxed);
+    GICR.store(gicr, Ordering::Relaxed);
+    GIC_GEN.store(3, Ordering::Relaxed);
+
+    let gic = gicv3();
+    gic.init();
+    gic.private_to_group1();
+    gicv3_cpu_interface_on();
+    // Enable both candidates. Firmware owns the physical EL1 timer on some
+    // parts (ATF marks it Secure), leaving only the virtual one usable
+    // from Non-secure EL1; enabling both costs nothing and the handler
+    // accepts either.
+    gic.enable(TIMER_INTID);
+    gic.enable(TIMER_INTID_VIRT);
+
+    timer_rearm();
+    unsafe {
+        // Arm the virtual timer: CNTVOFF_EL2 was zeroed on the way down
+        // from EL2, so it counts identically to the physical one.
+        asm!("msr cntv_ctl_el0, {}", in(reg) 1u64);
+    }
+
+    unsafe {
+        asm!("msr daifclr, #2");
+    }
+
+    gicv3_report(gicd, gicr);
+}
+
+/// Bring-up diagnostic that runs *after* interrupts are unmasked, so it
+/// can distinguish the remaining causes of a missing tick instead of
+/// guessing:
+///
+/// * `ISTATUS` never sets            -> the timer itself is not firing
+/// * pending on the redistributor?   -> if not, this is the wrong frame
+///   (`GICR_TYPER`'s affinity says whose it is) or the PPI is not enabled
+/// * pending but `HPPIR1` is 1023    -> not a Group 1 interrupt, so
+///   `ICC_IGRPEN1_EL1` will never deliver it
+/// * `HPPIR1` == 30                  -> the CPU interface has it and
+///   delivery is being blocked (DAIF or priority mask)
+fn gicv3_report(gicd: usize, gicr: usize) {
+    let (sre, pmr, grpen): (u64, u64, u64);
+    let freq: u64;
+    unsafe {
+        asm!("mrs {}, icc_sre_el1", out(reg) sre);
+        asm!("mrs {}, icc_pmr_el1", out(reg) pmr);
+        asm!("mrs {}, icc_igrpen1_el1", out(reg) grpen);
+        asm!("mrs {}, cntfrq_el0", out(reg) freq);
+    }
+
+    // Wait out at least one tick period so the timer has certainly fired.
+    let mut ctl: u64 = 0;
+    for _ in 0..40 {
+        unsafe {
+            for _ in 0..100_000 {
+                asm!("nop", options(nomem, nostack));
+            }
+            asm!("mrs {}, cntv_ctl_el0", out(reg) ctl);
+        }
+        if (ctl >> 2) & 1 == 1 {
+            break;
+        }
+    }
+
+    let (typer, ispend, isenab, hppir): (u64, u32, u32, u64);
+    unsafe {
+        typer = core::ptr::read_volatile((gicr + 0x0008) as *const u64);
+        ispend = core::ptr::read_volatile((gicr + 0x1_0200) as *const u32);
+        isenab = core::ptr::read_volatile((gicr + 0x1_0100) as *const u32);
+        asm!("mrs {}, icc_hppir1_el1", out(reg) hppir);
+    }
+    let dctlr = unsafe { core::ptr::read_volatile(gicd as *const u32) };
+
+    kprintln!("[gicv3] SRE {sre:#x} PMR {pmr:#x} IGRPEN1 {grpen:#x} GICD_CTLR {dctlr:#x}");
+    kprintln!(
+        "[gicv3] GICR_TYPER {typer:#x} (affinity {:#x}, last {}) ISENABLER0 {isenab:#x}",
+        typer >> 32,
+        (typer >> 4) & 1
+    );
+    kprintln!(
+        "[gicv3] CNTFRQ {freq} CNTP_CTL {ctl:#x} (ISTATUS {}) ISPENDR0 {ispend:#x} HPPIR1 {hppir}",
+        (ctl >> 2) & 1
+    );
+    kprintln!(
+        "[gicv3] IGROUPR0 {:#x} ticks so far: {}",
+        gicv3().igroupr0(),
+        timer::ticks()
+    );
+}
+
+/// Install the vector table, bring up a GICv2, arm the EL1 physical timer
+/// at [`timer::TICK_HZ`], and unmask IRQs on this core.
 pub fn init_irqs_and_timer(gicd: usize, gicc: usize) {
     init_cpu();
+    GIC_GEN.store(2, Ordering::Relaxed);
 
     GICD.store(gicd, Ordering::Relaxed);
     GICC.store(gicc, Ordering::Relaxed);
@@ -195,26 +338,42 @@ fn timer_rearm() {
     let freq: u64;
     unsafe {
         asm!("mrs {}, cntfrq_el0", out(reg) freq);
-        asm!("msr cntp_tval_el0, {}", in(reg) freq / timer::TICK_HZ);
+    }
+    let ticks = freq / timer::TICK_HZ;
+    unsafe {
+        if GIC_GEN.load(Ordering::Relaxed) == 3 {
+            asm!("msr cntv_tval_el0, {}", in(reg) ticks);
+        } else {
+            asm!("msr cntp_tval_el0, {}", in(reg) ticks);
+        }
     }
 }
 
 #[no_mangle]
 extern "C" fn aarch64_irq_handler() {
-    let gic = gic();
-    let iar = gic.ack();
+    let v3 = GIC_GEN.load(Ordering::Relaxed) == 3;
+    // v3 acknowledges through ICC_IAR1_EL1 rather than an MMIO register.
+    let iar = if v3 { icc_iar1() } else { gic().ack() };
     let intid = iar & 0x3ff;
-    if intid == TIMER_INTID {
+    if intid == TIMER_INTID || intid == TIMER_INTID_VIRT {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
         // No owner: report and mask, otherwise the source keeps
         // re-asserting and the CPU never leaves the handler.
         kprintln!("\nspurious IRQ, intid {intid} with no handler — masking it");
-        gic.disable(intid);
+        if v3 {
+            gicv3().disable(intid);
+        } else {
+            gic().disable(intid);
+        }
     }
     if intid < SPURIOUS {
-        gic.eoi(iar);
+        if v3 {
+            icc_eoir1(iar);
+        } else {
+            gic().eoi(iar);
+        }
     }
     // After EOI so a preempted thread parks with its interrupt retired;
     // if this switches away, we resume right here when switched back.
