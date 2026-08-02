@@ -27,7 +27,7 @@ fn wrk_main(_: usize) {
     }
 }
 
-#[task(name = "chan-init", prio = 1, stack = 2048, on = Placement::Core(CoreId(0)))]
+#[task(name = "chan-init", prio = 1, stack = 2048, on = Placement::core(0))]
 fn chan_init(_: usize) {
     // Owning side brings the channels up once, then exits.
     let (jobs, replies) = channels();
@@ -40,16 +40,9 @@ fn chan_init(_: usize) {
 }
 
 /// Remote shell server: a full shell session on the peer core, fed by the
-/// keystroke tunnel; its output rides the log ring home. AMP only.
-fn remote_shell_placement() -> Placement {
-    if ipc::shared_region().is_some() {
-        Placement::Cluster(ClusterId(1))
-    } else {
-        Placement::Core(CoreId(255)) // matches nothing: no peer, no server
-    }
-}
-
-#[task(name = "rshell", prio = 2, stack = 8192, on = remote_shell_placement())]
+/// keystroke tunnel; its output rides the log ring home. Cluster 1 exists
+/// only on AMP parts, so single-kernel boards simply never spawn it.
+#[task(name = "rshell", prio = 2, stack = 8192, on = cluster(1))]
 fn rshell_main(_: usize) {
     fn read_key() -> u8 {
         crate::comm::key_channel().recv()

@@ -410,7 +410,7 @@ fn shell_main(_: usize) {
 static SHELL_TASK: Task<8192> = Task::new();
 
 fn spawn_hook(core: CoreId, cluster: ClusterId) {
-    if Placement::Core(CoreId(0)).matches(core, cluster) {
+    if Placement::core(0).matches(core, cluster) {
         SHELL_TASK
             .spawn_arg("shell", 2, shell_main, 0)
             .expect("spawn shell");

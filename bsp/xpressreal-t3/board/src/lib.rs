@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_drivers::rtd16xx::board_devices::{gpio_pin, Button, Led};
-use thyra_hal::dt::{button, led, CpuNode, MemKind, MemNode, MmioNode, UartNode};
+use thyra_hal::dt::{button, led, MemKind, MemNode, MmioNode, UartNode};
 
 /// UART0 — 40-pin header pin 8 (TX), pin 10 (RX), pin 6 (GND), 3.3 V,
 /// **460800 8N1**. Synopsys DW 16550, 32-bit register spacing.
@@ -70,14 +70,16 @@ pub fn take_button(i: usize) -> Option<Button> {
     claim(&BUTTONS_TAKEN, i, BUTTON_NAMES.len()).then(|| Button::bind(BUTTON_NODES[i]))
 }
 
-/// Cores, for `lscore`. The clock is declared, not measured: the PMU
-/// cycle counter reads 0 on this part.
-pub const CPUS: [CpuNode; 4] = [
-    CpuNode { name: "A55-0", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 0 },
-    CpuNode { name: "A55-1", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 1 },
-    CpuNode { name: "A55-2", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 2 },
-    CpuNode { name: "A55-3", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 3 },
-];
+// Cores, for `lscore` and for placements (`cpu::A55_0`, `cpu::A55`). The
+// clock is declared, not measured: the PMU cycle counter reads 0 here.
+thyra_hal::cpus! {
+    cluster A55 {
+        A55_0 { arch: "armv8-a", mhz: 1500 },
+        A55_1 { arch: "armv8-a", mhz: 1500 },
+        A55_2 { arch: "armv8-a", mhz: 1500 },
+        A55_3 { arch: "armv8-a", mhz: 1500 },
+    }
+}
 
 /// DRAM banks the bootloader leaves available, from U-Boot `bdinfo`.
 /// The part is 2 GiB LPDDR4 in two channels running at different rates

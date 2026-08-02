@@ -7,7 +7,7 @@
 //! statics keep the same API on QEMU.
 
 use thyra_kernel::ipc::{self, Channel};
-use thyra_kernel::task::{ClusterId, CoreId, Placement};
+use thyra_kernel::task::Placement;
 
 // ---- messages --------------------------------------------------------------
 
@@ -70,9 +70,9 @@ pub fn channels() -> (&'static JobChan, &'static ReplyChan) {
 /// alongside the requester when there's a single kernel (QEMU).
 pub fn worker_placement() -> Placement {
     if ipc::shared_region().is_some() {
-        Placement::Cluster(ClusterId(1))
+        Placement::cluster(1)
     } else {
-        Placement::Core(CoreId(0))
+        Placement::core(0)
     }
 }
 

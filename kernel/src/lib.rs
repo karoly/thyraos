@@ -114,6 +114,7 @@ pub fn main(boot_info: &BootInfo) -> ! {
     task::set_topology(
         task::CoreId(boot_info.core_id),
         task::ClusterId(boot_info.cluster_id),
+        boot_info.cpus,
     );
     record_platform(boot_info);
     ipc::set_shared_region(boot_info.shared_ipc);

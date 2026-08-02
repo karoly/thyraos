@@ -22,23 +22,77 @@ impl core::fmt::Display for CoreId {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ClusterId(pub u8);
 
+/// Which cores are allowed to run a task.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Placement {
-    /// Runs anywhere. On AMP this means EVERY kernel image spawns its own
-    /// instance of the task — use deliberately.
-    Any,
-    /// Exactly this core.
-    Core(CoreId),
-    /// Any core of this cluster (e.g. "the low-power cluster").
+pub enum Affinity {
+    /// Cores whose id is set in the bitmask, e.g. `1 << 0 | 1 << 2`.
+    Cores(u32),
+    /// Any core of this cluster. Distinct from a mask because cluster
+    /// membership is known to the platform at boot, not here.
     Cluster(ClusterId),
 }
 
+/// Where a task may run, and whether it may move once it is running.
+///
+/// Under AMP each kernel image evaluates this for itself, so a placement
+/// naming several cores yields one instance per matching kernel. Under
+/// SMP the same placement is one task eligible on those cores.
+///
+/// The two axes are independent. `cores(0, 1)` means "placed on core 0
+/// or 1 at spawn, then fixed there" — still analysable per core;
+/// `cores(0, 1).smp()` lets the scheduler move it between them, trading
+/// predictable cache warmth for throughput.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Placement {
+    pub affinity: Affinity,
+    /// Set by `.smp()`: the scheduler may migrate the task between the
+    /// cores `affinity` allows.
+    ///
+    /// Not yet honoured — migration needs the SMP scheduler (one kernel
+    /// over N cores). Until then the task stays where it spawned, which
+    /// is the stricter behaviour.
+    pub smp: bool,
+}
+
 impl Placement {
+    /// Exactly this core. Ids at or beyond the mask width select no
+    /// core, which is how a task is deliberately given no home.
+    pub const fn core(id: u8) -> Self {
+        let bit = if id < 32 { 1u32 << id } else { 0 };
+        Self { affinity: Affinity::Cores(bit), smp: false }
+    }
+
+    /// Any core in the bitmask.
+    pub const fn cores(mask: u32) -> Self {
+        Self { affinity: Affinity::Cores(mask), smp: false }
+    }
+
+    /// Any core of this cluster.
+    pub const fn cluster(id: u8) -> Self {
+        Self { affinity: Affinity::Cluster(ClusterId(id)), smp: false }
+    }
+
+    /// Let the scheduler migrate this task between the cores its
+    /// affinity allows. Without it the task is placed once and stays.
+    pub const fn smp(self) -> Self {
+        Self { smp: true, ..self }
+    }
+
+    /// Whether the kernel instance on `core`/`cluster` owns this task.
+    ///
+    /// A placement describes **one** task, so exactly one kernel must
+    /// create it however many cores the placement allows. The owner is
+    /// the lowest-numbered eligible core, which every kernel can work out
+    /// alone, so AMP and SMP give the same answer: `cores(0, 1)` is one
+    /// task eligible on either, started on core 0.
+    ///
+    /// To run work on several cores, declare several tasks.
     pub fn matches(self, core: CoreId, cluster: ClusterId) -> bool {
-        match self {
-            Placement::Any => true,
-            Placement::Core(c) => c == core,
-            Placement::Cluster(c) => c == cluster,
+        match self.affinity {
+            Affinity::Cores(mask) => mask != 0 && mask.trailing_zeros() == core.0 as u32,
+            Affinity::Cluster(c) => {
+                c == cluster && lowest_in_cluster(c).map_or(true, |low| low == core.0)
+            }
         }
     }
 }
@@ -46,10 +100,31 @@ impl Placement {
 static CURRENT_CORE: AtomicU8 = AtomicU8::new(0);
 static CURRENT_CLUSTER: AtomicU8 = AtomicU8::new(0);
 
-/// Record which core/cluster this kernel instance runs on (from BootInfo).
-pub fn set_topology(core: CoreId, cluster: ClusterId) {
+/// The SoC's cores, so a placement naming several of them can be resolved
+/// to exactly one owner without the kernels having to agree at runtime.
+static mut TOPOLOGY: &[thyra_hal::dt::CpuNode] = &[];
+
+/// Record which core/cluster this kernel instance runs on, and the SoC's
+/// core list (from BootInfo).
+pub fn set_topology(core: CoreId, cluster: ClusterId, cpus: &'static [thyra_hal::dt::CpuNode]) {
     CURRENT_CORE.store(core.0, Ordering::Relaxed);
     CURRENT_CLUSTER.store(cluster.0, Ordering::Relaxed);
+    // SAFETY: written once from `main` before any task exists.
+    unsafe { TOPOLOGY = cpus };
+}
+
+fn topology() -> &'static [thyra_hal::dt::CpuNode] {
+    // SAFETY: written once in `set_topology`; read-only thereafter.
+    unsafe { *core::ptr::addr_of!(TOPOLOGY) }
+}
+
+/// Lowest core id in `cluster`, or `None` if the board declared no cores.
+fn lowest_in_cluster(cluster: ClusterId) -> Option<u8> {
+    topology()
+        .iter()
+        .filter(|c| c.cluster == Some(cluster.0))
+        .map(|c| c.id)
+        .min()
 }
 
 pub fn current_core() -> CoreId {
@@ -206,9 +281,10 @@ impl<const N: usize> Task<N> {
 ///
 /// tasks! {
 ///     @init { timer::set_heartbeat(false); }                 // optional
-///     blinky { run: blinky_main, prio: 2, stack: 4096 }      // Placement::Any
+///     blinky { run: blinky_main, prio: 2, stack: 4096,
+///              on: Placement::core(0) }
 ///     sensor { run: sensor_main, prio: 1, stack: 4096, arg: 7,
-///              on: Placement::Cluster(ClusterId(1)) }
+///              on: Placement::cluster(1) }
 /// }
 /// ```
 ///
@@ -240,7 +316,9 @@ macro_rules! tasks {
                 {
                     #[allow(unused_imports)]
                     use $crate::task::{ClusterId, CoreId, Placement};
-                    let on: Placement = $crate::__tasks_default!(Placement::Any $(, $on)?);
+                    let on: Placement = $crate::__tasks_default!(
+                        compile_error!("tasks! entry needs `on:`") $(, $on)?
+                    );
                     if on.matches(core, cluster) {
                         $name
                             .spawn_arg(

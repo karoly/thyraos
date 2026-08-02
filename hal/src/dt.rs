@@ -152,3 +152,72 @@ pub struct MemNode {
     /// "core clock"); empty when it would be invented.
     pub speed: &'static str,
 }
+
+/// Declare a board's cores once, generating both the [`CpuNode`] table and
+/// symbolic ids for placements.
+///
+/// ```ignore
+/// thyra_hal::cpus! {
+///     cluster A55 {
+///         A55_0 { arch: "armv8-a", mhz: 1500 },
+///         A55_1 { arch: "armv8-a", mhz: 1500 },
+///     }
+///     cluster M4 {
+///         M4_0 { arch: "armv7e-m", mhz: 200 },
+///     }
+/// }
+/// ```
+///
+/// Emits `CPUS` plus a `cpu` module of `u8` constants — cluster ids and
+/// core ids, both numbered in declaration order, so `cpu::A55_0` and the
+/// `CPUS` entry named `"A55_0"` can never disagree:
+///
+/// ```ignore
+/// #[task(prio = 2, stack = 4096, on = cluster(cpu::A55))]
+/// #[task(prio = 3, stack = 4096, on = cores(cpu::A55_0, cpu::M4_0))]
+/// ```
+///
+/// Core ids must match what the platform puts in `BootInfo::core_id`, so
+/// declaration order is the board's numbering. Cores that belong to no
+/// cluster are not expressible here; write the array by hand for those.
+#[macro_export]
+macro_rules! cpus {
+    ( $( cluster $cl:ident { $( $core:ident { arch: $arch:expr, mhz: $mhz:expr } ),+ $(,)? } )+ ) => {
+        pub mod cpu {
+            $crate::__cpu_ids!(0u8; $($cl)+);
+            $crate::__cpu_ids!(0u8; $($($core)+)+);
+        }
+
+        pub const CPUS: [$crate::dt::CpuNode; $crate::__cpu_count!($($($core)+)+)] = [
+            $($(
+                $crate::dt::CpuNode {
+                    name: stringify!($core),
+                    arch: $arch,
+                    mhz: $mhz,
+                    cluster: Some(cpu::$cl),
+                    id: cpu::$core,
+                },
+            )+)+
+        ];
+    };
+}
+
+/// Numbers a list of identifiers from `$n` upwards. Implementation detail
+/// of [`cpus!`].
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __cpu_ids {
+    ($n:expr;) => {};
+    ($n:expr; $head:ident $($tail:ident)*) => {
+        pub const $head: u8 = $n;
+        $crate::__cpu_ids!($n + 1u8; $($tail)*);
+    };
+}
+
+/// Counts identifiers. Implementation detail of [`cpus!`].
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __cpu_count {
+    () => { 0usize };
+    ($head:ident $($tail:ident)*) => { 1usize + $crate::__cpu_count!($($tail)*) };
+}

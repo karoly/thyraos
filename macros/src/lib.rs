@@ -1,7 +1,7 @@
 //! `#[task]` — declare a function as a ThyraOS task.
 //!
 //! ```ignore
-//! #[task(prio = 2, stack = 8192)]                      // Placement::Any
+//! #[task(prio = 2, stack = 8192, on = core(0))]
 //! fn blinky() { ... }
 //!
 //! #[task(prio = 3, stack = 4096, arg = 1, on = cluster(1))]
@@ -15,8 +15,13 @@
 //! Each use expands to a `Task<STACK>` slot plus a spawn hook registered in
 //! the `.thyra_tasks` linker section; the kernel's `spawn_registered` walks
 //! that section at boot, so there is no central task list to maintain.
-//! `on =` accepts `any`, `core(N)`, `cluster(N)`, or any expression that
-//! evaluates to a `Placement` (e.g. `on = my_placement()`).
+//! `on =` is REQUIRED and accepts `core(N)`, `cores(N, M)`, `cluster(N)`,
+//! any of those suffixed `.smp()`, or any expression evaluating to a
+//! `Placement` (e.g. `on = my_placement()`).
+//!
+//! Affinity and migration are separate: `cores(0, 1)` places the task on
+//! one of those cores at spawn and leaves it there, `cores(0, 1).smp()`
+//! lets the scheduler migrate it between them.
 //!
 //! Hand-rolled on bare `proc_macro` (no syn/quote): the grammar is small
 //! and the zero-dependency build is worth it.
@@ -33,9 +38,16 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
     let prio = get("prio").expect("#[task] requires `prio = <expr>`");
     let stack = get("stack").expect("#[task] requires `stack = <expr>`");
     let arg = get("arg");
-    let on = get("on").map(|v| placement_expr(&v)).unwrap_or_else(|| "thyra_kernel::task::Placement::Any".into());
-
     let (fn_name, has_params) = parse_fn(&item);
+
+    // Placement is mandatory: where a task runs is a design decision, not
+    // something to inherit from a default.
+    let on = placement_expr(&get("on").unwrap_or_else(|| {
+        panic!(
+            "#[task] on `{fn_name}` needs `on = ...` \
+             (core(N), cores(N, M), cluster(N))"
+        )
+    }));
     let display_name = get("name")
         .map(|v| v.trim().to_string())
         .unwrap_or_else(|| format!("\"{fn_name}\""));
@@ -102,20 +114,37 @@ fn parse_args(attr: TokenStream) -> Vec<(String, String)> {
     out
 }
 
-/// Sugar for the `on =` value: `any`, `core(N)`, `cluster(N)`, else a raw
-/// `Placement` expression.
+/// Sugar for the `on =` value: `core(N)`, `cores(N, M)`, `cluster(N)`,
+/// any of them suffixed `.smp()`, else a raw `Placement` expression.
 fn placement_expr(v: &str) -> String {
-    let flat: String = v.chars().filter(|c| !c.is_whitespace()).collect();
-    if flat == "any" {
-        return "thyra_kernel::task::Placement::Any".into();
+    let mut flat: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+
+    // `on = core(0).roaming()` — strip the suffix, re-apply after.
+    let smp = flat.ends_with(".smp()");
+    if smp {
+        flat.truncate(flat.len() - ".smp()".len());
     }
-    for (prefix, variant, id) in [("core(", "Core", "CoreId"), ("cluster(", "Cluster", "ClusterId")] {
+    let wrap = |base: String| if smp { format!("{base}.smp()") } else { base };
+
+    // Ids may be literals or const expressions, so a board can name its
+    // cores: `core(cpu::A55_0)`, `cores(cpu::M7_0, cpu::M4_0)`.
+    for (prefix, ctor) in [("core(", "core"), ("cluster(", "cluster")] {
         if let Some(inner) = flat.strip_prefix(prefix).and_then(|r| r.strip_suffix(')')) {
-            if inner.chars().all(|c| c.is_ascii_digit()) {
-                return format!(
-                    "thyra_kernel::task::Placement::{variant}(thyra_kernel::task::{id}({inner}))"
-                );
+            if !inner.is_empty() {
+                return wrap(format!("thyra_kernel::task::Placement::{ctor}({inner})"));
             }
+        }
+    }
+    // `cores(a, b)` becomes the bitmask `1 << a | 1 << b`.
+    if let Some(inner) = flat.strip_prefix("cores(").and_then(|r| r.strip_suffix(')')) {
+        let ids: Vec<&str> = inner.split(',').filter(|p| !p.is_empty()).collect();
+        if !ids.is_empty() {
+            let mask = ids
+                .iter()
+                .map(|p| format!("1u32 << ({p})"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            return wrap(format!("thyra_kernel::task::Placement::cores({mask})"));
         }
     }
     format!("({v})")
