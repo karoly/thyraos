@@ -10,7 +10,7 @@
 
 #![no_std]
 
-use thyra_hal::dt::{CpuNode, MemKind, MemNode, MemRegion, MmioNode, UartNode};
+use thyra_hal::dt::{MemKind, MemNode, MemRegion, MmioNode, UartNode};
 
 /// UART5 → the on-board FT232R on the micro-USB debug port, 115200 8N1.
 /// The bootloader leaves it configured, so the driver only moves bytes.
@@ -34,14 +34,18 @@ pub const LOAD_ADDR: usize = 0x8080_0000;
 /// watchdog's software-reset path (see the platform crate).
 pub const WDOG1: MmioNode = MmioNode { base: 0x3028_0000, irq: Some(78), clock_hz: 0 };
 
-/// Every core of the part, for `lscore`. The A7 clock is the one U-Boot
-/// reports and the kernel device tree carries (792 MHz); the M4's 200 MHz
-/// is its datasheet maximum — it is not running yet (see ROADMAP P3).
-pub const CPUS: [CpuNode; 3] = [
-    CpuNode { name: "A7-0", arch: "armv7-a", mhz: 792, cluster: Some(0), id: 0 },
-    CpuNode { name: "A7-1", arch: "armv7-a", mhz: 792, cluster: Some(0), id: 1 },
-    CpuNode { name: "M4", arch: "armv7e-m", mhz: 200, cluster: None, id: 2 },
-];
+// Cores of the part. The A7 clock is what U-Boot reports and the kernel
+// device tree carries; the M4's 200 MHz is its datasheet maximum and it
+// is not running yet (ROADMAP P3).
+thyra_hal::cpus! {
+    cluster A7 {
+        A7_0 { arch: "armv7-a", mhz: 792 },
+        A7_1 { arch: "armv7-a", mhz: 792 },
+    }
+    solo {
+        M4 { arch: "armv7e-m", mhz: 200 },
+    }
+}
 
 /// Memory map for `lsmem`. Only regions confirmed from the SoC device
 /// tree or from U-Boot on this board are listed — the further on-chip

@@ -105,7 +105,7 @@ extern "C" fn kmain() -> ! {
         reboot: thyra_arch_armv7em::reboot,
         preemptive: true,
         measure_cpu_hz: thyra_arch_armv7em::measure_cpu_hz,
-        cpus: &[],
+        cpus: &board::CPUS,
         memories: &[],
         core_id: 0,
         cluster_id: 0,

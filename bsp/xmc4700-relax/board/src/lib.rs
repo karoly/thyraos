@@ -35,6 +35,11 @@ pub const CONSOLE_TX: thyra_hal::dt::PinRef = p1(5).af(2);
 pub const CONSOLE_RX: thyra_hal::dt::PinRef = p1(4);
 pub const CONSOLE_DX0_SOURCE: u8 = 1; // DX0B
 
+// The single core, for `lscore`. 144 MHz is what `clocks::init` sets up.
+thyra_hal::cpus! {
+    cluster CM4 { CM4_0 { arch: "armv7e-m", mhz: 144 } }
+}
+
 // Devices are named by their SILKSCREEN label, not by colour: what a
 // datasheet calls "the green LED" is whatever the assembler fitted, and
 // the label printed next to the part is the only thing a user can match

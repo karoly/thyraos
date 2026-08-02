@@ -10,7 +10,7 @@
 
 #![no_std]
 
-use thyra_hal::dt::{CpuNode, MemKind, MemNode, MmioNode, UartNode};
+use thyra_hal::dt::{MemKind, MemNode, MmioNode, UartNode};
 
 /// UART0 → 40-pin header: pin 8 = TX, pin 10 = RX, pin 6 = GND, 3.3 V,
 /// 115200 8N1. Synopsys DW 16550: 32-bit register spacing (`reg-shift = 2`).
@@ -26,16 +26,19 @@ pub const CONSOLE: UartNode = UartNode {
 /// CLINT `mtime` rate — also the SBI timer's unit.
 pub const TIMEBASE_HZ: u64 = 25_000_000;
 
-/// Cores of the SG2000, for `lscore`. We run on the big C906; the little
-/// C906L runs SOPHGO's CVIRTOS and the 8051 is the low-power domain, so
-/// neither can be measured from here — only declared. The part can also
-/// boot a Cortex-A53 *instead of* the big C906 (board boot switch), which
-/// is why no A53 is listed: it is an alternative to entry 0, not a peer.
-pub const CPUS: [CpuNode; 3] = [
-    CpuNode { name: "C906", arch: "riscv64", mhz: 1000, cluster: Some(0), id: 0 },
-    CpuNode { name: "C906L", arch: "riscv64", mhz: 700, cluster: None, id: 1 },
-    CpuNode { name: "8051", arch: "mcs-51", mhz: 0, cluster: None, id: 2 },
-];
+// Cores of the SG2000. Only the big C906 runs ThyraOS; the little one
+// runs SOPHGO's CVIRTOS and the 8051 is the low-power domain, so neither
+// can be measured from here. The part can boot a Cortex-A53 instead of
+// the big C906 (board switch) — an alternative to C906_0, not a peer.
+thyra_hal::cpus! {
+    cluster C906 {
+        C906_0 { arch: "riscv64", mhz: 1000 },
+    }
+    solo {
+        C906L { arch: "riscv64", mhz: 700 },
+        MCS51 { arch: "mcs-51", mhz: 0 },
+    }
+}
 
 /// Memory map for `lsmem`. Both DRAM facts are hardware-verified rather
 /// than transcribed: the FSBL prints `DDR3-4G-BGA` (4 Gbit = 512 MB) and

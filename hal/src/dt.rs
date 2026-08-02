@@ -177,18 +177,33 @@ pub struct MemNode {
 /// #[task(prio = 3, stack = 4096, on = cores(cpu::A55_0, cpu::M4_0))]
 /// ```
 ///
+/// Cores that belong to no cluster — a companion MCU, say — go in a
+/// trailing `solo` group:
+///
+/// ```ignore
+/// thyra_hal::cpus! {
+///     cluster A7 { A7_0 { arch: "armv7-a", mhz: 792 },
+///                  A7_1 { arch: "armv7-a", mhz: 792 } }
+///     solo { M4 { arch: "armv7e-m", mhz: 200 } }
+/// }
+/// ```
+///
 /// Core ids must match what the platform puts in `BootInfo::core_id`, so
-/// declaration order is the board's numbering. Cores that belong to no
-/// cluster are not expressible here; write the array by hand for those.
+/// declaration order is the board's numbering: clustered cores first, in
+/// cluster order, then the solo group.
 #[macro_export]
 macro_rules! cpus {
-    ( $( cluster $cl:ident { $( $core:ident { arch: $arch:expr, mhz: $mhz:expr } ),+ $(,)? } )+ ) => {
+    (
+        $( cluster $cl:ident { $( $core:ident { arch: $arch:expr, mhz: $mhz:expr } ),+ $(,)? } )*
+        $( solo { $( $solo:ident { arch: $sarch:expr, mhz: $smhz:expr } ),+ $(,)? } )?
+    ) => {
         pub mod cpu {
-            $crate::__cpu_ids!(0u8; $($cl)+);
-            $crate::__cpu_ids!(0u8; $($($core)+)+);
+            $crate::__cpu_ids!(0u8; $($cl)*);
+            $crate::__cpu_ids!(0u8; $($($core)+)* $($($solo)+)?);
         }
 
-        pub const CPUS: [$crate::dt::CpuNode; $crate::__cpu_count!($($($core)+)+)] = [
+        pub const CPUS: [$crate::dt::CpuNode;
+            $crate::__cpu_count!($($($core)+)* $($($solo)+)?)] = [
             $($(
                 $crate::dt::CpuNode {
                     name: stringify!($core),
@@ -197,7 +212,16 @@ macro_rules! cpus {
                     cluster: Some(cpu::$cl),
                     id: cpu::$core,
                 },
-            )+)+
+            )+)*
+            $($(
+                $crate::dt::CpuNode {
+                    name: stringify!($solo),
+                    arch: $sarch,
+                    mhz: $smhz,
+                    cluster: None,
+                    id: cpu::$solo,
+                },
+            )+)?
         ];
     };
 }

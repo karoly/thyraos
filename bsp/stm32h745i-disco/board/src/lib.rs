@@ -43,17 +43,14 @@ pub const LED_NODES: [thyra_hal::dt::LedNode; 2] = [led(pi(13)), led(pj(2))];
 pub const BUTTON_NAMES: [&str; 1] = ["B1"];
 pub const BUTTON_NODES: [thyra_hal::dt::ButtonNode; 1] = [button(pc(13))];
 
-/// Both cores of the part, for `lscore`. Clocks are the post-
-/// `clocks::init` tree the CM7 sets up: PLL1 gives 400 MHz to the CM7,
-/// and the CM4's D2 domain runs at HCLK = 200 MHz.
-pub const CPUS: [thyra_hal::dt::CpuNode; 2] = [
-    thyra_hal::dt::CpuNode {
-        name: "CM7", arch: "armv7e-m", mhz: 400, cluster: Some(0), id: 0,
-    },
-    thyra_hal::dt::CpuNode {
-        name: "CM4", arch: "armv7e-m", mhz: 200, cluster: Some(0), id: 1,
-    },
-];
+// Both cores. Clocks are the post-`clocks::init` tree the CM7 sets up:
+// PLL1 gives 400 MHz to the CM7, and the CM4's D2 domain runs at
+// HCLK = 200 MHz. Each core is its own cluster so a task can name the AMP
+// peer as `cluster(cpu::CM4)`.
+thyra_hal::cpus! {
+    cluster CM7 { CM7_0 { arch: "armv7e-m", mhz: 400 } }
+    cluster CM4 { CM4_0 { arch: "armv7e-m", mhz: 200 } }
+}
 
 /// STM32H745XI memory map for `lsmem`: 2 MB flash in two banks, and
 /// ~1 MB of RAM spread over TCM, AXI and the D2/D3 SRAMs. Speeds are the
