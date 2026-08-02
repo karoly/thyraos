@@ -14,6 +14,8 @@ pub mod console;
 pub mod ipc;
 pub mod irq;
 pub mod sched;
+#[cfg(feature = "shell")]
+pub mod shell;
 pub mod sync;
 pub mod task;
 pub mod timer;

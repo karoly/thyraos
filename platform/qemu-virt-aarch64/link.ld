@@ -14,6 +14,13 @@ SECTIONS
         *(.rodata .rodata.*)
     }
 
+    /* Shell command registry (kernel feature `shell`). */
+    .thyra_commands : ALIGN(8) {
+        __thyra_commands_start = .;
+        KEEP(*(.thyra_commands));
+        __thyra_commands_end = .;
+    }
+
     /* #[task] registrations: spawn hooks walked by spawn_registered(). */
     .thyra_tasks : ALIGN(8) {
         __thyra_tasks_start = .;

@@ -100,6 +100,10 @@ The API underneath, all in the prelude:
 - **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
 - **Interrupts**: `irq::register(line, handler)` — controller-agnostic.
 - **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
+- **Shell** (kernel feature `shell`): the interactive console with
+  builtins (`help`, `ps`, `free`, `kill`, `uptime`, `heartbeat`, `echo`,
+  `overflow`); register your own commands from any crate with
+  `thyra_kernel::command!("name", "help", |args| { ... })`.
 
 ## Examples
 
@@ -114,7 +118,7 @@ target; each module's doc comment states its expected output):
 | `mutex` | the priority-inversion scenario, survived: watch LOW get boosted past MID |
 | `lifecycle` | tasks exit by returning; join; `Task::release` slot recycling |
 | `channel` | typed request/response with the worker on the other core; throughput demo |
-| `shell` | interactive console: cross-core `ps`, `free`, `kill`, `uptime`, `heartbeat`, `echo`, `prime <n>` (computed by the CM4), `overflow` (fault-recovery demo) |
+| `shell` | the kernel shell feature + example commands: cross-core `psall`, `prime <n>` (computed by the CM4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG — via the board device tree |
 
 Adding one: drop `examples/src/yours.rs` with `#[task]` fns, add

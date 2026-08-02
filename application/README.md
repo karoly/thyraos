@@ -62,6 +62,28 @@ reaches the kernel through `BootInfo`, and at boot the kernel walks the
 matches the core. On the DISCO both AMP images (CM7 + CM4) build with the
 same selection, so placements like `on = cluster(1)` resolve consistently.
 
+## Adding the shell to your application
+
+The diagnostic shell is a kernel feature. Opt in from
+`application/Cargo.toml`:
+
+```toml
+thyra-kernel = { path = "../kernel", features = ["shell"] }
+```
+
+That alone gives you the console with the builtins (`help`, `ps`, `free`,
+`kill`, `uptime`, `heartbeat`, `echo`, `overflow`). Add your own commands
+from anywhere in your code:
+
+```rust
+thyra_kernel::command!("mode", "get/set the operating mode", |args| {
+    kprintln!("mode: {args}");
+});
+```
+
+Commands self-register through the `.thyra_commands` linker section —
+same pattern as `#[task]`, no list to maintain.
+
 If you ever need *several* applications in one checkout, that's the point
 to design a selection mechanism — deliberately not built before the need
 exists.
