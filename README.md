@@ -249,6 +249,9 @@ reset (reflash the same image). Hardware reset: the black B2 button.
 
 ## Roadmap
 
+The forward plan (four new boards, five phases, what each unlocks) lives
+in [ROADMAP.md](ROADMAP.md). Completed milestones:
+
 - [x] M0–M1 — workspace; UART hello on QEMU aarch64 + riscv64
 - [x] M2 — exceptions/traps, GICv2 + SBI timers, 100 Hz tick;
       M2.5 ARMv7E-M port on DISCO hardware

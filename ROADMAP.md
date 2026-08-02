@@ -1,0 +1,92 @@
+# ThyraOS Roadmap — platforms and peripherals
+
+Principles, learned the hard way on the H745:
+1. **Verifiability drives order** — a port isn't done until its board
+   answers over its own console; prefer boards whose proof needs no
+   external hardware.
+2. **Documentation quality is a hard gate** — public TRMs before
+   folklore (the RTD1619B's absence of one is why the T3 waits).
+3. **Each phase must unlock a kernel capability**, not just add a board.
+4. Pin-level facts get verified at bring-up, never assumed (UM2488
+   taught us; datasheets are checked when the wires are live).
+
+## Current state
+
+- Kernel: preemptive scheduling, priority inheritance, AMP placement,
+  doorbell-driven typed channels, MPU guards + fault recovery, shell
+  with command registry (incl. cross-core sessions).
+- Architectures: armv8-a (aarch64, QEMU), riscv64 (QEMU), armv7e-m
+  (STM32H745, hardware-verified end to end at 400 MHz dual-core).
+- Drivers (stm32h7): GPIO, EXTI, USART, RNG, ADC, TIM, I2C, CRC, DMA —
+  all silicon-verified; SPI awaiting a bus device.
+
+## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor
+
+Cortex-M4F @ 144 MHz — our existing `armv7em` arch runs as-is. The point
+is **proving the portability claims**: a new vendor pin dialect
+(`P5_9()`-style), `drivers/xmc4/` family (USIC-based UART, CCU4 timers,
+VADC), `boards/xmc4700-relax`, a platform crate — with zero kernel
+changes expected. Also exercises the single-core degradation contract on
+hardware, and forces a second flashing story in xtask (J-Link OB /
+probe-rs instead of ST-LINK mass storage).
+
+Deliverable: shell prompt + `temp`-class driver bench on the Relax Kit.
+
+## Phase P2 — MilkV DuoS: RISC-V on silicon (the keystone)
+
+SOPHGO SG2000 (C906 RV64GCV @ 1 GHz). Builds the machinery every
+remaining A-class board reuses:
+
+- U-Boot chainload boot path + xtask flash/boot tooling (SD card).
+- **PLIC driver** + riscv irq_register (first RISC-V external interrupts).
+- **Runtime FDT parser** filling the same `hal::dt` nodes the compile-time
+  boards use — the second source the vocabulary was designed for.
+- 16550 UART (`reg_shift` finally earns its keep on hardware).
+
+Deliverable: shell prompt on the C906; `hal::dt` nodes parsed from the
+DTB U-Boot hands us.
+
+## Phase P3 — TechNexion Pico-Pi i.MX7D: heterogeneous AMP, take two
+
+2× Cortex-A7 (ARMv7-A, 32-bit — a NEW arch crate: aarch32 boot,
+vectors, context switch, GICv2 reuse) + 1× Cortex-M4 (existing arch,
+new i.MX peripheral family). Unlocks:
+
+- `arch/armv7a` — third ARM flavor, completing the A/R/M story short of
+  aarch32-vs-aarch64 unification questions.
+- **MU hardware mailbox as a channel transport** — the deferred
+  "multicore without relying on shared SRAM" scenario, implemented
+  behind the same send/recv surface.
+- Cross-ISA AMP: placement/channels between an A7 kernel and an M4
+  kernel — the strongest abstraction test yet.
+
+## Phase P4 — Arrow Chameleon96: SMP (and the FPGA frontier)
+
+Cyclone V SoC, 2× Cortex-A9. The SMP debut (public TRM, unlike the T3):
+
+- Spinlocks replacing irq-off-only critical sections; per-core state.
+- PSCI-less A9 secondary bring-up, SGIs for cross-core scheduling.
+- `Placement` graduating to a scheduler affinity mask — one kernel,
+  `ps` showing all cores natively.
+
+Stretch frontier: FPGA-defined peripherals — synthesize a device, then
+write its ThyraOS driver against a device-tree node we also author.
+
+## Phase P5 — XpressReal T3: aarch64 on silicon
+
+4× Cortex-A55. Inherits P2's chainload + FDT machinery and P4's SMP
+work; remaining novelty is mining peripheral facts without a TRM
+(vendor device tree) and the DISCO-as-UART-bridge hardware path already
+built. Ends with SMP ThyraOS on the board that started this project.
+
+## Peripheral tracks (cross-cutting)
+
+- **Near**: RTC, IWDG, HSEM (H745); SPI against a real device; PWM.
+- **With P1/P2 boards**: SD/MMC (DuoS boot medium, XMC + C96 have
+  slots), Ethernet MAC (XMC4700, C96, DuoS) — opens the (far) network
+  stack question.
+- **Far**: USB device, WiFi/BT over SDIO (DuoS), CAN/EtherCAT (XMC),
+  audio (SAI + the already-verified WM8994).
+
+Every driver lands with a shell command or demo that proves it on
+silicon, same as the first nine.
