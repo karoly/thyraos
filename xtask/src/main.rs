@@ -12,8 +12,10 @@ use std::path::PathBuf;
 use std::process::{exit, Command};
 
 enum Run {
-    /// No flasher: produce a raw image for the board's own bootloader.
-    Image {
+    /// No debug probe: hand the image to the board's own bootloader over
+    /// the serial console (U-Boot Y-modem), falling back to just building
+    /// the image if no console is attached.
+    UBoot {
         load_addr: &'static str,
     },
     /// Flash over a debug probe (J-Link, else probe-rs).
@@ -72,7 +74,7 @@ const PLATFORMS: &[Platform] = &[
         arch: "duos",
         package: "milkv-duos",
         target: "riscv64gc-unknown-none-elf",
-        run: Run::Image { load_addr: "0x80200000" },
+        run: Run::UBoot { load_addr: "0x80200000" },
         // No user LEDs/buttons declared yet, and no SG2000 driver bench.
         example_features: &[],
     },
@@ -140,7 +142,7 @@ fn main() {
                 Run::Probe { chip, jlink_device, load_addr } => {
                     flash_probe(p, release, chip, jlink_device, load_addr)
                 }
-                Run::Image { load_addr } => make_image(p, release, load_addr),
+                Run::UBoot { load_addr } => uboot_load(p, release, load_addr),
             }
         }
         _ => {
@@ -229,21 +231,165 @@ fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load
     }
 }
 
-/// Produce a raw binary for a board that boots through its own loader
-/// (U-Boot on the Duo S) and print the incantation to run it.
-fn make_image(p: &Platform, release: bool, load_addr: &str) {
+/// Build the raw image and, if a serial console is attached, push it
+/// straight into the board's RAM through U-Boot — no SD card shuffling.
+///
+/// Sequence: interrupt autoboot, `loady <addr>`, Y-modem the image, `go`.
+/// Set `THYRA_DUOS_TTY` to pick a port explicitly.
+fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
     let elf = elf_path(p, release);
     let bin = format!("target/{}.bin", p.package);
     exec(&mut objcopy_cmd(
         &llvm_tool("llvm-objcopy"),
         [&elf, "-O", "binary", &bin],
     ));
-    let size = std::fs::metadata(&bin).map(|m| m.len()).unwrap_or(0);
-    println!("image: {bin} ({size} bytes), load at {load_addr}");
-    println!("  copy it to the SD card's FAT partition, then at the U-Boot prompt:");
-    println!("    fatload mmc 0:1 {load_addr} {}.bin", p.package);
-    println!("    go {load_addr}");
-    println!("  console: 115200 8N1 on header pins 8/10 (GND pin 6)");
+    let image = std::fs::read(&bin).expect("read image");
+    println!("image: {bin} ({} bytes), load at {load_addr}", image.len());
+
+    let Some(tty) = console_port() else {
+        println!("no serial console found (set THYRA_DUOS_TTY). To load by hand:");
+        println!("    fatload mmc 0:1 {load_addr} {}.bin", p.package);
+        println!("    go {load_addr}");
+        return;
+    };
+    println!("+ console {tty} @115200 — interrupting U-Boot");
+
+    let mut stty = Command::new("stty");
+    stty.args(["-F", &tty, "115200", "raw", "-echo"]);
+    exec(&mut stty);
+
+    match ymodem_to_uboot(&tty, &image, load_addr) {
+        Ok(()) => {
+            println!("+ transferred; starting at {load_addr}");
+            let mut tail = Command::new("sh");
+            tail.args(["-c", &format!("timeout 10 cat {tty} || true")]);
+            exec(&mut tail);
+        }
+        Err(e) => {
+            eprintln!("serial load failed: {e}");
+            eprintln!("fallback — copy {bin} to the SD/eMMC FAT partition, then:");
+            eprintln!("    fatload mmc 0:1 {load_addr} {}.bin", p.package);
+            eprintln!("    go {load_addr}");
+            exit(1);
+        }
+    }
+}
+
+/// First plausible USB-serial console, honouring `THYRA_DUOS_TTY`.
+fn console_port() -> Option<String> {
+    if let Ok(t) = std::env::var("THYRA_DUOS_TTY") {
+        return Some(t);
+    }
+    for prefix in ["/dev/ttyUSB", "/dev/ttyACM"] {
+        for n in 0..4 {
+            let p = format!("{prefix}{n}");
+            if std::path::Path::new(&p).exists() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Drive U-Boot's `loady` with a Y-modem batch transfer.
+///
+/// Y-modem here is deliberately minimal: one file, 1 KiB data blocks,
+/// CRC-16/XMODEM, and the trailing empty header that ends the batch.
+fn ymodem_to_uboot(tty: &str, image: &[u8], load_addr: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut port = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tty)
+        .map_err(|e| format!("open {tty}: {e}"))?;
+
+    // Interrupt autoboot, then ask U-Boot to receive.
+    for _ in 0..20 {
+        port.write_all(b"\n").map_err(|e| e.to_string())?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drain(&mut port);
+    port.write_all(format!("loady {load_addr}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+
+    // The receiver announces readiness with 'C' (CRC mode).
+    wait_for(&mut port, b'C', 15)?;
+
+    let name = b"thyraos.bin";
+    let mut header = vec![0u8; 128];
+    header[..name.len()].copy_from_slice(name);
+    let size = format!("{}", image.len());
+    header[name.len() + 1..name.len() + 1 + size.len()].copy_from_slice(size.as_bytes());
+    send_block(&mut port, 0, &header)?;
+    expect_ack(&mut port)?;
+    wait_for(&mut port, b'C', 10)?;
+
+    for (i, chunk) in image.chunks(1024).enumerate() {
+        let mut block = vec![0x1a; 1024]; // pad with SUB, per the spec
+        block[..chunk.len()].copy_from_slice(chunk);
+        send_block(&mut port, (i + 1) as u8, &block)?;
+        expect_ack(&mut port)?;
+    }
+
+    port.write_all(&[0x04]).map_err(|e| e.to_string())?; // EOT
+    let _ = expect_ack(&mut port);
+    port.write_all(&[0x04]).map_err(|e| e.to_string())?;
+    let _ = expect_ack(&mut port);
+    let _ = wait_for(&mut port, b'C', 5);
+    send_block(&mut port, 0, &[0u8; 128])?; // empty header ends the batch
+    let _ = expect_ack(&mut port);
+
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    port.write_all(format!("go {load_addr}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn crc16(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0;
+    for &b in data {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+fn send_block(port: &mut std::fs::File, seq: u8, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut pkt = Vec::with_capacity(data.len() + 5);
+    pkt.push(if data.len() == 1024 { 0x02 } else { 0x01 }); // STX / SOH
+    pkt.push(seq);
+    pkt.push(!seq);
+    pkt.extend_from_slice(data);
+    pkt.extend_from_slice(&crc16(data).to_be_bytes());
+    port.write_all(&pkt).map_err(|e| e.to_string())
+}
+
+fn drain(port: &mut std::fs::File) {
+    use std::io::Read;
+    let mut buf = [0u8; 256];
+    let _ = port.read(&mut buf);
+}
+
+fn wait_for(port: &mut std::fs::File, want: u8, secs: u64) -> Result<(), String> {
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut buf = [0u8; 1];
+    while std::time::Instant::now() < deadline {
+        if let Ok(1) = port.read(&mut buf) {
+            if buf[0] == want {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("timed out waiting for {want:#04x} from the bootloader"))
+}
+
+fn expect_ack(port: &mut std::fs::File) -> Result<(), String> {
+    wait_for(port, 0x06, 10)
 }
 
 /// JLinkExe from PATH, or the usual extracted/installed locations.
