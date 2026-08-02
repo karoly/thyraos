@@ -44,9 +44,14 @@ pub const CONSOLE_DX0_SOURCE: u8 = 1; // DX0B
 pub const LED_NAMES: [&str; 2] = ["LED1", "LED2"];
 pub const LED_NODES: [thyra_hal::dt::LedNode; 2] = [led(p5(9)), led(p5(8))];
 
-/// User buttons, in silkscreen order (pressed = low).
-pub const BUTTON_NAMES: [&str; 1] = ["BUTTON1"];
-pub const BUTTON_NODES: [thyra_hal::dt::ButtonNode; 1] = [button(p15(13)).active_low()];
+/// User buttons, in silkscreen order (pressed = low). Both live on the
+/// analog port P15, whose digital input stage the GPIO driver enables via
+/// PDISC — without that they read a constant level forever.
+pub const BUTTON_NAMES: [&str; 2] = ["BUTTON1", "BUTTON2"];
+pub const BUTTON_NODES: [thyra_hal::dt::ButtonNode; 2] = [
+    button(p15(13)).active_low(),
+    button(p15(12)).active_low(),
+];
 
 static LEDS_TAKEN: AtomicU32 = AtomicU32::new(0);
 static BUTTONS_TAKEN: AtomicU32 = AtomicU32::new(0);

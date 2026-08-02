@@ -14,10 +14,15 @@ const PORT_STRIDE: usize = 0x100;
 const OMR: usize = 0x04;
 const IOCR0: usize = 0x10;
 const IN: usize = 0x24;
+/// Pin Function Decision Control — read-only on ports 0..13, writable on
+/// the analog ports 14/15, where a set bit means "digital input disabled".
+const PDISC: usize = 0x60;
+const FIRST_ANALOG_PORT: u8 = 14;
 
 pub struct Pin {
     base: usize,
     n: u8,
+    port: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +38,19 @@ impl Pin {
         Pin {
             base: PORT_BASE + r.port as usize * PORT_STRIDE,
             n: r.pin,
+            port: r.port,
+        }
+    }
+
+    /// Ports 14/15 are analog: their pins power up with the digital input
+    /// stage disabled, so a button on P15.x reads as a constant level
+    /// until its PDISC bit is cleared.
+    fn enable_digital(&self) {
+        if self.port >= FIRST_ANALOG_PORT {
+            unsafe {
+                let reg = (self.base + PDISC) as *mut u32;
+                write_volatile(reg, read_volatile(reg) & !(1 << self.n));
+            }
         }
     }
 
@@ -52,11 +70,13 @@ impl Pin {
     }
 
     pub fn into_output(self) -> Output {
+        self.enable_digital();
         self.set_mode(Mode::Output);
         Output { pin: self }
     }
 
     pub fn into_input(self, pull_up: bool) -> Input {
+        self.enable_digital();
         self.set_mode(if pull_up { Mode::InputPullUp } else { Mode::InputTristate });
         Input { pin: self }
     }

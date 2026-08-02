@@ -46,6 +46,10 @@ changes.
     driver programs. ±1 °C linearity, ±6 °C offset.
   Planned: ERU (pin interrupts, replacing the polled button), VADC,
   GPDMA, CAN, Ethernet.
-- **Devices** are named by silkscreen label, never colour: `LED1` =
-  P5.9, `LED2` = P5.8, `BUTTON1` = P15.13 (active low). Verify with
-  `led` / `button` in the shell, or `--example hal-demo`.
+- **Devices** (all hardware-verified, named by silkscreen label):
+  `LED1` = P5.9, `LED2` = P5.8, `BUTTON1` = P15.13, `BUTTON2` = P15.12
+  (buttons active low). Check them with `led` / `button` in the shell.
+  - **P14/P15 are analog ports**: a pin there has its digital input stage
+    disabled at reset (`PDISC`, which is read-only on ports 0–13 and
+    writable only here), so a button on P15.x reads a constant level
+    until the driver clears its PDISC bit. Both buttons are on P15.

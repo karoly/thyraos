@@ -80,7 +80,7 @@ thyra_kernel::command!("button", "button [<id>|<name>]: read its state", |args| 
         Some(b) => kprintln!(
             "{}: {}",
             board::BUTTON_NAMES[idx],
-            if b.is_pressed() { "PRESSED" } else { "released" }
+            if b.is_pressed() { "pressed" } else { "released" }
         ),
     }
 });
