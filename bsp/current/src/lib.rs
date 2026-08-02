@@ -36,5 +36,8 @@ pub use board_xmc4700_relax::*;
 #[cfg(feature = "milkv-duos")]
 pub use board_milkv_duos::*;
 
+#[cfg(feature = "xpressreal-t3")]
+pub use board_xpressreal_t3::*;
+
 #[cfg(feature = "pico-pi-imx7")]
 pub use board_pico_pi_imx7::*;

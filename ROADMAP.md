@@ -22,7 +22,8 @@ Principles, learned the hard way on the H745:
 - Architectures: armv8-a (aarch64, QEMU), armv7e-m (STM32H745,
   hardware-verified end to end at 400 MHz dual-core), armv7-a (i.MX7D
   Cortex-A7, hardware-verified), riscv64 (QEMU virt *and* SG2000 C906 —
-  one crate, hardware-verified).
+  one crate, hardware-verified), armv8-a on silicon (RTD1619B Cortex-A55:
+  EL2→EL1, own MMU; awaiting a GICv3 driver for interrupts).
 - Drivers (stm32h7): GPIO, EXTI, USART, RNG, ADC, TIM, I2C, CRC, DMA —
   all silicon-verified; SPI awaiting a bus device.
 
@@ -115,7 +116,25 @@ Cyclone V SoC, 2× Cortex-A9. The SMP debut (public TRM, unlike the T3):
 Stretch frontier: FPGA-defined peripherals — synthesize a device, then
 write its ThyraOS driver against a device-tree node we also author.
 
-## Phase P5 — XpressReal T3: aarch64 on silicon
+## Phase P5 — XpressReal T3: aarch64 on silicon — CONSOLE UP
+
+`kernel::main` runs to completion on a Cortex-A55: console over UART0 at
+460800, U-Boot 2024.01 chainload, EL2→EL1 handoff, and ThyraOS's **own
+MMU**. Fourth architecture on silicon.
+
+Two things generalised out of this board and now benefit every aarch64
+target: `boot.s` detects `CurrentEL` and drops from EL2, and
+`arch/aarch64::init_mmu` builds a flat Normal/Device map instead of
+inheriting the bootloader's — without it `LDXR`/`STXR` abort with
+"unsupported exclusive access", which is the same class of failure as the
+Pico-Pi's `dcache off`.
+
+Next, and the only thing between the T3 and a shell: **`drivers/gicv3.rs`**.
+The RTD1619B has a GICv3, so there is no timer interrupt yet and nothing
+preempts the idle loop. Then SMP across the 4 cores via PSCI (`smc`).
+Gotchas in [bsp/xpressreal-t3/README.md](bsp/xpressreal-t3/README.md).
+
+### Original plan
 
 4× Cortex-A55. Inherits P2's chainload + FDT machinery and P4's SMP
 work; remaining novelty is mining peripheral facts without a TRM

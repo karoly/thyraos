@@ -20,6 +20,7 @@ dependencies = [
  "board-qemu-virt-riscv64",
  "board-stm32h745i-disco",
  "board-xmc4700-relax",
+ "board-xpressreal-t3",
 ]
 
 [[package]]
@@ -63,6 +64,13 @@ name = "board-xmc4700-relax"
 version = "0.1.0"
 dependencies = [
  "thyra-drivers",
+ "thyra-hal",
+]
+
+[[package]]
+name = "board-xpressreal-t3"
+version = "0.1.0"
+dependencies = [
  "thyra-hal",
 ]
 
@@ -219,6 +227,19 @@ dependencies = [
  "thyra-drivers",
  "thyra-examples",
  "thyra-hal",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "xpressreal-t3"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "board-current",
+ "board-xpressreal-t3",
+ "thyra-arch-aarch64",
+ "thyra-drivers",
+ "thyra-examples",
  "thyra-kernel",
 ]
 

@@ -1,0 +1,7 @@
+[package]
+name = "board-xpressreal-t3"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thyra-hal = { path = "../../../hal" }

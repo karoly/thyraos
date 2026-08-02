@@ -86,6 +86,13 @@ const PLATFORMS: &[Platform] = &[
         example_features: &[],
     },
     Platform {
+        arch: "t3",
+        package: "xpressreal-t3",
+        target: "aarch64-unknown-none",
+        run: Run::UBoot { load_addr: "0x10000000" },
+        example_features: &[],
+    },
+    Platform {
         arch: "xmc",
         package: "xmc4700-relax",
         target: "thumbv7em-none-eabi",
@@ -355,11 +362,18 @@ fn ymodem_to_uboot(
         expect_ack(&mut port)?;
     }
 
+    // Terminating handshake, which differs by U-Boot vintage: 2015.04
+    // (Pico-Pi, Duo S) NAKs the first EOT and wants a second, while
+    // 2024.01 (XpressReal T3) ACKs it and immediately sends 'C' for the
+    // next file — a second EOT there is answered with CAN and cancels the
+    // whole transfer. So send one, and only repeat it if the receiver has
+    // not already moved on.
     port.write_all(&[0x04]).map_err(|e| e.to_string())?; // EOT
-    let _ = expect_ack(&mut port);
-    port.write_all(&[0x04]).map_err(|e| e.to_string())?;
-    let _ = expect_ack(&mut port);
-    let _ = wait_for(&mut port, b'C', 5);
+    if wait_for(&mut port, b'C', 3).is_err() {
+        port.write_all(&[0x04]).map_err(|e| e.to_string())?;
+        let _ = expect_ack(&mut port);
+        let _ = wait_for(&mut port, b'C', 5);
+    }
     send_block(&mut port, 0, &[0u8; 128])?; // empty header ends the batch
     let _ = expect_ack(&mut port);
 

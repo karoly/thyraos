@@ -30,6 +30,10 @@ compile_error!("build through `cargo xtask` (or enable the `app` feature)");
 
 #[no_mangle]
 extern "C" fn kmain(dtb: usize) -> ! {
+    // Own the translation regime rather than inheriting the previous
+    // stage's: LDXR/STXR need Normal memory, and with the MMU off ARMv8
+    // treats everything as Device.
+    thyra_arch_aarch64::init_mmu(board::MEMORIES[0].base, board::MEMORIES[0].len);
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
     thyra_kernel::main(&BootInfo {
