@@ -12,9 +12,11 @@ use std::path::PathBuf;
 use std::process::{exit, Command};
 
 enum Run {
-    /// Flash over a debug probe (probe-rs) and point at the serial console.
+    /// Flash over a debug probe (J-Link, else probe-rs).
     Probe {
         chip: &'static str,
+        jlink_device: &'static str,
+        load_addr: &'static str,
     },
     Qemu {
         qemu: &'static str,
@@ -59,7 +61,12 @@ const PLATFORMS: &[Platform] = &[
         arch: "xmc",
         package: "xmc4700-relax",
         target: "thumbv7em-none-eabi",
-        run: Run::Probe { chip: "XMC4700-F144x2048" },
+        run: Run::Probe {
+            chip: "XMC4700-F144x2048",
+            jlink_device: "XMC4700-2048",
+            // Uncached flash alias; the cached alias is not programmable.
+            load_addr: "0x0C000000",
+        },
     },
 ];
 
@@ -110,7 +117,9 @@ fn main() {
             match &p.run {
                 Run::Qemu { qemu, args } => run_qemu(p, qemu, args, release),
                 Run::DiscoFlash => flash_disco(p, release),
-                Run::Probe { chip } => flash_probe(p, release, chip),
+                Run::Probe { chip, jlink_device, load_addr } => {
+                    flash_probe(p, release, chip, jlink_device, load_addr)
+                }
             }
         }
         _ => {
@@ -149,26 +158,75 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
     }
 }
 
-/// Flash via probe-rs (J-Link OB / CMSIS-DAP boards) and reset.
-fn flash_probe(p: &Platform, release: bool, chip: &str) {
+/// Flash over a SEGGER J-Link (SWD), falling back to probe-rs.
+///
+/// J-Link first because probe-rs cannot attach to an XMC with erased
+/// flash: its attach sequence breakpoints the reset vector, which reads
+/// 0xFFFFFFFF on a blank device and is rejected as out of range.
+fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load_addr: &str) {
     let elf = elf_path(p, release);
+    let bin = format!("{elf}.bin");
+    exec(&mut objcopy_cmd(
+        &llvm_tool("llvm-objcopy"),
+        [&elf, "-O", "binary", &bin],
+    ));
+
+    let script = "target/jlink-flash.jlink";
+    std::fs::write(
+        script,
+        format!("h\nloadbin {bin} {load_addr}\nr\ng\nqc\n"),
+    )
+    .unwrap();
+
+    let jlink = jlink_path();
+    let mut c = Command::new(&jlink);
+    c.args([
+        "-NoGui", "1", "-device", jlink_device, "-if", "SWD", "-speed", "4000",
+        "-autoconnect", "1", "-CommandFile", script,
+    ]);
+    println!("+ {} -device {jlink_device} (loadbin {bin} @ {load_addr})", jlink.display());
+    match c.output() {
+        Ok(o) if String::from_utf8_lossy(&o.stdout).matches("O.K.").count() >= 2 => {
+            println!("+ flashed and running; console: picocom -b 115200 /dev/ttyACM<n> (J-Link CDC)");
+            return;
+        }
+        _ => eprintln!("J-Link flashing unavailable; trying probe-rs..."),
+    }
+
     let mut c = Command::new("probe-rs");
     c.args(["download", "--chip", chip, &elf]);
-    println!("+ probe-rs download --chip {chip} {elf}");
     match c.status() {
         Ok(s) if s.success() => {
             let mut r = Command::new("probe-rs");
             r.args(["reset", "--chip", chip]);
             exec(&mut r);
-            println!("+ flashed; console: picocom -b 115200 /dev/ttyACM* (J-Link CDC)");
         }
         _ => {
-            eprintln!("probe-rs not available or flash failed.");
-            eprintln!("install: cargo install probe-rs-tools   (or use SEGGER JLinkExe)");
-            eprintln!("image: {elf}");
+            eprintln!("no working flasher. Install SEGGER J-Link tools or probe-rs-tools.");
+            eprintln!("image: {elf} (raw: {bin})");
             exit(1);
         }
     }
+}
+
+/// JLinkExe from PATH, or the usual extracted/installed locations.
+fn jlink_path() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        for base in [
+            format!("{home}/.local/jlink/opt/SEGGER"),
+            "/opt/SEGGER".to_string(),
+        ] {
+            if let Ok(dir) = std::fs::read_dir(&base) {
+                for e in dir.flatten() {
+                    let c = e.path().join("JLinkExe");
+                    if c.exists() {
+                        return c;
+                    }
+                }
+            }
+        }
+    }
+    PathBuf::from("JLinkExe")
 }
 
 fn run_qemu(p: &Platform, qemu: &str, args: &[&str], release: bool) {

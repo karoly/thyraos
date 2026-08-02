@@ -9,6 +9,7 @@ three architectures:
 | QEMU `virt` | ARMv8-A (aarch64) | all features, CI-style regression target |
 | QEMU `virt` | RISC-V (riscv64) | all features, CI-style regression target |
 | STM32H745I-DISCO | ARMv7E-M (Cortex-M7 + M4) | **primary hardware target**: 400 MHz, dual-core AMP, everything below verified on silicon |
+| XMC4700 Relax Kit | ARMv7E-M (Cortex-M4) | second MCU vendor, hardware-verified: shell over the on-board J-Link VCP |
 | [XpressReal T3](https://wiki.xpressreal.io) (RTD1619B, 4× Cortex-A55) | ARMv8-A | planned (M6): U-Boot chainload, runtime device tree, SMP |
 
 Feature highlights, all hardware-verified: preemptive fixed-priority
@@ -32,6 +33,7 @@ cargo xtask run aarch64 --example shell     # boot in QEMU (ctrl-a x quits)
 cargo xtask run riscv64 --example mutex
 cargo xtask run disco   --example hal-demo  # build BOTH H745 images, flash
                                             # via the ST-LINK drive, tail console
+cargo xtask run xmc     --example shell     # XMC4700 Relax Kit, flashed over J-Link
 cargo xtask build all   --example channel   # just build, every target
 cargo xtask run disco                       # run YOUR application (application/)
 ```
@@ -210,6 +212,28 @@ The examples are untouched — not even their `Cargo.toml`.
 - **Clocks (H745)**: 64 MHz HSI boot → 400 MHz CM7 / 200 MHz CM4 via PLL1
   at VOS1 (direct SMPS), flash wait states, I+D caches. Every wait is
   bounded and falls back to HSI rather than hanging.
+
+## Porting notes (what a new vendor actually costs)
+
+The XMC4700 port needed **zero kernel changes** — a driver family
+(`drivers/src/xmc4`: SCU, GPIO/IOCR, USIC-UART), a board crate, a
+platform crate, plus one NVIC-table size bump. What it *did* teach, all
+now encoded in the tree:
+
+- **Never trust remembered register maps.** The first attempt had the SCU
+  clock-gate register at the wrong offset and the USIC block uniformly 8
+  bytes off, so every field landed in its neighbour. Pull the vendor's
+  CMSIS header and verify.
+- **Establish CPU policy, don't inherit it.** Infineon's boot ROM leaves
+  `CCR.UNALIGN_TRP` set, so the unaligned accesses LLVM emits fault
+  instantly (ST's ROM leaves it clear). `arch/armv7em` now clears it for
+  every board.
+- **Measure the clock, don't assume it.** The ROM leaves ~36.6 MHz, not
+  the 24 MHz `OFI_FREQUENCY` implies — found by counting kernel ticks
+  over 60 s and by scanning host baud rates against a 0x55 stream.
+- **Interrupt-driven RX is not optional** on a UART without a receive
+  FIFO: the console masks interrupts while printing, and a 1-byte
+  receive register drops everything typed during that window.
 
 ## STM32H7 driver matrix
 

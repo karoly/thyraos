@@ -40,25 +40,23 @@ fn console_init() {
     gpio::Pin::from_ref(board::CONSOLE_TX).set_mode(gpio::Mode::Alt(board::CONSOLE_TX.af));
 }
 
-// Poll RX into the kernel stdin (USIC interrupt upgrade later).
-static INPUT_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+/// USIC0 service-request line 0 — receive events (XMC4700 vector table).
+const USIC0_SR0_IRQ: usize = 84;
 
-fn input_pump() {
-    loop {
-        // SAFETY: only reader of the RX side.
-        while let Some(b) = unsafe { (*core::ptr::addr_of_mut!(UART)).read_byte() } {
-            thyra_kernel::console::stdin_push(b);
-        }
-        thyra_kernel::sched::sleep(2);
+fn usic_rx_irq() {
+    // SAFETY: the ISR is the only reader of the RX side.
+    while let Some(b) = unsafe { (*core::ptr::addr_of_mut!(UART)).read_byte() } {
+        thyra_kernel::console::stdin_push(b);
     }
 }
 
-fn platform_tasks() {
-    INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
-}
+fn platform_tasks() {}
 
 fn irq_init() {
-    thyra_arch_armv7em::init_irqs_and_timer(24_000_000);
+    thyra_arch_armv7em::init_irqs_and_timer(board::PERIPH_HZ);
+    // SAFETY: console UART is initialized by now.
+    unsafe { (*core::ptr::addr_of_mut!(UART)).enable_rx_interrupt() };
+    thyra_kernel::irq::register(USIC0_SR0_IRQ, usic_rx_irq);
 }
 
 fn no_notify() {}

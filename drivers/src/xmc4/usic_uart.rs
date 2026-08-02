@@ -10,24 +10,32 @@ use core::ptr::{read_volatile, write_volatile};
 
 use thyra_hal::{SerialRx, SerialTx};
 
+// Offsets from the XMC4700 CMSIS header (USIC_CH_TypeDef). Verified on
+// silicon — an earlier set was uniformly 8 bytes high, which quietly
+// wrote each field into its neighbour (SCTR landed in PCR, TCSR in CCR),
+// so the channel never left disabled mode.
 const KSCFG: usize = 0x00C;
-const FDR: usize = 0x018;
-const BRG: usize = 0x01C;
-const DX0CR: usize = 0x024;
-const SCTR: usize = 0x03C;
-const TCSR: usize = 0x040;
-const PCR: usize = 0x044;
-const CCR: usize = 0x048;
-const PSR: usize = 0x050;
-const PSCR: usize = 0x054;
-const RBUF: usize = 0x05C;
+const FDR: usize = 0x010;
+const BRG: usize = 0x014;
+const INPR: usize = 0x018;
+const DX0CR: usize = 0x01C;
+const SCTR: usize = 0x034;
+const TCSR: usize = 0x038;
+const PCR: usize = 0x03C;
+const CCR: usize = 0x040;
+const PSR: usize = 0x048;
+const PSCR: usize = 0x04C;
+const RBUF: usize = 0x054;
 const TBUF0: usize = 0x080;
 
 const KSCFG_MODEN_BPMODEN: u32 = 0b11;
 const CCR_MODE_ASC: u32 = 0x2;
-const TCSR_TDV: u32 = 1 << 24;
-/// PSR receive indication + alternative receive (parity-error frames).
-const PSR_RX_FLAGS: u32 = (1 << 14) | (1 << 13);
+const TCSR_TDV: u32 = 1 << 7;
+/// PSR ASC-mode receive indications: RIF (bit 14) and AIF (bit 15).
+/// NOT bit 13 — that is TBIF, a *transmit* flag, and treating it as
+/// receive data makes every character the console prints look like an
+/// incoming keystroke (an endless prompt storm on hardware).
+const PSR_RX_FLAGS: u32 = (1 << 14) | (1 << 15);
 
 pub struct UsicUart {
     base: usize,
@@ -59,9 +67,15 @@ impl UsicUart {
             // 16 time quanta per bit (DCTQ = 15), PDIV = 0.
             write_volatile(self.reg(BRG), 15 << 10);
 
-            // 8-bit frames, MSB-shift config for ASC, passive high.
-            write_volatile(self.reg(SCTR), 1 | (1 << 8) | (7 << 16) | (7 << 24));
-            // Transmit: TDV single-shot mode.
+            // SCTR: SDIR=0 (LSB first — ASC), PDL=1 (line idles HIGH:
+            // with PDL=0 the receiver sees a permanent break and decodes
+            // 0x00 forever), TRM=1, FLE=7 and WLE=7 (8-bit frames/words).
+            write_volatile(
+                self.reg(SCTR),
+                (1 << 1) | (1 << 8) | (7 << 16) | (7 << 24),
+            );
+            // TCSR: TDEN=1 (TBUF valid triggers a transfer), TDSSM=1
+            // (single-shot: TBUF is cleared after each frame).
             write_volatile(self.reg(TCSR), (1 << 10) | (1 << 8));
             // ASC: 3-sample majority, sample point mid-bit (9 of 16).
             write_volatile(self.reg(PCR), 1 | (9 << 8));
@@ -69,6 +83,21 @@ impl UsicUart {
             write_volatile(self.reg(DX0CR), dx0_source as u32 & 0x7);
             // Go: ASC mode starts the kernel.
             write_volatile(self.reg(CCR), CCR_MODE_ASC);
+        }
+    }
+
+    /// Route receive events to service-request line 0 and enable them, so
+    /// a byte wakes an interrupt instead of waiting for the next poll
+    /// (the USIC's receive buffer is 1-2 bytes deep — polling at tick rate
+    /// drops nearly every character of a typed line). The platform binds
+    /// the matching NVIC line (USIC0 SR0 = IRQ 84 on the XMC4700).
+    pub fn enable_rx_interrupt(&self) {
+        unsafe {
+            // RINP/AINP = 0 → both receive events raise SR0.
+            let inpr = read_volatile(self.reg(INPR)) & !((0x7 << 8) | (0x7 << 12));
+            write_volatile(self.reg(INPR), inpr);
+            let ccr = read_volatile(self.reg(CCR));
+            write_volatile(self.reg(CCR), ccr | (1 << 14) | (1 << 15)); // RIEN|AIEN
         }
     }
 }

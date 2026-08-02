@@ -181,8 +181,22 @@ const CSR_ENABLE_TICKINT_CPUCLK: u32 = 0b111;
 
 const SCB_CFSR: usize = 0xE000_ED28;
 
-/// Arm SysTick at [`timer::TICK_HZ`] from the CPU clock.
+const SCB_CCR: usize = 0xE000_ED14;
+const CCR_UNALIGN_TRP: u32 = 1 << 3;
+
+/// Arm SysTick at [`timer::TICK_HZ`] from the CPU clock, after putting
+/// the core in a known configuration state.
 pub fn init_irqs_and_timer(cpu_hz: u32) {
+    unsafe {
+        // Establish CCR policy rather than inherit whatever the vendor's
+        // boot ROM left: Infineon's XMC ROM enables UNALIGN_TRP, so the
+        // unaligned loads LLVM freely emits for ARMv7-M fault (formatting
+        // code dies instantly); ST's ROM leaves it clear. Clearing it
+        // makes every board behave like the architecture promises.
+        let ccr = read_volatile(SCB_CCR as *const u32);
+        write_volatile(SCB_CCR as *mut u32, ccr & !CCR_UNALIGN_TRP);
+        asm!("dsb", "isb");
+    }
     unsafe {
         write_volatile(SYST_RVR as *mut u32, cpu_hz / timer::TICK_HZ as u32 - 1);
         write_volatile(SYST_CVR as *mut u32, 0);

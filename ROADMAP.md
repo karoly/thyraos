@@ -22,7 +22,14 @@ Principles, learned the hard way on the H745:
 - Drivers (stm32h7): GPIO, EXTI, USART, RNG, ADC, TIM, I2C, CRC, DMA —
   all silicon-verified; SPI awaiting a bus device.
 
-## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor
+## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
+
+Shell running on silicon over the on-board J-Link VCP (115200 8N1), zero
+kernel changes. Follow-ups: explicit PLL clock bring-up (144 MHz) to
+replace the measured 36.6 MHz constant, USIC receive FIFO, ERU-based
+button interrupts, then the XMC driver wave (CCU4 timers, VADC, CAN).
+
+### Original plan
 
 Cortex-M4F @ 144 MHz — our existing `armv7em` arch runs as-is. The point
 is **proving the portability claims**: a new vendor pin dialect

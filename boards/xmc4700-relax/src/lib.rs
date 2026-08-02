@@ -12,8 +12,17 @@ use thyra_drivers::xmc4::board_devices::{Button, Led};
 use thyra_drivers::xmc4::pins::{p1, p15, p5};
 use thyra_hal::dt::{button, led, MmioNode, UartNode};
 
-/// Peripheral clock at boot (fOFI backup clock).
-pub const PERIPH_HZ: u32 = 24_000_000;
+/// Effective CPU/peripheral clock as left by the boot ROM.
+///
+/// MEASURED on silicon, not inherited from documentation: counting kernel
+/// ticks over 60 s (RVR programmed from a 24 MHz assumption) gave 152.6 Hz
+/// instead of 100 Hz → 36.6 MHz, and a 0x55 stream programmed for 115200
+/// decoded cleanly at 172800 (the same 1.5x). XMCLib's `OFI_FREQUENCY`
+/// says 24 MHz, so the ROM evidently leaves a different tree up; the SCU
+/// clock registers read back as zeros/unreadable over SWD, so we trust
+/// the measurement. Explicit PLL bring-up (144 MHz) is the follow-up that
+/// replaces this constant with a configured value.
+pub const PERIPH_HZ: u32 = 36_600_000;
 
 /// Debug UART: USIC0_CH0 → on-board J-Link virtual COM (115200 8N1).
 pub const CONSOLE: UartNode = UartNode {
