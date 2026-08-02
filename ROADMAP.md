@@ -129,10 +129,13 @@ inheriting the bootloader's — without it `LDXR`/`STXR` abort with
 "unsupported exclusive access", which is the same class of failure as the
 Pico-Pi's `dcache off`.
 
-Next, and the only thing between the T3 and a shell: **`drivers/gicv3.rs`**.
-The RTD1619B has a GICv3, so there is no timer interrupt yet and nothing
-preempts the idle loop. Then SMP across the 4 cores via PSCI (`smc`).
-Gotchas in [bsp/xpressreal-t3/README.md](bsp/xpressreal-t3/README.md).
+`drivers/gicv3.rs` is written and correct (redistributor + `ICC_*_EL1`
+CPU interface), but the T3 still gets no tick: its secure firmware keeps
+the arch-timer PPIs in GIC Group 0, routed to EL3, and `GICR_IGROUPR0` is
+Secure-only so a Non-secure EL1 kernel cannot reassign them. Group 0 via
+FIQ was tried too — `HPPIR0` also reads 1023. The next avenue is the boot
+path (`booti` rather than `go`), not the kernel. Full measurements in
+[bsp/xpressreal-t3/README.md](bsp/xpressreal-t3/README.md).
 
 ### Original plan
 

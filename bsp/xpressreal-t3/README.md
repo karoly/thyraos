@@ -60,15 +60,50 @@ checked against the board.
   before its GIC driver exists that leaves faults nowhere to go, turning
   the first bug into a silent hang. `init_cpu()` is now separate.
 
+## The timer interrupt is blocked by secure firmware
+
+Measured on the board, with the GICv3 driver working correctly:
+
+```
+GICR_TYPER 0x20 (affinity 0x0)   this really is core 0's redistributor
+ISENABLER0 0x48000000            PPI 30 and PPI 27 both enabled
+CNTV_CTL   0x5 (ISTATUS 1)       the timer fires
+ISPENDR0   0x08000000            and goes pending at the redistributor
+HPPIR1     1023                  Group 1 interface offers nothing
+HPPIR0     1023                  Group 0 interface offers nothing either
+IGROUPR0   0x0                   and the grouping cannot be changed
+```
+
+The interrupt reaches the GIC and stops there. `GICD_CTLR.DS == 0`, so the
+GIC has two security states: `GICR_IGROUPR0` is a Secure register and
+Non-secure writes are ignored — confirmed twice, once with a
+read-modify-write and once with the blind `~0` write that Linux's
+`gic_cpu_init` uses. The arch-timer PPIs stay in Group 0, which is routed
+to **EL3**, so a Non-secure EL1 payload cannot receive them however it
+asks. Enabling `ICC_IGRPEN0_EL1` and taking Group 0 as FIQ was tried and
+`HPPIR0` reads 1023 too.
+
+Things this rules *out*, all verified rather than assumed: wrong
+redistributor frame (`TYPER` affinity is 0), the PPI not being enabled,
+the timer not firing, the priority mask, and the choice of timer — the
+vendor DT gives the standard `arm,armv8-timer` map (DT PPI numbers are
++16: 29 secure-phys, 30 non-secure-phys, 27 virtual, 26 EL2-phys), and
+Linux's `arch_timer_select_ppi()` shows an arm64 kernel booted at EL2 uses
+PPI 30 — the one we chose. Both 30 and 27 behave identically here.
+
+The remaining avenue is the boot path, not the kernel: `go` jumps straight
+to our image, whereas the vendor's `booti`/`bootm` path may hand off with
+the GIC finalised for a Non-secure OS. That is the difference between us
+and the FydeOS kernel that does get ticks on this board, and it is where
+to look next.
+
 ## Status
 
 - [x] console, U-Boot chainload, EL2→EL1, own MMU, `kernel::main` to
       completion — "core 0 (cluster 0) online" on the A55
-- [ ] **`drivers/gicv3.rs`** — until this lands there is no timer
-      interrupt, so nothing preempts the idle loop and no task runs (the
-      banner is the whole output). v3 needs the redistributor woken via
-      `GICR_WAKER` and the CPU interface driven through `ICC_*_EL1`
-      system registers, which `drivers/gicv2.rs` cannot do.
+- [x] `drivers/gicv3.rs` — redistributor woken via `GICR_WAKER`, CPU
+      interface driven through `ICC_*_EL1`. Correct, and exercised here.
+- [ ] **a timer interrupt at all** — blocked by firmware, see below
 - [ ] SMP across the 4 A55s via PSCI (`smc`)
 - [ ] `lsmem` data — DRAM banks are known from `bdinfo` but not yet
       declared

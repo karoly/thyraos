@@ -26,7 +26,7 @@ _vector_table:
     ventry  _unh_3              // current EL, SP0: SError
     ventry  _unh_4              // current EL, SPx: sync (kernel fault)
     ventry  _irq_spx            // current EL, SPx: IRQ
-    ventry  _unh_6              // current EL, SPx: FIQ
+    ventry  _fiq_spx            // current EL, SPx: FIQ (GIC Group 0)
     ventry  _unh_7              // current EL, SPx: SError
     ventry  _unh_8              // lower EL, aarch64: sync
     ventry  _unh_9              // lower EL, aarch64: IRQ
@@ -37,10 +37,16 @@ _vector_table:
     ventry  _unh_14             // lower EL, aarch32: FIQ
     ventry  _unh_15             // lower EL, aarch32: SError
 
-// Full-context IRQ path: save x0-x30 + ELR/SPSR (272-byte frame), call the
-// Rust handler, restore, eret. This frame layout becomes the scheduler's
-// context-switch frame in M3.
-_irq_spx:
+// Full-context interrupt path: save x0-x30 + ELR/SPSR (272-byte frame),
+// call the Rust handler, restore, eret. This frame layout becomes the
+// scheduler's context-switch frame in M3.
+//
+// Instantiated twice: IRQ carries Group 1 interrupts, FIQ carries Group 0.
+// A kernel at Non-secure EL1 cannot change interrupt grouping when the GIC
+// has two security states, so on such parts the arch timer arrives as FIQ
+// and this is the only path that will ever see it.
+.macro exc_path name, handler
+\name:
     sub     sp, sp, #272
     stp     x0, x1, [sp, #0]
     stp     x2, x3, [sp, #16]
@@ -62,7 +68,7 @@ _irq_spx:
     mrs     x10, spsr_el1
     stp     x9, x10, [sp, #248]
 
-    bl      aarch64_irq_handler
+    bl      \handler
 
     ldp     x9, x10, [sp, #248]
     msr     elr_el1, x9
@@ -85,13 +91,16 @@ _irq_spx:
     ldr     x30, [sp, #240]
     add     sp, sp, #272
     eret
+.endm
+
+    exc_path _irq_spx, aarch64_irq_handler
+    exc_path _fiq_spx, aarch64_fiq_handler
 
     unhandled 0
     unhandled 1
     unhandled 2
     unhandled 3
     unhandled 4
-    unhandled 6
     unhandled 7
     unhandled 8
     unhandled 9

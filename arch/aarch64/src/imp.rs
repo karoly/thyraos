@@ -157,6 +157,43 @@ fn gicv3_cpu_interface_on() {
         asm!("msr icc_pmr_el1, {}", in(reg) 0xFFu64); // no priority masked
         asm!("msr icc_bpr1_el1, {}", in(reg) 0u64); // no preemption grouping
         asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64); // Group 1 on
+        // Also Group 0. Where secure firmware owns the grouping and leaves
+        // the timer PPI in Group 0, this is the only interface that will
+        // ever offer it — and it arrives as FIQ, not IRQ.
+        asm!("msr icc_igrpen0_el1, {}", "isb", in(reg) 1u64);
+    }
+}
+
+/// Group 0 interrupts arrive as FIQ. Same work as the IRQ handler, but
+/// acknowledged through the Group 0 registers.
+#[no_mangle]
+extern "C" fn aarch64_fiq_handler() {
+    let iar = icc_iar0();
+    let intid = iar & 0x3ff;
+    if intid == TIMER_INTID || intid == TIMER_INTID_VIRT {
+        timer_rearm();
+        timer::tick();
+    } else if intid < SPURIOUS {
+        kprintln!("\nspurious FIQ, intid {intid} with no handler — masking it");
+        gicv3().disable(intid);
+    }
+    if intid < SPURIOUS {
+        icc_eoir0(iar);
+    }
+    thyra_kernel::sched::maybe_preempt();
+}
+
+fn icc_iar0() -> u32 {
+    let v: u64;
+    unsafe {
+        asm!("mrs {}, icc_iar0_el1", out(reg) v, options(nomem, nostack));
+    }
+    v as u32
+}
+
+fn icc_eoir0(iar: u32) {
+    unsafe {
+        asm!("msr icc_eoir0_el1, {}", in(reg) iar as u64, options(nomem, nostack));
     }
 }
 
@@ -202,7 +239,8 @@ pub fn init_irqs_and_timer_gicv3(gicd: usize, gicr: usize) {
     }
 
     unsafe {
-        asm!("msr daifclr, #2");
+        // Clear both I and F: Group 0 is delivered as FIQ.
+        asm!("msr daifclr, #3");
     }
 
     gicv3_report(gicd, gicr);
@@ -258,10 +296,15 @@ fn gicv3_report(gicd: usize, gicr: usize) {
         typer >> 32,
         (typer >> 4) & 1
     );
+    let hppir0: u64;
+    unsafe {
+        asm!("mrs {}, icc_hppir0_el1", out(reg) hppir0);
+    }
     kprintln!(
-        "[gicv3] CNTFRQ {freq} CNTP_CTL {ctl:#x} (ISTATUS {}) ISPENDR0 {ispend:#x} HPPIR1 {hppir}",
+        "[gicv3] CNTV_CTL {ctl:#x} (ISTATUS {}) ISPENDR0 {ispend:#x} HPPIR1 {hppir} HPPIR0 {hppir0}",
         (ctl >> 2) & 1
     );
+    let _ = freq;
     kprintln!(
         "[gicv3] IGROUPR0 {:#x} ticks so far: {}",
         gicv3().igroupr0(),
