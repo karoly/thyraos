@@ -82,13 +82,34 @@ static RESET_VECTOR: unsafe extern "C" fn() -> ! = reset;
 #[export_name = "_exception_vectors"]
 #[used]
 static EXCEPTIONS: [Vector; 14] = {
+    // Index i covers exception i+2 (2 = NMI … 15 = SysTick). Every slot
+    // has a real handler: faults recover per-thread, everything else
+    // reports itself by name instead of hanging in a silent loop.
     let mut v = [Vector { handler: unhandled }; 14];
-    v[1] = Vector { handler: _thyra_hardfault }; // exception 3
-    v[2] = Vector { handler: _thyra_memmanage }; // exception 4
-    v[12] = Vector { handler: _thyra_pendsv }; // exception 14
-    v[13] = Vector { handler: systick }; // exception 15
+    v[1] = Vector { handler: _thyra_hardfault }; // 3 HardFault
+    v[2] = Vector { handler: _thyra_memmanage }; // 4 MemManage
+    v[3] = Vector { handler: _thyra_busfault }; // 5 BusFault
+    v[4] = Vector { handler: _thyra_usagefault }; // 6 UsageFault
+    v[12] = Vector { handler: _thyra_pendsv }; // 14 PendSV
+    v[13] = Vector { handler: systick }; // 15 SysTick
     v
 };
+
+/// Names for every architectural exception number (index = number).
+const EXC_NAMES: [&str; 16] = [
+    "thread", "Reset", "NMI", "HardFault", "MemManage", "BusFault",
+    "UsageFault", "reserved7", "reserved8", "reserved9", "reserved10",
+    "SVCall", "DebugMonitor", "reserved13", "PendSV", "SysTick",
+];
+
+/// The exception number currently being serviced (IPSR).
+fn active_exception() -> usize {
+    let ipsr: u32;
+    unsafe {
+        asm!("mrs {}, ipsr", out(reg) ipsr, options(nomem, nostack));
+    }
+    (ipsr & 0x1ff) as usize
+}
 
 /// How many NVIC interrupt lines the vector table covers (STM32H745 uses
 /// up to IRQ 40 today; XMC4700 lines run past 100). Grows on demand.
@@ -125,22 +146,43 @@ pub fn irq_enable(irq: usize) {
     }
 }
 
+const NVIC_ICER: usize = 0xE000_E180;
+
 unsafe extern "C" fn irq_dispatch() {
-    let ipsr: u32;
-    asm!("mrs {}, ipsr", out(reg) ipsr);
-    let irq = (ipsr & 0x1ff) as usize - 16;
-    let raw = IRQ_HANDLERS[irq].load(core::sync::atomic::Ordering::Acquire);
+    let irq = active_exception() - 16;
+    let raw = IRQ_HANDLERS
+        .get(irq)
+        .map(|h| h.load(core::sync::atomic::Ordering::Acquire))
+        .unwrap_or(0);
     if raw != 0 {
         // SAFETY: stored from a valid `fn()` in `irq_register`.
         let handler: fn() = core::mem::transmute(raw);
         handler();
+    } else {
+        // Nobody owns this line. Returning would just re-enter forever
+        // (the peripheral still asserts), so report it and mask the line:
+        // one diagnostic beats a livelock, and the rest of the system
+        // keeps running.
+        kprintln!("\nspurious IRQ {irq} with no handler — masking that line");
+        write_volatile(
+            (NVIC_ICER + 4 * (irq / 32)) as *mut u32,
+            1 << (irq % 32),
+        );
     }
     // Handlers commonly wake threads; act on it before returning.
     thyra_kernel::sched::maybe_preempt();
 }
 
+/// Default handler for any vector without a dedicated one. Reports what
+/// fired — a silent `loop {}` here costs hours of debugging, as the
+/// UsageFault that had no handler proved.
 unsafe extern "C" fn unhandled() {
-    loop {}
+    let n = active_exception();
+    match n {
+        0..=15 => kprintln!("\nUNHANDLED EXCEPTION {n} ({})", EXC_NAMES[n]),
+        _ => kprintln!("\nUNHANDLED INTERRUPT (NVIC IRQ {})", n - 16),
+    }
+    crate::park()
 }
 
 // ---- Boot ------------------------------------------------------------------
@@ -182,21 +224,33 @@ const CSR_ENABLE_TICKINT_CPUCLK: u32 = 0b111;
 const SCB_CFSR: usize = 0xE000_ED28;
 
 const SCB_CCR: usize = 0xE000_ED14;
+const SCB_VTOR: usize = 0xE000_ED08;
 const CCR_UNALIGN_TRP: u32 = 1 << 3;
 
-/// Arm SysTick at [`timer::TICK_HZ`] from the CPU clock, after putting
-/// the core in a known configuration state.
-pub fn init_irqs_and_timer(cpu_hz: u32) {
+/// Put the core in a known state: point VTOR at our vector table and
+/// establish CCR policy instead of inheriting the vendor boot ROM's.
+///
+/// **Call this first in `kmain`, before any other Rust code.** Infineon's
+/// XMC ROM enables `UNALIGN_TRP`, so the unaligned accesses LLVM freely
+/// emits for ARMv7-M (`memcpy`, slice copies, formatting) fault instantly;
+/// ST's ROM leaves it clear. Doing this late means whichever code runs
+/// first decides whether the board boots.
+pub fn init_cpu(vector_table: usize) {
     unsafe {
-        // Establish CCR policy rather than inherit whatever the vendor's
-        // boot ROM left: Infineon's XMC ROM enables UNALIGN_TRP, so the
-        // unaligned loads LLVM freely emits for ARMv7-M fault (formatting
-        // code dies instantly); ST's ROM leaves it clear. Clearing it
-        // makes every board behave like the architecture promises.
+        write_volatile(SCB_VTOR as *mut u32, vector_table as u32);
+        // Take MemManage/BusFault/UsageFault as themselves rather than
+        // escalating everything to HardFault: the reports name the actual
+        // cause, and each still recovers per-thread.
+        let shcsr = read_volatile(SCB_SHCSR as *const u32);
+        write_volatile(SCB_SHCSR as *mut u32, shcsr | (0b111 << 16));
         let ccr = read_volatile(SCB_CCR as *const u32);
         write_volatile(SCB_CCR as *mut u32, ccr & !CCR_UNALIGN_TRP);
         asm!("dsb", "isb");
     }
+}
+
+/// Arm SysTick at [`timer::TICK_HZ`] from the CPU clock.
+pub fn init_irqs_and_timer(cpu_hz: u32) {
     unsafe {
         write_volatile(SYST_RVR as *mut u32, cpu_hz / timer::TICK_HZ as u32 - 1);
         write_volatile(SYST_CVR as *mut u32, 0);
@@ -325,8 +379,12 @@ global_asm!(
     .section .text._thyra_faults, "ax"
     .global _thyra_memmanage
     .global _thyra_hardfault
+    .global _thyra_busfault
+    .global _thyra_usagefault
     .type _thyra_memmanage, %function
     .type _thyra_hardfault, %function
+    .type _thyra_busfault, %function
+    .type _thyra_usagefault, %function
     .thumb_func
 _thyra_memmanage:
     mov     r4, lr
@@ -343,12 +401,30 @@ _thyra_hardfault:
     bl      _thyra_hardfault_rust
     msr     msp, r0
     bx      r4
+    .thumb_func
+_thyra_busfault:
+    mov     r4, lr
+    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    msr     msp, r0
+    bl      _thyra_busfault_rust
+    msr     msp, r0
+    bx      r4
+    .thumb_func
+_thyra_usagefault:
+    mov     r4, lr
+    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    msr     msp, r0
+    bl      _thyra_usagefault_rust
+    msr     msp, r0
+    bx      r4
 "#
 );
 
 extern "C" {
     fn _thyra_memmanage();
     fn _thyra_hardfault();
+    fn _thyra_busfault();
+    fn _thyra_usagefault();
 }
 
 /// Stack the fault handlers execute on (MSP is retargeted here before any
@@ -374,6 +450,16 @@ const SCB_BFAR: usize = 0xE000_ED38;
 #[no_mangle]
 unsafe extern "C" fn _thyra_memmanage_rust() -> u32 {
     fault_common("MEMMANAGE FAULT")
+}
+
+#[no_mangle]
+unsafe extern "C" fn _thyra_busfault_rust() -> u32 {
+    fault_common("BUS FAULT")
+}
+
+#[no_mangle]
+unsafe extern "C" fn _thyra_usagefault_rust() -> u32 {
+    fault_common("USAGE FAULT")
 }
 
 #[no_mangle]

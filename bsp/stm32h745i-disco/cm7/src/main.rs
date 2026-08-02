@@ -142,6 +142,7 @@ compile_error!("build through `cargo xtask` (or enable the `app` feature)");
 
 #[no_mangle]
 extern "C" fn kmain() -> ! {
+    thyra_arch_armv7em::init_cpu(0x0800_0000);
     let clk = clocks::init();
     CPU_HZ.store(clk.cpu_hz, Ordering::Relaxed);
     console_init(clk.pclk1_hz);

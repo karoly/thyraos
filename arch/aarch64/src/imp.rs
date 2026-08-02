@@ -114,7 +114,10 @@ extern "C" fn aarch64_irq_handler() {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
-        kprintln!("unexpected IRQ, intid {intid}");
+        // No owner: report and mask, otherwise the source keeps
+        // re-asserting and the CPU never leaves the handler.
+        kprintln!("\nspurious IRQ, intid {intid} with no handler — masking it");
+        gic.disable(intid);
     }
     if intid < SPURIOUS {
         gic.eoi(iar);
@@ -124,10 +127,19 @@ extern "C" fn aarch64_irq_handler() {
     thyra_kernel::sched::maybe_preempt();
 }
 
+/// Human-readable name for each of the 16 EL1 vector-table entries.
+const VECTOR_NAMES: [&str; 16] = [
+    "cur-EL/SP0 sync", "cur-EL/SP0 irq", "cur-EL/SP0 fiq", "cur-EL/SP0 serror",
+    "cur-EL/SPx sync", "cur-EL/SPx irq", "cur-EL/SPx fiq", "cur-EL/SPx serror",
+    "lower-EL/a64 sync", "lower-EL/a64 irq", "lower-EL/a64 fiq", "lower-EL/a64 serror",
+    "lower-EL/a32 sync", "lower-EL/a32 irq", "lower-EL/a32 fiq", "lower-EL/a32 serror",
+];
+
 #[no_mangle]
 extern "C" fn aarch64_unhandled_exception(vector: u64, esr: u64, elr: u64, far: u64) -> ! {
     kprintln!(
-        "\nFATAL EXCEPTION: vector {vector}, esr {esr:#010x} (ec {:#04x}), elr {elr:#x}, far {far:#x}",
+        "\nFATAL EXCEPTION: vector {vector} ({}), esr {esr:#010x} (ec {:#04x}), elr {elr:#x}, far {far:#x}",
+        VECTOR_NAMES[(vector as usize).min(15)],
         esr >> 26
     );
     crate::park()

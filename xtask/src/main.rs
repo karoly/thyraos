@@ -152,6 +152,10 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
                 Run::Probe { .. } => c.args(["-F", "thyra-examples/xmc4-bench"]),
                 _ => &mut c,
             };
+            // Boards with LEDs/buttons also get the `led`/`button` commands.
+            if !matches!(p.run, Run::Qemu { .. }) {
+                c.args(["-F", "thyra-examples/board-devices"]);
+            }
         }
         if release {
             c.arg("--release");

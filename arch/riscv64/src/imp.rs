@@ -132,6 +132,28 @@ extern "C" fn riscv_trap_handler() {
         asm!("csrr {}, sepc", out(reg) sepc);
         asm!("csrr {}, stval", out(reg) stval);
     }
-    kprintln!("\nFATAL TRAP: scause {scause:#x}, sepc {sepc:#x}, stval {stval:#x}");
+    // Name the cause: every trap should say what it was, not just a code.
+    const EXCEPTIONS: [&str; 16] = [
+        "instruction address misaligned", "instruction access fault",
+        "illegal instruction", "breakpoint", "load address misaligned",
+        "load access fault", "store address misaligned", "store access fault",
+        "ecall from U", "ecall from S", "reserved10", "ecall from M",
+        "instruction page fault", "load page fault", "reserved14",
+        "store page fault",
+    ];
+    const INTERRUPTS: [&str; 12] = [
+        "user software", "supervisor software", "reserved2", "machine software",
+        "user timer", "supervisor timer", "reserved6", "machine timer",
+        "user external", "supervisor external", "reserved10", "machine external",
+    ];
+    let code = (scause & 0xff) as usize;
+    let name = if scause & SCAUSE_INT != 0 {
+        INTERRUPTS.get(code).copied().unwrap_or("unknown interrupt")
+    } else {
+        EXCEPTIONS.get(code).copied().unwrap_or("unknown exception")
+    };
+    kprintln!(
+        "\nFATAL TRAP: {name} (scause {scause:#x}), sepc {sepc:#x}, stval {stval:#x}"
+    );
     crate::park()
 }

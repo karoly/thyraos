@@ -9,6 +9,7 @@ use core::ptr;
 // Distributor registers.
 const GICD_CTLR: usize = 0x000;
 const GICD_ISENABLER: usize = 0x100;
+const GICD_ICENABLER: usize = 0x180;
 
 // CPU interface registers.
 const GICC_CTLR: usize = 0x000;
@@ -46,6 +47,14 @@ impl GicV2 {
             ptr::write_volatile(self.dreg(GICD_CTLR), 1);
             ptr::write_volatile(self.creg(GICC_PMR), 0xff);
             ptr::write_volatile(self.creg(GICC_CTLR), 1);
+        }
+    }
+
+    /// Mask an interrupt line (used to stop an unowned source storming).
+    pub fn disable(&self, intid: u32) {
+        let (reg, bit) = (intid as usize / 32, intid % 32);
+        unsafe {
+            ptr::write_volatile(self.dreg(GICD_ICENABLER + reg * 4), 1 << bit);
         }
     }
 

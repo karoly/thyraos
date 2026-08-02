@@ -54,7 +54,10 @@ fn rshell_main(_: usize) {
     fn read_key() -> u8 {
         crate::comm::key_channel().recv()
     }
-    thyra_kernel::shell::serve("cm4> ", read_key);
+    fn try_key() -> Option<u8> {
+        crate::comm::key_channel().try_recv()
+    }
+    thyra_kernel::shell::serve("cm4> ", read_key, try_key);
 }
 
 thyra_kernel::command!("connect", "shell into the peer core (ctrl-d detaches)", |_| {

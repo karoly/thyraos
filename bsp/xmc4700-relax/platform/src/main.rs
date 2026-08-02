@@ -11,7 +11,6 @@
 
 mod clocks;
 
-use core::ptr::write_volatile;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use board_xmc4700_relax as board;
@@ -82,8 +81,8 @@ compile_error!("build through `cargo xtask` (or enable the `application` feature
 
 #[no_mangle]
 extern "C" fn kmain() -> ! {
-    // The boot ROM leaves VTOR at its own table; point it at ours.
-    unsafe { write_volatile(0xE000_ED08 as *mut u32, 0x0800_0000) };
+    // Vector table + CCU policy before anything else runs.
+    thyra_arch_armv7em::init_cpu(0x0800_0000);
     let pll = clocks::init();
     if let Some(hz) = pll {
         CPU_HZ.store(hz, Ordering::Relaxed);

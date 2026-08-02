@@ -151,21 +151,86 @@ fn execute(line: &str) {
     kprintln!("unknown command '{word}' (try: help)");
 }
 
-/// Run a shell session forever: `read` supplies keystrokes (blocking),
-/// output goes to the console — which on a remote AMP core means the log
-/// ring, so a peer-driven shell needs nothing more than a byte channel
-/// for its input (see the shell example's `connect`).
-pub fn serve(prompt: &str, read: fn() -> u8) -> ! {
-    let mut line = [0u8; 128];
-    let mut len = 0;
+/// How many previous command lines the shell remembers.
+pub const HISTORY: usize = 5;
+const LINE_MAX: usize = 128;
+
+enum Esc {
+    /// A bare ESC press (no sequence followed).
+    Bare,
+    /// A CSI sequence `ESC [ x`, carrying its final byte.
+    Csi(u8),
+    /// ESC followed by an ordinary byte, which is handed back.
+    Then(u8),
+}
+
+/// Distinguish a bare ESC from an arrow key: terminals send the whole
+/// `ESC [ A` burst at once, so a brief non-blocking poll settles it.
+fn read_escape(try_read: fn() -> Option<u8>) -> Esc {
+    for _ in 0..20 {
+        if let Some(b) = try_read() {
+            if b != b'[' {
+                return Esc::Then(b);
+            }
+            for _ in 0..20 {
+                if let Some(f) = try_read() {
+                    return Esc::Csi(f);
+                }
+                sched::sleep(1);
+            }
+            return Esc::Bare;
+        }
+        sched::sleep(1);
+    }
+    Esc::Bare
+}
+
+/// Run a shell session forever. `read` supplies keystrokes (blocking) and
+/// `try_read` the same source without blocking (used to decode escape
+/// sequences). Output goes to the console — which on a remote AMP core
+/// means the log ring, so a peer-driven shell needs nothing more than a
+/// byte channel for its input (see the shell example's `connect`).
+///
+/// Line editing: backspace, ESC clears the line, up/down walk the last
+/// [`HISTORY`] commands.
+pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! {
+    let mut line = [0u8; LINE_MAX];
+    let mut len = 0usize;
+    // history[0] is the most recent; `browse` is None when editing a
+    // fresh line, Some(i) while walking older entries.
+    let mut history = [[0u8; LINE_MAX]; HISTORY];
+    let mut hist_len = [0usize; HISTORY];
+    let mut stored = 0usize;
+    let mut browse: Option<usize> = None;
+
+    let redraw = |line: &[u8], len: usize| {
+        // CR + erase-to-end-of-line, then reprint prompt and buffer.
+        kprint!("\r\x1b[K{prompt}");
+        for &b in &line[..len] {
+            kprint!("{}", b as char);
+        }
+    };
+
     kprint!("{prompt}");
     loop {
         let b = read();
         match b {
             b'\r' | b'\n' => {
                 kprintln!("");
-                execute(core::str::from_utf8(&line[..len]).unwrap_or(""));
+                let text = core::str::from_utf8(&line[..len]).unwrap_or("");
+                if !text.trim().is_empty() {
+                    // Push onto the front, dropping the oldest.
+                    for i in (1..HISTORY).rev() {
+                        history[i] = history[i - 1];
+                        hist_len[i] = hist_len[i - 1];
+                    }
+                    history[0][..len].copy_from_slice(&line[..len]);
+                    hist_len[0] = len;
+                    stored = (stored + 1).min(HISTORY);
+                }
+                execute(text);
                 len = 0;
+                browse = None;
                 kprint!("{prompt}");
             }
             0x08 | 0x7f => {
@@ -174,6 +239,51 @@ pub fn serve(prompt: &str, read: fn() -> u8) -> ! {
                     kprint!("\x08 \x08");
                 }
             }
+            0x1b => match read_escape(try_read) {
+                Esc::Bare => {
+                    len = 0;
+                    browse = None;
+                    redraw(&line, len);
+                }
+                Esc::Csi(b'A') => {
+                    // Older: None -> 0 -> 1 ... up to what we have.
+                    let next = match browse {
+                        None if stored > 0 => Some(0),
+                        Some(i) if i + 1 < stored => Some(i + 1),
+                        other => other,
+                    };
+                    if let Some(i) = next {
+                        browse = Some(i);
+                        len = hist_len[i];
+                        line[..len].copy_from_slice(&history[i][..len]);
+                        redraw(&line, len);
+                    }
+                }
+                Esc::Csi(b'B') => {
+                    // Newer; stepping past the newest clears the line.
+                    match browse {
+                        Some(0) | None => {
+                            browse = None;
+                            len = 0;
+                        }
+                        Some(i) => {
+                            browse = Some(i - 1);
+                            len = hist_len[i - 1];
+                            line[..len].copy_from_slice(&history[i - 1][..len]);
+                        }
+                    }
+                    redraw(&line, len);
+                }
+                Esc::Csi(_) => {}
+                Esc::Then(b) if (0x20..=0x7e).contains(&b) => {
+                    // ESC then a printable: treat the ESC as "clear line".
+                    len = 1;
+                    line[0] = b;
+                    browse = None;
+                    redraw(&line, len);
+                }
+                Esc::Then(_) => {}
+            },
             0x20..=0x7e => {
                 if len < line.len() {
                     line[len] = b;
@@ -190,7 +300,7 @@ fn shell_main(_: usize) {
     // Small grace so AMP peers' boot lines land above the first prompt.
     sched::sleep_ms(300);
     kprintln!("ThyraOS shell — type 'help'");
-    serve("thyra> ", console::stdin_read);
+    serve("thyra> ", console::stdin_read, console::stdin_try_read);
 }
 
 // Self-register the shell task on the console-owning core.

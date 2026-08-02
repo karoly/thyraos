@@ -34,6 +34,7 @@ mod stub {
     pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
         unimplemented!("armv7em only")
     }
+    pub fn init_cpu(_vector_table: usize) {}
     pub fn irq_register(_irq: usize, _handler: fn()) {}
     pub fn irq_enable(_irq: usize) {}
     pub fn protect_stack(_slot: usize, _base: *mut u8) {}

@@ -83,6 +83,7 @@ compile_error!("build through `cargo xtask` (or enable the `app` feature)");
 
 #[no_mangle]
 extern "C" fn kmain() -> ! {
+    thyra_arch_armv7em::init_cpu(0x0810_0000); // flash bank 2
     // Wait for the CM7 to initialize the shared ring before writing to it.
     while !ring().ready() {}
 

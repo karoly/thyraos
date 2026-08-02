@@ -25,3 +25,6 @@ hal-demo = []
 stm32h7-bench = []
 # XMC4-silicon test benches (shell driver commands + hal-demo hw).
 xmc4-bench = []
+# `led`/`button` shell commands for boards following the LED/button
+# contract; requested by the platform alongside its silicon bench.
+board-devices = []

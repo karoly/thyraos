@@ -189,6 +189,14 @@ The examples are untouched — not even their `Cargo.toml`.
   (aarch64/riscv64, switching inside the IRQ handler tail) and deferred
   PendSV (Cortex-M). Blocking primitives follow a "mark, schedule, retry
   outside the critical section" contract so both models behave identically.
+- **Every vector has a real handler.** No architecture leaves a slot in a
+  silent `loop {}`: ARMv7E-M reports unexpected exceptions by name (and
+  takes MemManage/Bus/Usage faults as themselves rather than escalating);
+  aarch64 names its 16 vector-table entries; riscv64 decodes `scause` into
+  a readable cause. An interrupt with no registered handler is reported
+  **and masked** — one diagnostic beats a livelock. CPU policy (VTOR, CCR)
+  is established in the first statement of `kmain`, because "whichever
+  code runs first" is not a dependency worth having.
 - **Fault containment (Cortex-M)**: every task stack has a 256-byte
   no-access MPU guard; MemManage/HardFault handlers run on a dedicated
   stack (a guard-hit SP could lock the core otherwise) and recover by
