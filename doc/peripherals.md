@@ -47,11 +47,18 @@ Status: ✅ ThyraOS driver exists (STM32H7 family), ⬜ none yet, — absent.
 
 ## Realtek RTD1619B (XpressReal T3)
 
-No public TRM. Addresses and interrupt numbers below come from the
-Realtek vendor device tree (`rtd-16xx.dtsi`, RTD1619 — the closest
-published sibling), cross-checked against mainline `rtd16xx.dtsi` and,
-where noted, verified on the board itself. **Treat as inferred until
-each is exercised.**
+No public TRM. **The authority is the board's own vendor kernel**,
+[`XpressReal/linux`](https://github.com/XpressReal/linux): SoC device
+tree `rtd16xxb.dtsi`, board tree `rtd1619b-bleedingedge.dtsi` (U-Boot
+reports this board as "Realtek Bleeding Edge EVB eMMC"), and drivers
+under `drivers/`. The table below was first mined from the RTD1619
+(non-B) tree and is being migrated; entries not yet re-checked against
+`rtd16xxb.dtsi` are inferred.
+
+The distinction is not academic: the RTD1619 and RTD1619**B** thermal
+sensors share a register map but need different configuration words, and
+the B additionally requires releasing a status latch in the SCPU wrapper.
+Using the non-B sequence leaves the sensor reading a constant zero.
 
 SPI numbers are the GIC INTID (device-tree `GIC_SPI n` + 32).
 
@@ -67,7 +74,8 @@ SPI numbers are the GIC INTID (device-tree `GIC_SPI n` + 32).
 | I2C ×5 | `…7d00`, `…7c00`, `9801_b900/ba00/bb00` | via IRQ mux | `Realtek,rtk-i2c` | I2C0 on GPIO_12/13 |
 | SPI | `0x9801_bd00` | — | `Realtek,rtk-dw-apb-ssi` | Designware APB SSI |
 | PWM | `0x9800_70d0` | — | `Realtek,rtd1295-pwm` | 4 channels muxed on GPIOs |
-| thermal | `0x9801_db00` | — | `realtek,rtd16xx-thermal-sensor` | die temperature |
+| SCPU wrapper | `0x9801_d000` | — | `realtek,rtd1619b-scpu-wrapper` | **verified** — syscon holding the sensor + its latch |
+| thermal | `0x9801_db00` | — | `realtek,rtd1619b-thermal-sensor` | **verified** — `temp` reads 48.6 °C |
 | eMMC | `0x9801_2000` | 74 | `Realtek,rtk1295-emmc` | holds FydeOS |
 | SD | `0x9801_0400` | 76 | `Realtek,rtk1295-sdmmc` | |
 | SDIO | `0x9801_0a00` | 77 | `Realtek,rtk1295-sdio` | |

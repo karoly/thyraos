@@ -68,15 +68,25 @@ pub fn park() -> ! {
     }
 }
 
-/// Reset the machine via PSCI `SYSTEM_RESET`. QEMU's `virt` implements
-/// PSCI for the guest; the conduit depends on whether we booted under
-/// EL2, so try HVC and fall back to SMC before giving up.
+/// Reset the machine via PSCI `SYSTEM_RESET`.
+///
+/// The conduit depends on where we run. From EL1 under a hypervisor the
+/// call goes up with `HVC`; from EL2 there is no hypervisor above us —
+/// with VHE an `HVC` lands back in our own vectors — so it must be `SMC`
+/// to reach EL3 firmware. Getting this wrong halts the board instead of
+/// resetting it.
 pub fn reboot() -> ! {
     #[cfg(target_arch = "aarch64")]
     unsafe {
         const SYSTEM_RESET: u64 = 0x8400_0009;
-        core::arch::asm!("hvc #0", in("x0") SYSTEM_RESET, options(nomem, nostack));
-        core::arch::asm!("smc #0", in("x0") SYSTEM_RESET, options(nomem, nostack));
+        let el: u64;
+        core::arch::asm!("mrs {}, CurrentEL", out(reg) el, options(nomem, nostack));
+        if (el >> 2) & 0x3 == 2 {
+            core::arch::asm!("smc #0", in("x0") SYSTEM_RESET, options(nomem, nostack));
+        } else {
+            core::arch::asm!("hvc #0", in("x0") SYSTEM_RESET, options(nomem, nostack));
+            core::arch::asm!("smc #0", in("x0") SYSTEM_RESET, options(nomem, nostack));
+        }
     }
     park()
 }

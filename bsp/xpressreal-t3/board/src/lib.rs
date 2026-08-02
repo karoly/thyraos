@@ -34,6 +34,16 @@ pub const CONSOLE: UartNode = UartNode {
 pub const GICD: MmioNode = MmioNode { base: 0xFF10_0000, irq: None, clock_hz: 0 };
 pub const GICR: MmioNode = MmioNode { base: 0xFF14_0000, irq: None, clock_hz: 0 };
 
+/// SCPU wrapper syscon (`syscon@1d000` on rbus `0x9800_0000`). The
+/// thermal sensor lives inside it, and so does the "sensor latch" the
+/// driver has to release.
+pub const SCPU_WRAPPER: MmioNode = MmioNode { base: 0x9801_D000, irq: None, clock_hz: 0 };
+
+/// Die temperature sensor — `thermal-sensor@b00` within the SCPU
+/// wrapper, i.e. `0x9801_db00`, per the RTD1619B device tree
+/// (`realtek,rtd1619b-thermal-sensor`).
+pub const THERMAL: MmioNode = MmioNode { base: 0x9801_DB00, irq: None, clock_hz: 0 };
+
 /// Cores of the SoC, for `lscore`. 1500 MHz is what U-Boot's `bdinfo`
 /// reports on this board ("ARM frequency = 1500 MHz"); it is declared
 /// rather than measured because the PMU cycle counter reads 0 here.

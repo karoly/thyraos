@@ -90,7 +90,7 @@ const PLATFORMS: &[Platform] = &[
         package: "xpressreal-t3",
         target: "aarch64-unknown-none",
         run: Run::UBoot { load_addr: "0x10000000" },
-        example_features: &[],
+        example_features: &["rtd16xx-bench"],
     },
     Platform {
         arch: "xmc",
