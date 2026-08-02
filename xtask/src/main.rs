@@ -12,6 +12,10 @@ use std::path::PathBuf;
 use std::process::{exit, Command};
 
 enum Run {
+    /// Flash over a debug probe (probe-rs) and point at the serial console.
+    Probe {
+        chip: &'static str,
+    },
     Qemu {
         qemu: &'static str,
         args: &'static [&'static str],
@@ -50,6 +54,12 @@ const PLATFORMS: &[Platform] = &[
         package: "disco-h745",
         target: "thumbv7em-none-eabi",
         run: Run::DiscoFlash,
+    },
+    Platform {
+        arch: "xmc",
+        package: "xmc4700-relax",
+        target: "thumbv7em-none-eabi",
+        run: Run::Probe { chip: "XMC4700-F144x2048" },
     },
 ];
 
@@ -100,6 +110,7 @@ fn main() {
             match &p.run {
                 Run::Qemu { qemu, args } => run_qemu(p, qemu, args, release),
                 Run::DiscoFlash => flash_disco(p, release),
+                Run::Probe { chip } => flash_probe(p, release, chip),
             }
         }
         _ => {
@@ -126,11 +137,37 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
             // Demo instead of the user's app: swap the application feature.
             c.args(["--no-default-features", "-F", "examples"]);
             c.args(["-F", &format!("thyra-examples/{e}")]);
+            if matches!(p.run, Run::DiscoFlash) {
+                // STM32H7-silicon test benches only exist on the DISCO.
+                c.args(["-F", "thyra-examples/stm32h7-bench"]);
+            }
         }
         if release {
             c.arg("--release");
         }
         exec(&mut c);
+    }
+}
+
+/// Flash via probe-rs (J-Link OB / CMSIS-DAP boards) and reset.
+fn flash_probe(p: &Platform, release: bool, chip: &str) {
+    let elf = elf_path(p, release);
+    let mut c = Command::new("probe-rs");
+    c.args(["download", "--chip", chip, &elf]);
+    println!("+ probe-rs download --chip {chip} {elf}");
+    match c.status() {
+        Ok(s) if s.success() => {
+            let mut r = Command::new("probe-rs");
+            r.args(["reset", "--chip", chip]);
+            exec(&mut r);
+            println!("+ flashed; console: picocom -b 115200 /dev/ttyACM* (J-Link CDC)");
+        }
+        _ => {
+            eprintln!("probe-rs not available or flash failed.");
+            eprintln!("install: cargo install probe-rs-tools   (or use SEGGER JLinkExe)");
+            eprintln!("image: {elf}");
+            exit(1);
+        }
     }
 }
 

@@ -12,7 +12,7 @@
 
 use thyra_kernel::prelude::*;
 
-#[cfg(target_arch = "arm")]
+#[cfg(feature = "stm32h7-bench")]
 mod hw {
     use super::*;
     use board_current as board;
@@ -59,7 +59,7 @@ mod hw {
     }
 }
 
-#[cfg(not(target_arch = "arm"))]
+#[cfg(not(feature = "stm32h7-bench"))]
 #[task(prio = 2, stack = 4096)]
 fn hal_demo_note() {
     kprintln!("hal demo: drives STM32H745I-DISCO LEDs/button/RNG — run it on the board");

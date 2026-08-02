@@ -1,0 +1,8 @@
+[package]
+name = "board-xmc4700-relax"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thyra-hal = { path = "../../hal" }
+thyra-drivers = { path = "../../drivers" }

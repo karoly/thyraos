@@ -17,6 +17,7 @@ dependencies = [
  "board-qemu-virt-aarch64",
  "board-qemu-virt-riscv64",
  "board-stm32h745i-disco",
+ "board-xmc4700-relax",
 ]
 
 [[package]]
@@ -35,6 +36,14 @@ dependencies = [
 
 [[package]]
 name = "board-stm32h745i-disco"
+version = "0.1.0"
+dependencies = [
+ "thyra-drivers",
+ "thyra-hal",
+]
+
+[[package]]
+name = "board-xmc4700-relax"
 version = "0.1.0"
 dependencies = [
  "thyra-drivers",
@@ -147,6 +156,20 @@ dependencies = [
 [[package]]
 name = "thyra-macros"
 version = "0.1.0"
+
+[[package]]
+name = "xmc4700-relax"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "board-current",
+ "board-xmc4700-relax",
+ "thyra-arch-armv7em",
+ "thyra-drivers",
+ "thyra-examples",
+ "thyra-hal",
+ "thyra-kernel",
+]
 
 [[package]]
 name = "xtask"

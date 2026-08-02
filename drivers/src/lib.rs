@@ -6,4 +6,5 @@ pub mod gicv2;
 pub mod pl011;
 pub mod stm32_usart;
 pub mod stm32h7;
+pub mod xmc4;
 pub mod uart16550;

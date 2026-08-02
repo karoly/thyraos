@@ -1,0 +1,58 @@
+/* XMC4700-F144K2048: 2 MiB flash (cached alias), DSRAM1 for data+stack. */
+ENTRY(reset)
+EXTERN(_reset_vector)
+EXTERN(_exception_vectors)
+EXTERN(_irq_vectors)
+
+MEMORY
+{
+    FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 2048K
+    DSRAM1 (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
+}
+
+__stack_top = ORIGIN(DSRAM1) + LENGTH(DSRAM1);
+
+SECTIONS
+{
+    .vector_table ORIGIN(FLASH) : {
+        LONG(__stack_top);
+        KEEP(*(.vector_table.reset));
+        KEEP(*(.vector_table.exceptions));
+        KEEP(*(.vector_table.interrupts));
+    } > FLASH
+
+    .text : { *(.text .text.*) } > FLASH
+    .rodata : { *(.rodata .rodata.*) } > FLASH
+
+    /* Shell command registry (kernel feature `shell`). */
+    .thyra_commands : ALIGN(8) {
+        __thyra_commands_start = .;
+        KEEP(*(.thyra_commands));
+        __thyra_commands_end = .;
+    } > FLASH
+
+    /* #[task] registrations: spawn hooks walked by spawn_registered(). */
+    .thyra_tasks : ALIGN(8) {
+        __thyra_tasks_start = .;
+        KEEP(*(.thyra_tasks));
+        __thyra_tasks_end = .;
+    } > FLASH
+
+    .data : ALIGN(4) {
+        __data_start = .;
+        *(.data .data.*)
+        . = ALIGN(4);
+        __data_end = .;
+    } > DSRAM1 AT> FLASH
+    __data_load = LOADADDR(.data);
+
+    .bss (NOLOAD) : ALIGN(4) {
+        __bss_start = .;
+        *(.bss .bss.*)
+        *(COMMON)
+        . = ALIGN(4);
+        __bss_end = .;
+    } > DSRAM1
+
+    /DISCARD/ : { *(.ARM.exidx* .comment .note*) }
+}

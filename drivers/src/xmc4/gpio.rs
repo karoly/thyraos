@@ -1,0 +1,95 @@
+//! XMC4 GPIO: per-pin byte-wide IOCR config, atomic set/reset via OMR.
+//!
+//! IOCR PC encoding (5 bits << 3 within the pin's byte): 0x00 input
+//! tristate, 0x02 input pull-up, 0x10 GP push-pull output, 0x11..0x14
+//! ALT1..ALT4 push-pull.
+
+use core::ptr::{read_volatile, write_volatile};
+
+use thyra_hal::{InputPin, OutputPin};
+
+const PORT_BASE: usize = 0x4802_8000;
+const PORT_STRIDE: usize = 0x100;
+
+const OMR: usize = 0x04;
+const IOCR0: usize = 0x10;
+const IN: usize = 0x24;
+
+pub struct Pin {
+    base: usize,
+    n: u8,
+}
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    InputTristate,
+    InputPullUp,
+    Output,
+    Alt(u8), // 1..=4
+}
+
+impl Pin {
+    pub fn from_ref(r: thyra_hal::dt::PinRef) -> Pin {
+        Pin {
+            base: PORT_BASE + r.port as usize * PORT_STRIDE,
+            n: r.pin,
+        }
+    }
+
+    pub fn set_mode(&self, mode: Mode) {
+        let pc: u32 = match mode {
+            Mode::InputTristate => 0x00,
+            Mode::InputPullUp => 0x02,
+            Mode::Output => 0x10,
+            Mode::Alt(n) => 0x10 + n as u32,
+        };
+        unsafe {
+            let reg = (self.base + IOCR0 + 4 * (self.n as usize / 4)) as *mut u32;
+            let shift = 8 * (self.n as u32 % 4) + 3; // PC field starts at bit 3
+            let v = read_volatile(reg) & !(0x1F << shift) | (pc << shift);
+            write_volatile(reg, v);
+        }
+    }
+
+    pub fn into_output(self) -> Output {
+        self.set_mode(Mode::Output);
+        Output { pin: self }
+    }
+
+    pub fn into_input(self, pull_up: bool) -> Input {
+        self.set_mode(if pull_up { Mode::InputPullUp } else { Mode::InputTristate });
+        Input { pin: self }
+    }
+}
+
+pub struct Output {
+    pin: Pin,
+}
+
+impl OutputPin for Output {
+    fn set_high(&mut self) {
+        unsafe { write_volatile((self.pin.base + OMR) as *mut u32, 1 << self.pin.n) }
+    }
+    fn set_low(&mut self) {
+        unsafe { write_volatile((self.pin.base + OMR) as *mut u32, 1 << (self.pin.n + 16)) }
+    }
+    fn toggle(&mut self) {
+        // OMR with both set+reset bits = toggle (hardware-defined).
+        unsafe {
+            write_volatile(
+                (self.pin.base + OMR) as *mut u32,
+                (1 << self.pin.n) | (1 << (self.pin.n + 16)),
+            )
+        }
+    }
+}
+
+pub struct Input {
+    pin: Pin,
+}
+
+impl InputPin for Input {
+    fn is_high(&self) -> bool {
+        (unsafe { read_volatile((self.pin.base + IN) as *const u32) }) & (1 << self.pin.n) != 0
+    }
+}

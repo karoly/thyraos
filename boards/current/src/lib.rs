@@ -21,3 +21,6 @@ pub use board_qemu_virt_aarch64::*;
 
 #[cfg(feature = "qemu-virt-riscv64")]
 pub use board_qemu_virt_riscv64::*;
+
+#[cfg(feature = "xmc4700-relax")]
+pub use board_xmc4700_relax::*;

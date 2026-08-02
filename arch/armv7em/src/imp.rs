@@ -90,9 +90,9 @@ static EXCEPTIONS: [Vector; 14] = {
     v
 };
 
-/// How many NVIC interrupt lines the vector table covers (EXTI doorbells
-/// are IRQ 6/7, USART3 is 39); grows on demand up to the H745's 150.
-pub const NUM_IRQS: usize = 64;
+/// How many NVIC interrupt lines the vector table covers (STM32H745 uses
+/// up to IRQ 40 today; XMC4700 lines run past 100). Grows on demand.
+pub const NUM_IRQS: usize = 112;
 
 /// NVIC interrupt slots (exceptions 16..). Every slot funnels into
 /// [`irq_dispatch`], which reads the active number from IPSR — no per-IRQ

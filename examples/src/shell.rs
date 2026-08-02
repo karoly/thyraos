@@ -205,7 +205,7 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
 
 // ---- STM32H7 driver test bench ---------------------------------------------
 
-#[cfg(target_arch = "arm")]
+#[cfg(feature = "stm32h7-bench")]
 mod hw {
     use super::*;
     use board_current as board;

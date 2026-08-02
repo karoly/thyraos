@@ -20,3 +20,6 @@ lifecycle = []
 channel = []
 shell = ["thyra-kernel/shell"]
 hal-demo = []
+# STM32H7-silicon test benches (hal-demo hw + shell driver commands);
+# requested only by the DISCO platforms.
+stm32h7-bench = []
