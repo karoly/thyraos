@@ -63,13 +63,21 @@ thyra_kernel::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
 });
 
 thyra_kernel::command!("button", "button [<id>|<name>]: read its state", |args| {
-    let which = args.split_whitespace().next().unwrap_or("0");
-    let Some(idx) = resolve(which, &board::BUTTON_NAMES) else {
+    fn list() {
         kprintln!("buttons (silkscreen names):");
         for (i, n) in board::BUTTON_NAMES.iter().enumerate() {
             kprintln!("  {i} {n}");
         }
-        return;
+    }
+
+    // Bare `button` lists what the board has, mirroring `led`.
+    let Some(which) = args.split_whitespace().next() else {
+        list();
+        return kprintln!("usage: button <id|name>");
+    };
+    let Some(idx) = resolve(which, &board::BUTTON_NAMES) else {
+        kprintln!("no such button '{which}'");
+        return list();
     };
     let mut slot = BUTTONS.lock();
     if slot[idx].is_none() {
