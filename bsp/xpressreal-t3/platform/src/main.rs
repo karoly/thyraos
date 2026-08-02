@@ -37,6 +37,7 @@ fn putc(b: u8) {
 /// PPI) behind its own redistributor frame.
 fn irq_init() {
     thyra_arch_aarch64::init_irqs_and_timer_gicv3(board::GICD.base, board::GICR.base);
+
 }
 
 static INPUT_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
@@ -88,7 +89,7 @@ extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
         idle: thyra_arch_aarch64::wait_for_interrupt,
         park: thyra_arch_aarch64::park,
         reboot: thyra_arch_aarch64::reboot,
-        preemptive: false,
+        preemptive: true,
         measure_cpu_hz: thyra_arch_aarch64::measure_cpu_hz,
         cpus: &board::CPUS,
         memories: &board::MEMORIES,

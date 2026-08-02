@@ -10,46 +10,44 @@ _start:
     b       1b
 
     // Which EL did the previous stage leave us in? QEMU's -kernel entry
-    // gives EL1, but a bootloader sitting on ATF (Realtek's chain) hands
-    // off at EL2. Everything below — CPACR_EL1, VBAR_EL1, the EL1
-    // physical timer — is written for EL1, so drop down rather than
-    // silently running one level up with the wrong system registers.
+    // gives EL1; a bootloader on ATF (Realtek's chain) hands off at EL2,
+    // because U-Boot's `boot_jump_linux` ends in
+    // `armv8_switch_to_el2(..., ES_TO_AARCH64)`.
+    //
+    // Stay at EL2 in that case rather than dropping. The exception level
+    // decides which arch timer the OS gets: Linux's
+    // `is_kernel_in_hyp_mode()` is just `CurrentEL == EL2`, and
+    // `arch_timer_select_ppi()` then picks ARCH_TIMER_HYP_PPI — the EL2
+    // physical timer, `GIC_PPI 10` (INTID 26). That is the PPI firmware
+    // configures for the normal world; the EL1 timers (27, 30) are left in
+    // GIC Group 0 and are unreachable, which is exactly what dropping to
+    // EL1 cost us on the RTD1619B.
+    //
+    // VHE makes this free: with HCR_EL2.E2H set, every *_EL1 register this
+    // kernel writes — SCTLR, VBAR, TTBR0, TCR, MAIR, CPACR, and CNTP_* —
+    // redirects to its EL2 equivalent. The kernel stays written for EL1.
 2:  mrs     x1, CurrentEL
     and     x1, x1, #0xc
     cmp     x1, #8                  // 0b10 << 2 == EL2
     b.ne    5f
 
     mrs     x1, hcr_el2
-    orr     x1, x1, #(1 << 31)      // RW: EL1 is AArch64
+    orr     x1, x1, #(1 << 31)      // RW
+    orr     x1, x1, #(1 << 34)      // E2H: VHE register redirection
+    orr     x1, x1, #(1 << 27)      // TGE: host runs at EL2
     msr     hcr_el2, x1
-
-    // Let EL1 read the counter and use the physical timer, and leave the
-    // virtual offset at zero so both agree.
-    mrs     x1, cnthctl_el2
-    orr     x1, x1, #3              // EL1PCTEN | EL1PCEN
-    msr     cnthctl_el2, x1
-    msr     cntvoff_el2, xzr
-
-    // SCTLR_EL1 with its RES1 bits set, MMU and caches off.
-    mov     x1, #0x0800
-    movk    x1, #0x30d0, lsl #16
-    msr     sctlr_el1, x1
-
-    // A GICv3's CPU interface is reached through ICC_* system registers,
-    // and EL1 may only touch them when ICC_SRE_EL2.Enable is set. Do it
-    // here, while we still have EL2. (Only boards that hand off at EL2
-    // reach this, and those are the GICv3 ones.)
-    mrs     x1, s3_4_c12_c9_5       // ICC_SRE_EL2
-    orr     x1, x1, #1              // SRE
-    orr     x1, x1, #(1 << 3)       // Enable: EL1 access permitted
-    msr     s3_4_c12_c9_5, x1
     isb
 
-    mov     x1, #0x3c5              // EL1h, DAIF masked
-    msr     spsr_el2, x1
-    adr     x1, 5f
-    msr     elr_el2, x1
-    eret
+    // Counter offset zero so virtual and physical agree.
+    msr     cntvoff_el2, xzr
+
+    // GICv3's CPU interface is reached through ICC_* system registers;
+    // ICC_SRE_EL2.SRE must be set before they are usable.
+    mrs     x1, s3_4_c12_c9_5       // ICC_SRE_EL2
+    orr     x1, x1, #1              // SRE
+    orr     x1, x1, #(1 << 3)       // Enable
+    msr     s3_4_c12_c9_5, x1
+    isb
 
     // The aarch64-unknown-none target is hard-float, so rustc freely emits
     // SIMD; CPACR_EL1 resets with FP/SIMD trapped at EL1. Untrap before

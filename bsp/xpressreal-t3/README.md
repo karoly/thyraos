@@ -60,57 +60,53 @@ checked against the board.
   before its GIC driver exists that leaves faults nowhere to go, turning
   the first bug into a silent hang. `init_cpu()` is now separate.
 
-## The timer interrupt is blocked by secure firmware
+## The exception level decides which timer you get
 
-Measured on the board, with the GICv3 driver working correctly:
+The arch-timer PPIs 27 (virtual) and 30 (non-secure physical) are in GIC
+Group 0 on this board and unreachable from the normal world: they go
+pending on the redistributor and `ICC_HPPIR1_EL1`/`ICC_HPPIR0_EL1` both
+read 1023, and `GICR_IGROUPR0` is Secure-only so the grouping cannot be
+changed. It is tempting to conclude the firmware withholds the timer.
 
-```
-GICR_TYPER 0x20 (affinity 0x0)   this really is core 0's redistributor
-ISENABLER0 0x48000000            PPI 30 and PPI 27 both enabled
-CNTV_CTL   0x5 (ISTATUS 1)       the timer fires
-ISPENDR0   0x08000000            and goes pending at the redistributor
-HPPIR1     1023                  Group 1 interface offers nothing
-HPPIR0     1023                  Group 0 interface offers nothing either
-IGROUPR0   0x0                   and the grouping cannot be changed
-```
+**It does not.** Linux runs on this board with the same `arm,armv8-timer`;
+what differs is the exception level, and the sources say so exactly:
 
-The interrupt reaches the GIC and stops there. `GICD_CTLR.DS == 0`, so the
-GIC has two security states: `GICR_IGROUPR0` is a Secure register and
-Non-secure writes are ignored — confirmed twice, once with a
-read-modify-write and once with the blind `~0` write that Linux's
-`gic_cpu_init` uses. The arch-timer PPIs stay in Group 0, which is routed
-to **EL3**, so a Non-secure EL1 payload cannot receive them however it
-asks. Enabling `ICC_IGRPEN0_EL1` and taking Group 0 as FIQ was tried and
-`HPPIR0` reads 1023 too.
+- U-Boot's `boot_jump_linux()` ends in
+  `armv8_switch_to_el2(..., ES_TO_AARCH64)` — the OS is entered at **EL2**.
+  Its `do_nonsec_virt_switch()` on ARM64 is only `smp_kick_all_cpus()` and
+  `dcache_disable()`, so it configures no GIC state; the exception level is
+  the *only* relevant difference between `booti` and `go`.
+- Linux's `is_kernel_in_hyp_mode()` is literally `CurrentEL == EL2`, so
+  `arch_timer_select_ppi()` returns `ARCH_TIMER_HYP_PPI`. The vendor DT
+  lists four timer interrupts with no hyp-virt entry, making that
+  `GIC_PPI 10` → **INTID 26**.
+- That case shares `set_next_event_phys` with the physical timers, i.e. it
+  programs `CNTP_*` — which under VHE at EL2 *is* the EL2 physical timer.
 
-Things this rules *out*, all verified rather than assumed: wrong
-redistributor frame (`TYPER` affinity is 0), the PPI not being enabled,
-the timer not firing, the priority mask, and the choice of timer — the
-vendor DT gives the standard `arm,armv8-timer` map (DT PPI numbers are
-+16: 29 secure-phys, 30 non-secure-phys, 27 virtual, 26 EL2-phys), and
-Linux's `arch_timer_select_ppi()` shows an arm64 kernel booted at EL2 uses
-PPI 30 — the one we chose. Both 30 and 27 behave identically here.
+So PPIs 27 and 30 are simply not used by anything on this board, which is
+why nobody configured them for the normal world. Dropping to EL1 threw
+away the exception level that owns the working timer.
 
-The remaining avenue is the boot path, not the kernel: `go` jumps straight
-to our image, whereas the vendor's `booti`/`bootm` path may hand off with
-the GIC finalised for a Non-secure OS. That is the difference between us
-and the FydeOS kernel that does get ticks on this board, and it is where
-to look next.
+`boot.s` therefore **stays at EL2** when the previous stage hands off
+there, setting `HCR_EL2.E2H` (VHE) so every `*_EL1` register this kernel
+writes — `SCTLR`, `VBAR`, `TTBR0`, `TCR`, `MAIR`, `CPACR`, `CNTP_*` —
+redirects to its EL2 equivalent. The kernel stays written for EL1 and
+needs no changes; `timer_intid()` mirrors Linux's selection (EL2 → 26,
+otherwise 30). QEMU still enters at EL1 and is unaffected.
+
+Measured on the board afterwards: `ISENABLER0 0x4000000` (bit 26) and
+5639 ticks in 56 s — 100.7 Hz against a nominal 100.
 
 ## Status
-
-**Not a working RTOS port on this firmware.** ThyraOS is preemptive by
-definition; without a timer interrupt the scheduler cannot preempt, and a
-cooperative fallback would only make the board *look* like it works while
-withholding the one guarantee the kernel exists to provide. The board
-therefore declares `preemptive: false` in its `BootInfo`, and the banner
-says so out loud rather than printing "100 Hz preemptive".
 
 - [x] console, U-Boot chainload, EL2→EL1, own MMU, `kernel::main` to
       completion — "core 0 (cluster 0) online" on the A55
 - [x] `drivers/gicv3.rs` — redistributor woken via `GICR_WAKER`, CPU
       interface driven through `ICC_*_EL1`. Correct, and exercised here.
-- [ ] **a timer interrupt at all** — blocked by firmware, see below
+- [x] **preemptive scheduling** — EL2/VHE + the hyp timer PPI (INTID 26);
+      interactive shell with `lscore`, `ps`, `free`, `uptime`
 - [ ] SMP across the 4 A55s via PSCI (`smc`)
 - [ ] `lsmem` data — DRAM banks are known from `bdinfo` but not yet
       declared
+- [ ] `lscore` measures nothing: the PMU cycle counter reads 0 here, so
+      the clock is declared (1500 MHz, from `bdinfo`) rather than measured

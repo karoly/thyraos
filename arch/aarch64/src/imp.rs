@@ -21,6 +21,25 @@ extern "C" {
 /// 30, virtual 27, EL2 physical 26.
 const TIMER_INTID: u32 = 30; // non-secure EL1 physical
 const TIMER_INTID_VIRT: u32 = 27;
+const TIMER_INTID_HYP: u32 = 26; // EL2 physical — `GIC_PPI 10`
+
+/// Which arch-timer PPI this core's `CNTP_*` accesses actually raise.
+///
+/// Mirrors Linux's `arch_timer_select_ppi()`: running at EL2 makes
+/// `is_kernel_in_hyp_mode()` true and selects `ARCH_TIMER_HYP_PPI`,
+/// because with VHE the `CNTP_*` registers *are* the EL2 physical timer.
+/// Below EL2 the same registers are the non-secure EL1 physical timer.
+fn timer_intid() -> u32 {
+    let el: u64;
+    unsafe {
+        asm!("mrs {}, CurrentEL", out(reg) el, options(nomem, nostack));
+    }
+    if (el >> 2) & 0x3 == 2 {
+        TIMER_INTID_HYP
+    } else {
+        TIMER_INTID
+    }
+}
 
 // GIC register bases, set once by `init_irqs_and_timer`. Kept as raw
 // atomics so the IRQ handler can rebuild the driver handle without locks.
@@ -170,7 +189,7 @@ fn gicv3_cpu_interface_on() {
 extern "C" fn aarch64_fiq_handler() {
     let iar = icc_iar0();
     let intid = iar & 0x3ff;
-    if intid == TIMER_INTID || intid == TIMER_INTID_VIRT {
+    if intid == timer_intid() || intid == TIMER_INTID_VIRT {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
@@ -228,14 +247,13 @@ pub fn init_irqs_and_timer_gicv3(gicd: usize, gicr: usize) {
     // parts (ATF marks it Secure), leaving only the virtual one usable
     // from Non-secure EL1; enabling both costs nothing and the handler
     // accepts either.
-    gic.enable(TIMER_INTID);
-    gic.enable(TIMER_INTID_VIRT);
+    gic.enable(timer_intid());
 
     timer_rearm();
     unsafe {
-        // Arm the virtual timer: CNTVOFF_EL2 was zeroed on the way down
-        // from EL2, so it counts identically to the physical one.
-        asm!("msr cntv_ctl_el0, {}", in(reg) 1u64);
+        // CNTP_*, which under VHE at EL2 is the EL2 physical timer — the
+        // same registers Linux programs for ARCH_TIMER_HYP_PPI.
+        asm!("msr cntp_ctl_el0, {}", in(reg) 1u64);
     }
 
     unsafe {
@@ -244,6 +262,15 @@ pub fn init_irqs_and_timer_gicv3(gicd: usize, gicr: usize) {
     }
 
     gicv3_report(gicd, gicr);
+}
+
+/// Unmask a shared peripheral interrupt on whichever GIC is live.
+pub fn irq_enable(intid: u32) {
+    if GIC_GEN.load(Ordering::Relaxed) == 3 {
+        gicv3().enable(intid);
+    } else {
+        gic().enable(intid);
+    }
 }
 
 /// Bring-up diagnostic that runs *after* interrupts are unmasked, so it
@@ -384,11 +411,7 @@ fn timer_rearm() {
     }
     let ticks = freq / timer::TICK_HZ;
     unsafe {
-        if GIC_GEN.load(Ordering::Relaxed) == 3 {
-            asm!("msr cntv_tval_el0, {}", in(reg) ticks);
-        } else {
-            asm!("msr cntp_tval_el0, {}", in(reg) ticks);
-        }
+        asm!("msr cntp_tval_el0, {}", in(reg) ticks);
     }
 }
 
@@ -398,7 +421,7 @@ extern "C" fn aarch64_irq_handler() {
     // v3 acknowledges through ICC_IAR1_EL1 rather than an MMIO register.
     let iar = if v3 { icc_iar1() } else { gic().ack() };
     let intid = iar & 0x3ff;
-    if intid == TIMER_INTID || intid == TIMER_INTID_VIRT {
+    if intid == timer_intid() || intid == TIMER_INTID_VIRT {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {

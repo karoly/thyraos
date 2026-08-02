@@ -116,7 +116,7 @@ Cyclone V SoC, 2× Cortex-A9. The SMP debut (public TRM, unlike the T3):
 Stretch frontier: FPGA-defined peripherals — synthesize a device, then
 write its ThyraOS driver against a device-tree node we also author.
 
-## Phase P5 — XpressReal T3: aarch64 on silicon — CONSOLE UP
+## Phase P5 — XpressReal T3: aarch64 on silicon ✅ DONE (single-core)
 
 `kernel::main` runs to completion on a Cortex-A55: console over UART0 at
 460800, U-Boot 2024.01 chainload, EL2→EL1 handoff, and ThyraOS's **own
@@ -129,13 +129,19 @@ inheriting the bootloader's — without it `LDXR`/`STXR` abort with
 "unsupported exclusive access", which is the same class of failure as the
 Pico-Pi's `dcache off`.
 
-`drivers/gicv3.rs` is written and correct (redistributor + `ICC_*_EL1`
-CPU interface), but the T3 still gets no tick: its secure firmware keeps
-the arch-timer PPIs in GIC Group 0, routed to EL3, and `GICR_IGROUPR0` is
-Secure-only so a Non-secure EL1 kernel cannot reassign them. Group 0 via
-FIQ was tried too — `HPPIR0` also reads 1023. The next avenue is the boot
-path (`booti` rather than `go`), not the kernel. Full measurements in
-[bsp/xpressreal-t3/README.md](bsp/xpressreal-t3/README.md).
+Preemptive shell on a Cortex-A55 at 100 Hz, with `drivers/gicv3.rs`
+(redistributor + `ICC_*_EL1` CPU interface) and ThyraOS's own MMU.
+
+The hard-won lesson: **the exception level decides which arch timer the OS
+gets.** U-Boot hands off at EL2 (`boot_jump_linux` →
+`armv8_switch_to_el2`), so Linux reports hyp mode and uses
+`ARCH_TIMER_HYP_PPI` (INTID 26) — the only timer PPI firmware configures
+for the normal world. Dropping to EL1 left us asking for PPIs 27/30, which
+sit in GIC Group 0 and are unreachable. `boot.s` now stays at EL2 with VHE,
+where every `*_EL1` register the kernel writes redirects to its EL2
+equivalent, so the kernel needed no changes at all.
+
+Remaining: SMP across the 4 cores via PSCI (`smc`), and `lsmem` data.
 
 ### Original plan
 

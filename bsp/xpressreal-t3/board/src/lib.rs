@@ -34,15 +34,14 @@ pub const CONSOLE: UartNode = UartNode {
 pub const GICD: MmioNode = MmioNode { base: 0xFF10_0000, irq: None, clock_hz: 0 };
 pub const GICR: MmioNode = MmioNode { base: 0xFF14_0000, irq: None, clock_hz: 0 };
 
-/// Cores of the SoC, for `lscore`. The A55 clock is quoted as
-/// 1100–1700 MHz depending on the part/bin, so no nominal figure is
-/// claimed here — `lscore` measures the core it runs on against the
-/// generic timer, which is the honest number. VERIFY the count.
+/// Cores of the SoC, for `lscore`. 1500 MHz is what U-Boot's `bdinfo`
+/// reports on this board ("ARM frequency = 1500 MHz"); it is declared
+/// rather than measured because the PMU cycle counter reads 0 here.
 pub const CPUS: [CpuNode; 4] = [
-    CpuNode { name: "A55-0", arch: "armv8-a", mhz: 0, cluster: Some(0), id: 0 },
-    CpuNode { name: "A55-1", arch: "armv8-a", mhz: 0, cluster: Some(0), id: 1 },
-    CpuNode { name: "A55-2", arch: "armv8-a", mhz: 0, cluster: Some(0), id: 2 },
-    CpuNode { name: "A55-3", arch: "armv8-a", mhz: 0, cluster: Some(0), id: 3 },
+    CpuNode { name: "A55-0", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 0 },
+    CpuNode { name: "A55-1", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 1 },
+    CpuNode { name: "A55-2", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 2 },
+    CpuNode { name: "A55-3", arch: "armv8-a", mhz: 1500, cluster: Some(0), id: 3 },
 ];
 
 /// Memory map for `lsmem`. DRAM base and size are deliberately absent
