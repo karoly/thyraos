@@ -46,6 +46,6 @@ changes.
     driver programs. ±1 °C linearity, ±6 °C offset.
   Planned: ERU (pin interrupts, replacing the polled button), VADC,
   GPDMA, CAN, Ethernet.
-- **Unverified**: LED pins (P5.9/P5.8) and button (P15.13) come from the
-  board manual and have not been exercised — run `--example hal-demo`
-  and watch for a blinking LED / button response.
+- **Devices** are named by silkscreen label, never colour: `LED1` =
+  P5.9, `LED2` = P5.8, `BUTTON1` = P15.13 (active low). Verify with
+  `led` / `button` in the shell, or `--example hal-demo`.

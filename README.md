@@ -149,12 +149,13 @@ Hardware is described **once, as data**:
   `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)` — the
   names the datasheet uses. A future SoC adds its own dialect (e.g. flat
   `gpio(17)` for the RTD1619B); all produce the same neutral `PinRef`.
-- `boards/<name>` is a board: device-tree consts (`CONSOLE`, `LED_GREEN`,
-  `USER_BUTTON`, `SHARED_SRAM` + layout offsets) plus **owned device
-  singletons** — `take_led_green() -> Option<Led>` enforces single
-  ownership, and the returned types are behavioral: `Led::toggle()` knows
-  its polarity, `Button::wait_press()` hides the whole EXTI → NVIC →
-  semaphore chain.
+- `bsp/<name>/board` is a board: device-tree consts (`CONSOLE`,
+  `SHARED_SRAM` + layout offsets) and device tables named by
+  **silkscreen label** (`LED_NAMES = ["LD6", "LD7"]`) — never by colour,
+  which no one can verify from code — plus **owned device singletons**:
+  `take_led(i) -> Option<Led>` enforces single ownership, and the
+  returned types are behavioral (`Led::toggle()` knows its polarity,
+  `Button::wait_press()` hides the whole EXTI → NVIC → semaphore chain).
 - On Cortex-A targets the plan is to parse the bootloader's flattened
   device tree (`BootInfo::dtb`) into the *same* nodes at runtime, so
   drivers never know where a node came from.

@@ -16,74 +16,70 @@ use thyra_drivers::stm32h7::board_devices::{Button, Led};
 #[cfg(feature = "xmc4-bench")]
 use thyra_drivers::xmc4::board_devices::{Button, Led};
 
-const LED_NAMES: [&str; 2] = ["green", "red"];
+// Devices are addressed by index or by their SILKSCREEN label (the board
+// crate owns both) — never by colour, which nobody can verify from code.
+const MAX_DEVICES: usize = 4;
 
-static LEDS: Mutex<Option<[Led; 2]>> = Mutex::new(None);
-static BUTTON: Mutex<Option<Button>> = Mutex::new(None);
+static LEDS: Mutex<[Option<Led>; MAX_DEVICES]> = Mutex::new([None, None, None, None]);
+static BUTTONS: Mutex<[Option<Button>; MAX_DEVICES]> = Mutex::new([None, None, None, None]);
 
-fn with_leds<R>(f: impl FnOnce(&mut [Led; 2]) -> R) -> Option<R> {
-    let mut guard = LEDS.lock();
-    if guard.is_none() {
-        *guard = Some([board::take_led_green()?, board::take_led_red()?]);
+/// Resolve "0" or "LED1" (case-insensitively) to an index.
+fn resolve(which: &str, names: &[&str]) -> Option<usize> {
+    if let Ok(i) = which.parse::<usize>() {
+        return (i < names.len()).then_some(i);
     }
-    guard.as_mut().map(f)
+    names.iter().position(|n| n.eq_ignore_ascii_case(which))
 }
 
 thyra_kernel::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
     let mut w = args.split_whitespace();
-    let which = w.next();
-    let action = w.next();
+    let (which, action) = (w.next(), w.next());
 
     let Some(which) = which else {
-        kprintln!("leds:");
-        for (i, n) in LED_NAMES.iter().enumerate() {
+        kprintln!("leds (silkscreen names):");
+        for (i, n) in board::LED_NAMES.iter().enumerate() {
             kprintln!("  {i} {n}");
         }
         return kprintln!("usage: led <id|name> on|off|toggle");
     };
-    let idx = which
-        .parse::<usize>()
-        .ok()
-        .or_else(|| LED_NAMES.iter().position(|n| *n == which));
-    let Some(idx) = idx.filter(|i| *i < LED_NAMES.len()) else {
+    let Some(idx) = resolve(which, &board::LED_NAMES) else {
         return kprintln!("no such led '{which}' (try: led)");
     };
 
-    let done = with_leds(|leds| match action {
-        Some("on") => {
-            leds[idx].on();
-            true
-        }
-        Some("off") => {
-            leds[idx].off();
-            true
-        }
-        Some("toggle") | None => {
-            leds[idx].toggle();
-            true
-        }
-        _ => false,
-    });
-    match done {
-        None => kprintln!("led {idx}: already claimed by another task"),
-        Some(false) => kprintln!("usage: led <id|name> on|off|toggle"),
-        Some(true) => kprintln!("led {} ({}): {}", idx, LED_NAMES[idx], action.unwrap_or("toggle")),
+    let mut slot = LEDS.lock();
+    if slot[idx].is_none() {
+        slot[idx] = board::take_led(idx);
     }
+    let Some(led) = slot[idx].as_mut() else {
+        return kprintln!("{}: already claimed by another task", board::LED_NAMES[idx]);
+    };
+    match action {
+        Some("on") => led.on(),
+        Some("off") => led.off(),
+        Some("toggle") | None => led.toggle(),
+        _ => return kprintln!("usage: led <id|name> on|off|toggle"),
+    }
+    kprintln!("{}: {}", board::LED_NAMES[idx], action.unwrap_or("toggle"));
 });
 
-thyra_kernel::command!("button", "button [<id>]: read the button state", |args| {
-    let idx = args.trim().parse::<usize>().unwrap_or(0);
-    if idx != 0 {
-        return kprintln!("no such button {idx} (this board has 1)");
+thyra_kernel::command!("button", "button [<id>|<name>]: read its state", |args| {
+    let which = args.split_whitespace().next().unwrap_or("0");
+    let Some(idx) = resolve(which, &board::BUTTON_NAMES) else {
+        kprintln!("buttons (silkscreen names):");
+        for (i, n) in board::BUTTON_NAMES.iter().enumerate() {
+            kprintln!("  {i} {n}");
+        }
+        return;
+    };
+    let mut slot = BUTTONS.lock();
+    if slot[idx].is_none() {
+        slot[idx] = board::take_button(idx);
     }
-    let mut guard = BUTTON.lock();
-    if guard.is_none() {
-        *guard = board::take_user_button();
-    }
-    match guard.as_ref() {
-        None => kprintln!("button 0: already claimed by another task"),
+    match slot[idx].as_ref() {
+        None => kprintln!("{}: already claimed by another task", board::BUTTON_NAMES[idx]),
         Some(b) => kprintln!(
-            "button 0 (user): {}",
+            "{}: {}",
+            board::BUTTON_NAMES[idx],
             if b.is_pressed() { "PRESSED" } else { "released" }
         ),
     }

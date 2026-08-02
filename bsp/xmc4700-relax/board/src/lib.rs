@@ -6,7 +6,7 @@
 
 #![no_std]
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_drivers::xmc4::board_devices::{Button, Led};
 use thyra_drivers::xmc4::pins::{p1, p15, p5};
@@ -35,25 +35,33 @@ pub const CONSOLE_TX: thyra_hal::dt::PinRef = p1(5).af(2);
 pub const CONSOLE_RX: thyra_hal::dt::PinRef = p1(4);
 pub const CONSOLE_DX0_SOURCE: u8 = 1; // DX0B
 
-/// LED1 (P5.9) / LED2 (P5.8) — mapped onto the green/red contract names.
-pub const LED_GREEN: thyra_hal::dt::LedNode = led(p5(9));
-pub const LED_RED: thyra_hal::dt::LedNode = led(p5(8));
-/// BUTTON1 on P15.13, pressed = low. VERIFY.
-pub const USER_BUTTON: thyra_hal::dt::ButtonNode = button(p15(13)).active_low();
+// Devices are named by their SILKSCREEN label, not by colour: what a
+// datasheet calls "the green LED" is whatever the assembler fitted, and
+// the label printed next to the part is the only thing a user can match
+// against the board in front of them.
 
-macro_rules! singleton {
-    ($take:ident, $ty:ty, $bind:expr) => {
-        pub fn $take() -> Option<$ty> {
-            static TAKEN: AtomicBool = AtomicBool::new(false);
-            if TAKEN.swap(true, Ordering::AcqRel) {
-                None
-            } else {
-                Some($bind)
-            }
-        }
-    };
+/// User LEDs, in silkscreen order.
+pub const LED_NAMES: [&str; 2] = ["LED1", "LED2"];
+pub const LED_NODES: [thyra_hal::dt::LedNode; 2] = [led(p5(9)), led(p5(8))];
+
+/// User buttons, in silkscreen order (pressed = low).
+pub const BUTTON_NAMES: [&str; 1] = ["BUTTON1"];
+pub const BUTTON_NODES: [thyra_hal::dt::ButtonNode; 1] = [button(p15(13)).active_low()];
+
+static LEDS_TAKEN: AtomicU32 = AtomicU32::new(0);
+static BUTTONS_TAKEN: AtomicU32 = AtomicU32::new(0);
+
+fn claim(taken: &AtomicU32, i: usize, count: usize) -> bool {
+    i < count && taken.fetch_or(1 << i, Ordering::AcqRel) & (1 << i) == 0
 }
 
-singleton!(take_led_green, Led, Led::bind(LED_GREEN));
-singleton!(take_led_red, Led, Led::bind(LED_RED));
-singleton!(take_user_button, Button, Button::bind(USER_BUTTON));
+/// Claim the LED at silkscreen index `i` ([`LED_NAMES`]); `None` if it
+/// does not exist or is already owned.
+pub fn take_led(i: usize) -> Option<Led> {
+    claim(&LEDS_TAKEN, i, LED_NAMES.len()).then(|| Led::bind(LED_NODES[i]))
+}
+
+/// Claim the button at silkscreen index `i` ([`BUTTON_NAMES`]).
+pub fn take_button(i: usize) -> Option<Button> {
+    claim(&BUTTONS_TAKEN, i, BUTTON_NAMES.len()).then(|| Button::bind(BUTTON_NODES[i]))
+}

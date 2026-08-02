@@ -12,7 +12,7 @@
 
 #![no_std]
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_drivers::stm32h7::board_devices::{Button, Led};
 use thyra_drivers::stm32h7::pins::{pb, pc, pd, pi, pj};
@@ -31,12 +31,17 @@ pub const CONSOLE: UartNode = UartNode {
 pub const CONSOLE_TX: thyra_hal::dt::PinRef = pb(10).af(7);
 pub const CONSOLE_RX: thyra_hal::dt::PinRef = pb(11).af(7);
 
-/// Green user LED (silkscreen LD7 / "USER2"). Hardware-verified.
-pub const LED_GREEN: thyra_hal::dt::LedNode = led(pj(2));
-/// Red user LED (silkscreen LD6 / "USER1"). Hardware-verified.
-pub const LED_RED: thyra_hal::dt::LedNode = led(pi(13));
-/// B1 blue "USER" button: high while pressed. Hardware-verified.
-pub const USER_BUTTON: thyra_hal::dt::ButtonNode = button(pc(13));
+// Named by silkscreen label, not colour: the printed label is the only
+// thing a user can match against the board in front of them. All three
+// devices are hardware-verified.
+
+/// User LEDs in silkscreen order: LD6 = PI13, LD7 = PJ2.
+pub const LED_NAMES: [&str; 2] = ["LD6", "LD7"];
+pub const LED_NODES: [thyra_hal::dt::LedNode; 2] = [led(pi(13)), led(pj(2))];
+
+/// B1 "USER" button (blue), high while pressed.
+pub const BUTTON_NAMES: [&str; 1] = ["B1"];
+pub const BUTTON_NODES: [thyra_hal::dt::ButtonNode; 1] = [button(pc(13))];
 
 /// SRAM3, uncached on both cores: the cross-core communication area.
 pub const SHARED_SRAM: MemRegion = MemRegion { base: 0x3004_0000, len: 0x8000 };
@@ -58,36 +63,20 @@ pub const RNG: MmioNode = MmioNode { base: 0x4802_1800, irq: None, clock_hz: 48_
 
 // ---- Owned devices ---------------------------------------------------------
 
-macro_rules! singleton {
-    ($take:ident, $ty:ty, $bind:expr) => {
-        pub fn $take() -> Option<$ty> {
-            static TAKEN: AtomicBool = AtomicBool::new(false);
-            if TAKEN.swap(true, Ordering::AcqRel) {
-                None
-            } else {
-                Some($bind)
-            }
-        }
-    };
+static LEDS_TAKEN: AtomicU32 = AtomicU32::new(0);
+static BUTTONS_TAKEN: AtomicU32 = AtomicU32::new(0);
+
+fn claim(taken: &AtomicU32, i: usize, count: usize) -> bool {
+    i < count && taken.fetch_or(1 << i, Ordering::AcqRel) & (1 << i) == 0
 }
 
-singleton!(take_led_green, Led, Led::bind(LED_GREEN));
-singleton!(take_led_red, Led, Led::bind(LED_RED));
-singleton!(take_user_button, Button, Button::bind(USER_BUTTON));
-
-/// Everything at once, for main-style code that then hands devices out.
-pub struct Board {
-    pub led_green: Led,
-    pub led_red: Led,
-    pub user_button: Button,
+/// Claim the LED at silkscreen index `i` ([`LED_NAMES`]); `None` if it
+/// does not exist or is already owned.
+pub fn take_led(i: usize) -> Option<Led> {
+    claim(&LEDS_TAKEN, i, LED_NAMES.len()).then(|| Led::bind(LED_NODES[i]))
 }
 
-impl Board {
-    pub fn take() -> Option<Board> {
-        Some(Board {
-            led_green: take_led_green()?,
-            led_red: take_led_red()?,
-            user_button: take_user_button()?,
-        })
-    }
+/// Claim the button at silkscreen index `i` ([`BUTTON_NAMES`]).
+pub fn take_button(i: usize) -> Option<Button> {
+    claim(&BUTTONS_TAKEN, i, BUTTON_NAMES.len()).then(|| Button::bind(BUTTON_NODES[i]))
 }

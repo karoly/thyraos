@@ -3,10 +3,18 @@
 //! `use board_current as board;` and never name a concrete board.
 //!
 //! **Board contract**: for the shared examples to compile, a board
-//! re-exported here provides (as applicable): `CONSOLE`/`CONSOLE_TX`/`_RX`,
-//! `LED_GREEN`/`LED_RED` + `take_led_*`, `USER_BUTTON` + `take_user_button`,
-//! `Board::take`, `SHARED_SRAM`/`LOG_RING_OFF`/`APP_IPC_OFF`. Boards
-//! without a device simply omit it — consumers gate on what they use.
+//! re-exported here provides (as applicable):
+//!
+//! - `CONSOLE`, `CONSOLE_TX`, `CONSOLE_RX` — console UART node and pins
+//! - `LED_NAMES`, `LED_NODES`, `take_led(i)` — user LEDs, indexed in
+//!   **silkscreen order** and named by their printed label (`"LD6"`,
+//!   `"LED1"`), never by colour: the label is the only thing a user can
+//!   match against the board in front of them
+//! - `BUTTON_NAMES`, `BUTTON_NODES`, `take_button(i)` — same for buttons
+//! - `SHARED_SRAM`, `LOG_RING_OFF`, `APP_IPC_OFF` — AMP targets only
+//!
+//! Boards without a device simply omit it; consumers gate on what they
+//! use. `take_*` are singletons: a second claim returns `None`.
 
 #![no_std]
 // Exactly one board feature is active in any real image (the platform

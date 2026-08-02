@@ -14,5 +14,6 @@ flash bank 2) are separate images flashed together, sharing `board/`.
   shared SRAM before the boot handshake.
 - **Cross-core**: SRAM3 (`0x3004_0000` CM7 / `0x1004_0000` CM4), MPU-mapped
   non-cacheable; EXTI software lines 0/1 are the doorbells.
-- **Verified pin facts**: green LED PJ2, red LED PI13, USER button PC13
-  (active high), I2C4 on PD12/PD13 with WM8994 @0x1a and FT5336 @0x38.
+- **Verified pin facts**: LEDs by silkscreen label — `LD6` = PI13,
+  `LD7` = PJ2 — `B1` USER button = PC13 (active high), I2C4 on PD12/PD13
+  with WM8994 @0x1a and FT5336 @0x38.
