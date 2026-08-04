@@ -48,6 +48,8 @@ pub(crate) struct Platform {
     pub reboot: fn() -> !,
     pub measure_cpu_hz: fn() -> u32,
     pub core_id: u8,
+    pub platform: &'static str,
+    pub arch: &'static str,
 }
 
 #[cfg(feature = "shell")]
@@ -57,6 +59,8 @@ pub(crate) static mut PLATFORM: Platform = Platform {
     reboot: no_reboot,
     measure_cpu_hz: no_measure,
     core_id: 0,
+    platform: "",
+    arch: "",
 };
 
 #[cfg(feature = "shell")]
@@ -80,6 +84,8 @@ fn record_platform(boot_info: &BootInfo) {
             reboot: boot_info.reboot,
             measure_cpu_hz: boot_info.measure_cpu_hz,
             core_id: boot_info.core_id,
+            platform: boot_info.platform,
+            arch: boot_info.arch,
         };
     }
 }

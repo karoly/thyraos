@@ -383,6 +383,45 @@ fn read_escape(try_read: fn() -> Option<u8>) -> Esc {
     Esc::Bare
 }
 
+/// Idle gap after which the next keystroke on an empty line is treated
+/// as a fresh attachment and greeted with [`greeting`]. A raw UART has
+/// no connect event, so activity-after-silence is the only signal;
+/// transports that DO have one (a future telnet accept) should call
+/// [`greeting`] directly instead.
+pub const GREET_AFTER_IDLE_S: u32 = 60;
+
+/// The attachment banner: who this is, what it runs on, and the
+/// one-line core and memory summary (details: `lscore`, `lsmem`).
+pub fn greeting() {
+    let p = crate::platform();
+    kprintln!("");
+    if p.platform.is_empty() {
+        kprintln!("{} v{}", crate::NAME, crate::VERSION);
+    } else {
+        kprintln!("{} v{} on {} ({})", crate::NAME, crate::VERSION, p.platform, p.arch);
+    }
+    if !p.cpus.is_empty() {
+        kprint!("cores:");
+        for (i, c) in p.cpus.iter().enumerate() {
+            kprint!("{} {}", if i > 0 { "," } else { "" }, c.name);
+            if c.mhz > 0 {
+                kprint!(" @ {} MHz", c.mhz);
+            }
+        }
+        kprintln!("");
+    }
+    if !p.memories.is_empty() {
+        let total: usize = p.memories.iter().map(|m| m.len).sum();
+        kprintln!(
+            "memory: {} kB in {} region{}",
+            total / 1024,
+            p.memories.len(),
+            if p.memories.len() == 1 { "" } else { "s" }
+        );
+    }
+    kprintln!("type 'help' for commands, 'lscore'/'lsmem' for detail");
+}
+
 /// Run a shell session forever. `read` supplies keystrokes (blocking) and
 /// `try_read` the same source without blocking (used to decode escape
 /// sequences). Output goes to the console — which on a remote AMP core
@@ -390,7 +429,9 @@ fn read_escape(try_read: fn() -> Option<u8>) -> Esc {
 /// byte channel for its input (see the shell example's `connect`).
 ///
 /// Line editing: backspace, ESC clears the line, up/down walk the last
-/// [`HISTORY`] commands.
+/// [`HISTORY`] commands. A keystroke on an empty line after
+/// [`GREET_AFTER_IDLE_S`] of silence prints [`greeting`] first, so
+/// attaching a terminal and pressing Enter identifies the system.
 pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! {
     let mut line = [0u8; LINE_MAX];
     let mut len = 0usize;
@@ -410,8 +451,16 @@ pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! 
     };
 
     kprint!("{prompt}");
+    let mut last_activity = timer::ticks();
     loop {
         let b = read();
+        let now = timer::ticks();
+        let idle = now.wrapping_sub(last_activity);
+        last_activity = now;
+        if len == 0 && idle > GREET_AFTER_IDLE_S.saturating_mul(timer::TICK_HZ as u32) {
+            greeting();
+            kprint!("{prompt}");
+        }
         match b {
             b'\r' | b'\n' => {
                 kprintln!("");
