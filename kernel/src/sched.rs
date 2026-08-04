@@ -110,6 +110,9 @@ pub(crate) struct Tcb {
     pub(crate) notify_bits: u32,
     /// Whether the thread is currently blocked in `wait_notify`.
     pub(crate) notify_waiting: bool,
+    /// Ticks this thread was observed running (sampled at each timer
+    /// tick): the raw material for CPU-usage percentages.
+    pub(crate) run_ticks: u32,
     /// Stack bounds, for diagnostics (watermark scans).
     pub(crate) stack_base: *mut u8,
     pub(crate) stack_len: usize,
@@ -127,6 +130,7 @@ const FREE_TCB: Tcb = Tcb {
     join_waiters: 0,
     notify_bits: 0,
     notify_waiting: false,
+    run_ticks: 0,
     stack_base: null_mut(),
     stack_len: 0,
 };
@@ -432,6 +436,15 @@ pub fn try_reap(id: ThreadId) -> bool {
     })
 }
 
+/// Ticks thread `id` has been observed running (see `on_tick`'s
+/// sampling); 0 for free slots. Consumers diff successive readings.
+pub fn thread_cpu_ticks(id: ThreadId) -> u32 {
+    with_irqs_off(|| unsafe {
+        let t = tcb(id.0);
+        if matches!(t.state, State::Free) { 0 } else { t.run_ticks }
+    })
+}
+
 /// For the app loader: true when thread `id` no longer runs on a stack
 /// inside `[base, base+len)`: it exited (reaped here), was killed, or
 /// its slot was recycled by an unrelated thread. Judged by stack
@@ -570,6 +583,10 @@ pub fn on_tick(now: u32) {
     }
     unsafe {
         let pool = &mut *POOL.0.get();
+        // CPU accounting by sampling: whoever the tick interrupted was
+        // running. Coarse (tick-resolution) and exactly what `top`
+        // needs for percentages.
+        pool[current_idx()].run_ticks = pool[current_idx()].run_ticks.wrapping_add(1);
         for t in pool.iter_mut() {
             if t.state == State::Sleeping && now.wrapping_sub(t.wake_at) as i32 >= 0 {
                 t.state = State::Ready;

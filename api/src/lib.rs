@@ -19,7 +19,7 @@
 
 #![no_std]
 
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// Everything an application may call; versioned, append-only.
 #[repr(C)]
@@ -70,6 +70,62 @@ pub struct ThyraApi {
     /// Drive board LED `index` (silkscreen order); negative when the
     /// board has none or the index is unknown.
     pub led_set: extern "C" fn(index: u32, on: u32) -> i32,
+
+    // -- 13..15: introspection and input (v3) --------------------------------
+    /// Fill `out`; always succeeds (returns 0).
+    pub sys_info: extern "C" fn(out: *mut AbiSysInfo) -> i32,
+    /// Fill `out` for thread slot `index`: 0 = live data, 1 = slot
+    /// empty, negative = index out of range.
+    pub thread_info: extern "C" fn(index: u32, out: *mut AbiThreadInfo) -> i32,
+    /// One console key, non-blocking: the byte, or negative when none
+    /// is pending.
+    pub key_read: extern "C" fn() -> i32,
+}
+
+/// System facts for `top`-style apps.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct AbiSysInfo {
+    pub ticks: u32,
+    pub tick_hz: u32,
+    pub max_threads: u32,
+}
+
+/// One thread's snapshot. States: 0 ready, 1 running, 2 sleeping,
+/// 3 blocked, 4 exited, 5 unknown.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AbiThreadInfo {
+    pub name: [u8; 24],
+    pub name_len: u32,
+    pub state: u32,
+    pub prio: u32,
+    pub base_prio: u32,
+    pub stack_used: u32,
+    pub stack_len: u32,
+    /// Cumulative observed run ticks; diff across refreshes for CPU %.
+    pub run_ticks: u32,
+}
+
+impl Default for AbiThreadInfo {
+    fn default() -> Self {
+        AbiThreadInfo {
+            name: [0; 24],
+            name_len: 0,
+            state: 5,
+            prio: 0,
+            base_prio: 0,
+            stack_used: 0,
+            stack_len: 0,
+            run_ticks: 0,
+        }
+    }
+}
+
+impl AbiThreadInfo {
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len.min(24) as usize]).unwrap_or("?")
+    }
 }
 
 /// The application entry point signature the loader will call.
@@ -136,6 +192,30 @@ impl Api {
         match (self.raw.led_set)(index, on as u32) {
             0 => Ok(()),
             _ => Err(ApiError::Handle),
+        }
+    }
+
+    pub fn sys_info(&self) -> AbiSysInfo {
+        let mut out = AbiSysInfo::default();
+        (self.raw.sys_info)(&mut out);
+        out
+    }
+
+    /// Snapshot of thread slot `index`; `None` when empty or out of
+    /// range.
+    pub fn thread_info(&self, index: u32) -> Option<AbiThreadInfo> {
+        let mut out = AbiThreadInfo::default();
+        match (self.raw.thread_info)(index, &mut out) {
+            0 => Some(out),
+            _ => None,
+        }
+    }
+
+    /// A pending console key, if any (non-blocking).
+    pub fn key(&self) -> Option<u8> {
+        match (self.raw.key_read)() {
+            k if (0..=255).contains(&k) => Some(k as u8),
+            _ => None,
         }
     }
 

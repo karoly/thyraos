@@ -61,6 +61,7 @@ flash — the port re-enumerates).
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
 | `application/` | **Your application** — the one this checkout maintains; ships as a hello template |
 | `examples/hello-app/` | A *loadable* application: separate crate, links only `thyra-api`, converted to `hello.tap` and loaded at runtime (never linked into an image) |
+| `examples/top-app/` | `top.tap`: a btop-flavoured process monitor as a loadable app — thread table, CPU shares (kernel tick sampling), stack bars, `q` quits |
 | `examples/` | The demo suite; one module per example, selected by cargo feature |
 | `macros/` | The `#[task]` attribute (hand-rolled parser, zero dependencies) |
 | `xtask/` | Build/flash/run automation (`cargo xtask …`) |

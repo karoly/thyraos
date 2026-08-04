@@ -62,8 +62,13 @@ Principles, learned the hard way on the H745:
   per-arch BootInfo::sync_code hook and spawns it. Verified on QEMU
   aarch64 and riscv64 and on the DISCO, including loading from the
   FAT volume (`run /mnt/emmc0/hello.tap`; mkfs bakes the file until
-  FAT write support lands). Remaining from the plan: FAT write, and
-  the SVC/MPU unprivileged phase.
+  FAT write support lands). API v3 adds introspection (sys_info,
+  thread_info with per-thread CPU tick sampling new in the kernel,
+  key_read), and `top.tap` uses it: a btop-flavoured monitor as a
+  loadable app, foreground via `run` (trailing `&` backgrounds), `q`
+  to quit. Apps always build --release (they must fit small loader
+  pools; hello.tap is ~700 bytes, top.tap ~6 KiB). Remaining from the
+  plan: FAT write, and the SVC/MPU unprivileged phase.
 - Device model: `kernel::dev`, the registry of what actually came up
   (name, class, block ops as plain fns; no alloc). Subsystems ask for
   a class, not a driver: `mount` takes the first block device. The

@@ -394,30 +394,42 @@ fn print_prop(data: &[u8]) {
 // from disk, the full story.
 
 static HELLO_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
+static TOP_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP_TOP"));
 
-thyra_kernel::command!("apprun", "load and run the embedded hello.tap", |_| {
+thyra_kernel::command!("apprun", "apprun [top]: load an embedded app (top runs foreground)", |args| {
+    let (blob, name, foreground) = match args.trim() {
+        "top" => (TOP_TAPP, "top", true),
+        _ => (HELLO_TAPP, "app", false),
+    };
     let mut ld = thyra_kernel::loader::Loader::new();
     // Feed in awkward chunk sizes on purpose: the loader must not care.
-    for chunk in HELLO_TAPP.chunks(97) {
+    for chunk in blob.chunks(97) {
         if let Err(e) = ld.feed(chunk) {
             return kprintln!("load: {e:?}");
         }
     }
-    match ld.finish("app", 2) {
-        Ok(tid) => kprintln!(
-            "loaded {} bytes at a fresh base, thread {}",
-            HELLO_TAPP.len(),
-            tid.index()
-        ),
+    match ld.finish(name, 2) {
+        Ok(tid) => {
+            kprintln!("loaded {} bytes at a fresh base, thread {}", blob.len(), tid.index());
+            if foreground {
+                sched::join(tid);
+                thyra_kernel::loader::reap();
+            }
+        }
         Err(e) => kprintln!("load: {e:?}"),
     }
 });
 
-thyra_kernel::command!("run", "run <path>: load a TAPP-format app from a mounted volume", |args| {
-    if args.trim().is_empty() {
-        return kprintln!("usage: run /mnt/<vol>/<app-file>");
+thyra_kernel::command!("run", "run <path> [&]: run an app (foreground; & backgrounds)", |args| {
+    let args = args.trim();
+    let (path_arg, background) = match args.strip_suffix('&') {
+        Some(p) => (p.trim_end(), true),
+        None => (args, false),
+    };
+    if path_arg.is_empty() {
+        return kprintln!("usage: run /mnt/<vol>/<app-file> [&]");
     }
-    let Some(resolved) = resolve(args.trim()) else {
+    let Some(resolved) = resolve(path_arg) else {
         return kprintln!("run: path too long");
     };
     let mut ld = thyra_kernel::loader::Loader::new();
@@ -436,7 +448,15 @@ thyra_kernel::command!("run", "run <path>: load a TAPP-format app from a mounted
         (_, Some(e)) => kprintln!("run: {e:?}"),
         (Ok(Err(e)), _) => kprintln!("run: {e:?}"),
         (Ok(Ok(size)), None) => match ld.finish("app", 2) {
-            Ok(tid) => kprintln!("loaded {size} bytes from disk, thread {}", tid.index()),
+            Ok(tid) => {
+                kprintln!("loaded {size} bytes from disk, thread {}", tid.index());
+                if !background {
+                    // Foreground: the app owns the console (and can
+                    // read keys through the ABI) until it exits.
+                    sched::join(tid);
+                    thyra_kernel::loader::reap();
+                }
+            }
             Err(e) => kprintln!("run: {e:?}"),
         },
     }
@@ -1715,9 +1735,12 @@ mod hw {
             Err(e) => return kprintln!("emmc: init failed ({e:?})"),
             Ok(x) => x,
         };
-        match thyra_fs::mkfs::mkfs_demo_with(&mut mmc, &[(b"HELLO   TAP", super::HELLO_TAPP)]) {
+        match thyra_fs::mkfs::mkfs_demo_with(
+            &mut mmc,
+            &[(b"HELLO   TAP", super::HELLO_TAPP), (b"TOP     TAP", super::TOP_TAPP)],
+        ) {
             Err(e) => kprintln!("mkfs: failed ({e:?})"),
-            Ok(()) => kprintln!("FAT16 demo volume written (hello.tap included); `mount` to use it"),
+            Ok(()) => kprintln!("FAT16 demo volume written (hello.tap + top.tap included); `mount` to use it"),
         }
     });
 

@@ -9,7 +9,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use thyra_api::{ThyraApi, API_VERSION};
+use thyra_api::{AbiSysInfo, AbiThreadInfo, ThyraApi, API_VERSION};
 
 use crate::sync::{EventFlags, Semaphore};
 use crate::{console, sched, timer};
@@ -184,6 +184,66 @@ extern "C" fn api_evt_destroy(handle: i32) -> i32 {
     release_handle(&EVTS_USED, handle, API_EVTS)
 }
 
+extern "C" fn api_sys_info(out: *mut AbiSysInfo) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    // SAFETY: the app vouches for `out`.
+    unsafe {
+        *out = AbiSysInfo {
+            ticks: timer::ticks(),
+            tick_hz: timer::TICK_HZ as u32,
+            max_threads: sched::MAX_THREADS as u32,
+        };
+    }
+    0
+}
+
+extern "C" fn api_thread_info(index: u32, out: *mut AbiThreadInfo) -> i32 {
+    if out.is_null() || index as usize >= sched::MAX_THREADS {
+        return -1;
+    }
+    let mut info = AbiThreadInfo::default();
+    let mut found = false;
+    sched::threads(|id, name, state, prio, base| {
+        if id.index() == index as usize {
+            found = true;
+            let n = name.len().min(24);
+            info.name[..n].copy_from_slice(&name.as_bytes()[..n]);
+            info.name_len = n as u32;
+            info.state = match state {
+                "ready" => 0,
+                "running" => 1,
+                "sleeping" => 2,
+                "blocked" => 3,
+                "exited" => 4,
+                _ => 5,
+            };
+            info.prio = prio as u32;
+            info.base_prio = base as u32;
+        }
+    });
+    if !found {
+        return 1; // empty slot
+    }
+    let id = sched::ThreadId::from_index(index as usize);
+    if let Some((used, total)) = sched::stack_usage(id) {
+        info.stack_used = used as u32;
+        info.stack_len = total as u32;
+    }
+    info.run_ticks = sched::thread_cpu_ticks(id);
+    // SAFETY: the app vouches for `out`.
+    unsafe { *out = info };
+    0
+}
+
+extern "C" fn api_key_read() -> i32 {
+    match console::stdin_try_read() {
+        Some(b) => b as i32,
+        None => -1,
+    }
+}
+
 static TABLE: ThyraApi = ThyraApi {
     size: core::mem::size_of::<ThyraApi>() as u32,
     version: API_VERSION,
@@ -200,6 +260,9 @@ static TABLE: ThyraApi = ThyraApi {
     sem_destroy: api_sem_destroy,
     evt_destroy: api_evt_destroy,
     led_set: api_led_set,
+    sys_info: api_sys_info,
+    thread_info: api_thread_info,
+    key_read: api_key_read,
 };
 
 /// The table a loader (or a built-in proof app) hands to an

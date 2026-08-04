@@ -253,6 +253,13 @@ name = "thyra-macros"
 version = "0.1.0"
 
 [[package]]
+name = "top-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+]
+
+[[package]]
 name = "xmc4700-relax"
 version = "0.1.0"
 dependencies = [
