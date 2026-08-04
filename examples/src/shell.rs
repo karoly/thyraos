@@ -693,7 +693,10 @@ mod hw {
         static ROUTED: AtomicBool = AtomicBool::new(false);
         if !ROUTED.swap(true, Ordering::AcqRel) {
             for p in [board::EMMC_CK, board::EMMC_CMD, board::EMMC_D0] {
-                gpio::Pin::from_ref(p).into_alternate(p.af);
+                let pin = gpio::Pin::from_ref(p);
+                pin.very_high_speed(); // 25 MHz CK needs real slew
+                pin.pull_up(); // DAT/CMD idle released; no external pulls
+                pin.into_alternate(p.af);
             }
         }
         sdmmc::Emmc::init()
@@ -958,7 +961,9 @@ mod hw {
         static ROUTED: AtomicBool = AtomicBool::new(false);
         if !ROUTED.swap(true, Ordering::AcqRel) {
             for p in [board::QSPI_CLK, board::QSPI_NCS, board::QSPI_BK1_IO0, board::QSPI_BK1_IO1] {
-                gpio::Pin::from_ref(p).into_alternate(p.af);
+                let pin = gpio::Pin::from_ref(p);
+                pin.very_high_speed(); // same slew requirement as the eMMC CK
+                pin.into_alternate(p.af);
             }
         }
         let mut id = [0u8; 3];

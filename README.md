@@ -250,6 +250,16 @@ now encoded in the tree:
   FIFO: the console masks interrupts while printing, and a 1-byte
   receive register drops everything typed during that window.
 
+And from the eMMC (a lesson that took an hours-long soak to appear,
+then poisoned every later transfer): **pad configuration is part of the
+protocol.** A 25 MHz SDMMC clock through reset-default (low-slew) pads
+with no pull on the released DAT/CMD lines worked all morning, then
+started desyncing mid-block; and starting a transfer before the
+previous one's state machine went fully idle wedges the IP in a state
+only an RCC block reset clears. Slew + pulls per the vendor BSP, a
+DPSM/CPSM idle wait before every transfer, hardware flow control for
+polled drains, and an IP reset in init are all now in the driver.
+
 ## STM32H7 driver matrix
 
 **Hardware-verified**: GPIO, EXTI, USART, RNG, ADC (die temp + VDDA via

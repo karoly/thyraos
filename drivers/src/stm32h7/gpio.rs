@@ -14,6 +14,7 @@ const GPIO_BASE: usize = 0x5802_0000;
 
 const MODER: usize = 0x00;
 const OTYPER: usize = 0x04;
+const OSPEEDR: usize = 0x08;
 const PUPDR: usize = 0x0C;
 const IDR: usize = 0x10;
 const ODR: usize = 0x14;
@@ -116,6 +117,22 @@ impl Pin {
     /// alternate function (useful for observing what a peripheral drives).
     pub fn level(&self) -> bool {
         (unsafe { read_volatile((self.base + IDR) as *const u32) }) & (1 << self.n) != 0
+    }
+
+    /// Very-high output slew (OSPEEDR 0b11). The reset default is the
+    /// slowest slew, which the datasheet rates to roughly 12 MHz —
+    /// mandatory for fast buses (SDMMC CK at 25 MHz, QSPI). Learned on
+    /// silicon: the eMMC ran for hours on low-slew edges, then the
+    /// margin evaporated and reads started desyncing mid-block.
+    pub fn very_high_speed(&self) {
+        self.field2(OSPEEDR, 0b11);
+    }
+
+    /// Internal pull-up, usable in any mode. Bus lines that idle
+    /// released (SDMMC DAT/CMD) float without one unless the board has
+    /// external resistors; the DISCO does not, per the ST BSP.
+    pub fn pull_up(&self) {
+        self.field2(PUPDR, 0b01);
     }
 
     /// Open-drain (defaults to push-pull).

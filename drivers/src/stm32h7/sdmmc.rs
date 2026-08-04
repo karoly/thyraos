@@ -49,6 +49,10 @@ const STA_TXFIFOHE: u32 = 1 << 14;
 const STA_RXFIFOHF: u32 = 1 << 15;
 const STA_RXFIFOE: u32 = 1 << 19;
 const STA_BUSYD0: u32 = 1 << 20;
+const STA_DPSMACT: u32 = 1 << 12;
+const STA_CPSMACT: u32 = 1 << 13;
+
+const CLKCR_HWFC_EN: u32 = 1 << 17;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -76,8 +80,24 @@ fn set(a: usize, v: u32) {
 }
 
 /// Divide the 100 MHz kernel clock to `hz` (CLKCR divides by 2×CLKDIV).
+/// Hardware flow control stays on: this driver polls the FIFO from a
+/// preemptible thread, and HWFC pauses CK instead of overrunning when
+/// the drain falls behind for a scheduling slice.
 fn clkdiv(hz: u32) -> u32 {
-    KER_HZ.div_ceil(2 * hz)
+    KER_HZ.div_ceil(2 * hz) | CLKCR_HWFC_EN
+}
+
+/// Both state machines idle. Starting a transfer (or touching DCTRL)
+/// while the previous one is still winding down is forbidden by the RM
+/// and wedges the DPSM in a way only an IP reset clears — the failure
+/// took hours of soak to show up.
+fn wait_idle() -> Result<(), Error> {
+    for _ in 0..1_000_000 {
+        if reg(STA) & (STA_DPSMACT | STA_CPSMACT) == 0 {
+            return Ok(());
+        }
+    }
+    Err(Error::Stalled(reg(STA)))
 }
 
 fn command(idx: u32, arg: u32, resp: u32, data: bool) -> Result<u32, Error> {
@@ -111,6 +131,9 @@ impl Emmc {
     /// set 512-byte blocks. Returns the raw 128-bit CID alongside.
     pub fn init() -> Result<(Emmc, [u32; 4]), Error> {
         rcc::enable(rcc::AHB3ENR, 16); // SDMMC1EN
+        // Fresh IP state every init: a transfer wedged by a past error
+        // leaves DPSMACT stuck, and only a block reset clears it.
+        rcc::reset(rcc::AHB3RSTR, 16);
         // Identification speed, 1-bit bus, power on.
         set(CLKCR, clkdiv(400_000));
         set(POWER, 0b11);
@@ -162,6 +185,7 @@ impl Emmc {
     /// early would fail the next command instead of this one).
     pub fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), Error> {
         let arg = if self.sector_mode { lba } else { lba * 512 };
+        wait_idle()?;
         set(DTIMER, 25_000_000);
         set(DLEN, 512);
         set(DCTRL, 9 << 4); // DTDIR=write, 512-byte blocks; DTEN stays 0
@@ -254,6 +278,7 @@ impl Emmc {
     }
 
     fn read_transfer(&mut self, idx: u32, arg: u32, buf: &mut [u8; 512]) -> Result<(), Error> {
+        wait_idle()?;
         set(DTIMER, 25_000_000); // 1 s at the data clock
         set(DLEN, 512);
         set(DCTRL, (1 << 1) | (9 << 4)); // DTDIR=read, 512-byte blocks; DTEN stays 0

@@ -13,6 +13,20 @@ pub const APB1LENR: usize = RCC + 0xE8;
 pub const APB2ENR: usize = RCC + 0xF0;
 pub const APB4ENR: usize = RCC + 0xF4;
 
+/// AHB3 peripheral reset (SDMMC1, QSPI, ...): pulse a bit to drop a
+/// wedged IP back to its power-on state.
+pub const AHB3RSTR: usize = RCC + 0x7C;
+
+/// Pulse a peripheral reset bit.
+pub fn reset(reg: usize, bit: u32) {
+    unsafe {
+        let r = reg as *mut u32;
+        write_volatile(r, read_volatile(r) | (1 << bit));
+        write_volatile(r, read_volatile(r) & !(1 << bit));
+        let _ = read_volatile(r);
+    }
+}
+
 /// Backup-domain control (LSE, RTC clock source), owned by the RTC driver.
 pub const BDCR: usize = RCC + 0x70;
 /// LSI control/status.
