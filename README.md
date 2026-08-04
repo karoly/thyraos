@@ -111,7 +111,10 @@ The API underneath, all in the prelude:
 - **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
 - **Shell** (kernel feature `shell`): the interactive console with
   builtins (`help`, `ps`, `free`, `kill`, `uptime`, `heartbeat`, `echo`,
-  `overflow`); register your own commands from any crate with
+  `overflow`); line editing with history and tab completion (command
+  names natively; arguments through a pluggable completer, which the
+  examples wire to the /dev-/dt-/mnt path tree). Register your own
+  commands from any crate with
   `thyra_kernel::command!("name", "help", |args| { ... })`.
 
 ## Examples

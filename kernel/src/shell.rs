@@ -258,6 +258,46 @@ fn execute(line: &str) {
 pub const HISTORY: usize = 5;
 const LINE_MAX: usize = 128;
 
+// ---- tab completion --------------------------------------------------------
+
+/// A completion source: called with the whole line and the word being
+/// completed (the text after the last space); calls `emit` once per
+/// candidate, each a full replacement for that word. Candidates ending
+/// in '/' are treated as "more to come" (no space appended).
+pub type Completer = fn(line: &str, word: &str, emit: &mut dyn FnMut(&str));
+
+static COMPLETER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Install the argument completer (command names complete natively).
+/// One per image; last write wins.
+pub fn set_completer(f: Completer) {
+    COMPLETER.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn completer() -> Option<Completer> {
+    match COMPLETER.load(core::sync::atomic::Ordering::Acquire) {
+        0 => None,
+        // SAFETY: stored from a valid `Completer` in `set_completer`.
+        raw => Some(unsafe { core::mem::transmute::<usize, Completer>(raw) }),
+    }
+}
+
+/// Enumerate candidates for the word starting at `word_start`: command
+/// names when it is the first word, else whatever the installed
+/// completer offers.
+fn candidates(line: &str, word_start: usize, f: &mut dyn FnMut(&str)) {
+    let word = &line[word_start..];
+    if word_start == 0 {
+        for c in registry() {
+            if c.name.starts_with(word) {
+                f(c.name);
+            }
+        }
+    } else if let Some(comp) = completer() {
+        comp(line, word, f);
+    }
+}
+
 enum Esc {
     /// A bare ESC press (no sequence followed).
     Bare,
@@ -387,6 +427,57 @@ pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! 
                 }
                 Esc::Then(_) => {}
             },
+            0x09 => {
+                // Tab. Work on a copy so the enumeration can borrow it
+                // while we edit the real buffer.
+                let snapshot = line;
+                let Ok(text) = core::str::from_utf8(&snapshot[..len]) else { continue };
+                let word_start = text.rfind(' ').map(|i| i + 1).unwrap_or(0);
+                let word_len = len - word_start;
+
+                // Pass 1: count and fold the longest common prefix.
+                let mut n = 0usize;
+                let mut lcp = [0u8; LINE_MAX];
+                let mut lcp_len = 0usize;
+                candidates(text, word_start, &mut |cand| {
+                    let cb = cand.as_bytes();
+                    if n == 0 {
+                        lcp_len = cb.len().min(LINE_MAX - word_start);
+                        lcp[..lcp_len].copy_from_slice(&cb[..lcp_len]);
+                    } else {
+                        let mut k = 0;
+                        while k < lcp_len && k < cb.len() && lcp[k] == cb[k] {
+                            k += 1;
+                        }
+                        lcp_len = k;
+                    }
+                    n += 1;
+                });
+                if n == 0 {
+                    continue;
+                }
+                if lcp_len > word_len {
+                    line[word_start..word_start + lcp_len].copy_from_slice(&lcp[..lcp_len]);
+                    len = word_start + lcp_len;
+                }
+                if n == 1 {
+                    // Unique: close the word, unless it opens a directory.
+                    if lcp_len > 0 && lcp[lcp_len - 1] != b'/' && len < LINE_MAX {
+                        line[len] = b' ';
+                        len += 1;
+                    }
+                    redraw(&line, len);
+                } else if lcp_len > word_len {
+                    redraw(&line, len); // partial progress
+                } else {
+                    // Stuck on an ambiguity: show the choices.
+                    kprintln!("");
+                    candidates(text, word_start, &mut |cand| {
+                        kprintln!("  {cand}");
+                    });
+                    redraw(&line, len);
+                }
+            }
             0x20..=0x7e => {
                 if len < line.len() {
                     line[len] = b;

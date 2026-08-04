@@ -259,16 +259,30 @@ fn dt_ls(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
 }
 
 fn dt_cat(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
-    let Some(node) = fdt.find(path)? else {
-        return Ok(kprintln!("dt: no node '{path}'"));
-    };
-    let mut props = node.properties();
-    while let Some(p) = props.next()? {
-        kprint!("  {} = ", p.name);
-        print_prop(p.data);
-        kprintln!("");
+    if let Some(node) = fdt.find(path)? {
+        let mut props = node.properties();
+        while let Some(p) = props.next()? {
+            kprint!("  {} = ", p.name);
+            print_prop(p.data);
+            kprintln!("");
+        }
+        return Ok(());
     }
-    Ok(())
+    // Not a node — `ls` lists properties as entries, so catting one
+    // must work too: try the last component as a property of the
+    // parent node.
+    if let Some((parent, name)) = path.rsplit_once('/') {
+        let parent = if parent.is_empty() { "/" } else { parent };
+        if let Some(node) = fdt.find(parent)? {
+            if let Some(data) = node.prop(name)? {
+                kprint!("{name} = ");
+                print_prop(data);
+                kprintln!("");
+                return Ok(());
+            }
+        }
+    }
+    Ok(kprintln!("dt: no node or property '{path}'"))
 }
 
 /// Render a property the way dtc would: empty, string list, u32 cells,
@@ -466,6 +480,101 @@ thyra_kernel::command!("cd", "cd [path]: change directory (.. and relative paths
 thyra_kernel::command!("pwd", "print the working directory", |_| {
     kprintln!("{}", CWD.lock().as_str());
 });
+
+// ---- tab completion over the tree -------------------------------------------
+
+/// Argument completion: device names for mount/umount, tree paths for
+/// the walking commands. Candidates replace the word as typed, so
+/// relative paths stay relative.
+fn path_complete(line: &str, word: &str, emit: &mut dyn FnMut(&str)) {
+    match line.split_whitespace().next().unwrap_or("") {
+        "mount" => thyra_kernel::dev::for_each(|d| {
+            if d.name.starts_with(word) {
+                emit(d.name);
+            }
+        }),
+        "umount" => {
+            for e in MOUNT_TABLE.lock().iter().flatten() {
+                if e.name().starts_with(word) {
+                    emit(e.name());
+                }
+            }
+        }
+        cmd @ ("ls" | "cd" | "cat" | "fsum") => complete_path(cmd, word, emit),
+        _ => {}
+    }
+}
+
+fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
+    // Split the word into the directory part as typed (kept verbatim in
+    // every candidate) and the partial final component being completed.
+    let (typed_dir, partial) = match word.rsplit_once('/') {
+        Some((d, p)) => (&word[..d.len() + 1], p),
+        None => ("", word),
+    };
+    let Some(dir_abs) = resolve(typed_dir) else { return };
+    let mut push = |name: &str, dir: bool| {
+        if !name.starts_with(partial) || name == "." || name == ".." {
+            return;
+        }
+        let mut buf = [0u8; 160];
+        let mut l = 0;
+        for part in [typed_dir, name, if dir { "/" } else { "" }] {
+            let b = part.as_bytes();
+            if l + b.len() > buf.len() {
+                return;
+            }
+            buf[l..l + b.len()].copy_from_slice(b);
+            l += b.len();
+        }
+        if let Ok(s) = core::str::from_utf8(&buf[..l]) {
+            emit(s);
+        }
+    };
+    match dir_abs.as_str().trim_end_matches('/') {
+        "" => {
+            push("dev", true);
+            push("dt", true);
+            push("mnt", true);
+        }
+        "/dev" => thyra_kernel::dev::for_each(|d| push(d.name, false)),
+        "/mnt" => {
+            for e in MOUNT_TABLE.lock().iter().flatten() {
+                push(e.name(), true);
+            }
+        }
+        p if p == "/dt" || p.starts_with("/dt/") => {
+            let Some(fdt) = fdt() else { return };
+            let node_path = &p["/dt".len()..];
+            let node_path = if node_path.is_empty() { "/" } else { node_path };
+            let Ok(Some(node)) = fdt.find(node_path) else { return };
+            let mut children = node.children();
+            while let Ok(Some(c)) = children.next() {
+                push(c.name(), true);
+            }
+            if cmd == "cat" {
+                // Properties are cattable, so they complete there too.
+                let mut props = node.properties();
+                while let Ok(Some(pr)) = props.next() {
+                    push(pr.name, false);
+                }
+            }
+        }
+        p if p.starts_with("/mnt/") => {
+            let _ = with_volume(p, |vol, inner| {
+                let _ = vol.list(inner, |e| push(e.name(), e.is_dir));
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Install the completer on whichever core this image runs, so the
+/// CM4's remote shell completes too.
+#[task(name = "tabcomp", prio = 1, stack = 2048, on = cores(0, 1))]
+fn tabcomp(_: usize) {
+    thyra_kernel::shell::set_completer(path_complete);
+}
 
 thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>", |args| {
     use thyra_kernel::dev;
