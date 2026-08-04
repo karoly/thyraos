@@ -48,6 +48,13 @@ Principles, learned the hard way on the H745:
   chainload fallback. Still ahead: migrating the remaining boards'
   consts to dts, and `compatible`-based driver binding via a
   linker-section registry, the same trick `#[task]` uses.
+- Primitives beyond the core trio, all QEMU- and silicon-verified via
+  `ptest`: event flags, MPMC `Queue`, SPSC `ByteRing` (DMA-ready
+  producer seam), software timers (per-image service task; hardware
+  comparator backend planned), fixed-block `Pool`, and direct task
+  notifications. Plus `thyra-api`: the versioned C-ABI table apps
+  call the kernel through (proof app: `app`), the groundwork for
+  disk-loaded applications per the loadable-apps plan.
 - Device model: `kernel::dev`, the registry of what actually came up
   (name, class, block ops as plain fns; no alloc). Subsystems ask for
   a class, not a driver: `mount` takes the first block device. The

@@ -102,10 +102,29 @@ The API underneath, all in the prelude:
   `yield_now`, `timer::Periodic` (drift-free periodics), `sched::join`,
   `Task::release` for slot reuse, dynamic `Task::spawn/spawn_arg`.
 - **Sync**: `Mutex<T>` (RAII guard, transitive priority inheritance),
-  `Semaphore` (ISR-safe `release` — the signal-from-interrupt idiom).
+  `Semaphore` (ISR-safe `release` — the signal-from-interrupt idiom),
+  `EventFlags` (wait any/all of a bitmask, ISR-safe `set`), and
+  direct task notifications (`sched::notify`/`wait_notify`, the
+  lightest one-to-one signal: one word per thread, no object).
 - **IPC**: `Channel<T, N>` — typed SPSC ring in a static (same-kernel) or
   shared memory (cross-core), blocking `send`/`recv`/`recv_timeout` woken
-  by doorbell interrupts, never polled.
+  by doorbell interrupts, never polled; `Queue<T, N>` (MPMC, any task
+  may send or receive, blocking both ways) within one kernel; and
+  `ByteRing<N>` (SPSC byte stream behind the `ByteSource` trait, so a
+  DMA-fed ring can replace the software producer without touching
+  readers).
+- **Timers**: `timer::Periodic` for a task's own cadence, and
+  `swtimer::after`/`every`/`cancel` for one-shot and periodic
+  *callbacks*, run by a per-image service task at tick granularity (a
+  hardware-comparator backend is the planned upgrade path).
+- **Memory**: `Pool<BS, N>` — fixed-block allocation from a static
+  backing store, ISR-safe `try_alloc`, blocking `alloc`, freed by
+  `Drop`. No heap, by design.
+- **Application ABI** (`thyra-api`): a versioned `#[repr(C)]` function
+  table apps call the kernel through without linking it — the
+  groundwork for disk-loaded applications; entry indices double as
+  future SVC numbers. `app` runs the built-in proof app, `ptest`
+  self-tests every primitive.
 - **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
 - **Interrupts**: `irq::register(line, handler)` — controller-agnostic.
 - **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
