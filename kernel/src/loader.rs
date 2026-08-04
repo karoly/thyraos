@@ -8,8 +8,9 @@
 //! exactly what the filesystem's streaming reads provide):
 //!
 //! ```text
-//! header  (32 B): magic "TAPP", arch, min api version, blob_len,
-//!                 bss_len, stack_len, entry_off, reloc_count
+//! header  (36 B): magic "TAP2", arch, min api version, blob_len,
+//!                 bss_len, stack_len, entry_off, reloc_count, flags
+//!                 (bit 0: daemon — the app runs in the background)
 //! blob    (blob_len B): text + rodata + data, as linked at 0
 //! relocs  (16 B each): kind, offset, value (the address the fixup
 //!                      site must hold under base 0; the loader adds
@@ -26,7 +27,7 @@ use crate::pool::{Block, Pool};
 use crate::sync::Mutex;
 use crate::{api, sched};
 
-pub const MAGIC: u32 = u32::from_le_bytes(*b"TAPP");
+pub const MAGIC: u32 = u32::from_le_bytes(*b"TAP2");
 pub const ARCH_ARM: u32 = 1;
 pub const ARCH_AARCH64: u32 = 2;
 pub const ARCH_RISCV64: u32 = 3;
@@ -100,13 +101,14 @@ enum State {
 pub struct Loader {
     state: State,
     /// Partial header/reloc bytes across chunk boundaries.
-    stash: [u8; 32],
+    stash: [u8; 36],
     stash_len: usize,
     blob_len: u32,
     bss_len: u32,
     stack_len: u32,
     entry_off: u32,
     reloc_count: u32,
+    flags: u32,
     /// Offset inside the block that 4 KiB-aligns the load base; the
     /// aarch64 adrp/lo12 pairs are only shift-invariant modulo a page.
     base_off: usize,
@@ -121,13 +123,14 @@ impl Loader {
     pub fn new() -> Loader {
         Loader {
             state: State::Header,
-            stash: [0; 32],
+            stash: [0; 36],
             stash_len: 0,
             blob_len: 0,
             bss_len: 0,
             stack_len: 0,
             entry_off: 0,
             reloc_count: 0,
+            flags: 0,
             base_off: 0,
             block: None,
         }
@@ -137,12 +140,12 @@ impl Loader {
         while !data.is_empty() {
             match self.state {
                 State::Header => {
-                    let take = (32 - self.stash_len).min(data.len());
+                    let take = (36 - self.stash_len).min(data.len());
                     self.stash[self.stash_len..self.stash_len + take]
                         .copy_from_slice(&data[..take]);
                     self.stash_len += take;
                     data = &data[take..];
-                    if self.stash_len == 32 {
+                    if self.stash_len == 36 {
                         self.parse_header()?;
                     }
                 }
@@ -202,6 +205,7 @@ impl Loader {
         self.stack_len = u32le(h, 20);
         self.entry_off = u32le(h, 24);
         self.reloc_count = u32le(h, 28);
+        self.flags = u32le(h, 32);
         reap();
         let mut block = APP_POOL.try_alloc().ok_or(LoadError::NoMemory)?;
         // aarch64's adrp/lo12 pairs demand a page-aligned base; the
@@ -274,6 +278,13 @@ impl Loader {
             _ => return Err(LoadError::BadReloc),
         }
         Ok(())
+    }
+
+    /// Whether the app declared itself a background service (header
+    /// flag bit 0, from the THYRA_DAEMON marker). Valid once the
+    /// header has been fed.
+    pub fn is_daemon(&self) -> bool {
+        self.flags & 1 != 0
     }
 
     /// Validate completeness, make the code executable, spawn the app

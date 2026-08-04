@@ -397,9 +397,9 @@ static HELLO_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
 static TOP_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP_TOP"));
 
 thyra_kernel::command!("apprun", "apprun [top]: load an embedded app (top runs foreground)", |args| {
-    let (blob, name, foreground) = match args.trim() {
-        "top" => (TOP_TAPP, "top", true),
-        _ => (HELLO_TAPP, "hello", false),
+    let (blob, name) = match args.trim() {
+        "top" => (TOP_TAPP, "top"),
+        _ => (HELLO_TAPP, "hello"),
     };
     let mut ld = thyra_kernel::loader::Loader::new();
     // Feed in awkward chunk sizes on purpose: the loader must not care.
@@ -408,10 +408,11 @@ thyra_kernel::command!("apprun", "apprun [top]: load an embedded app (top runs f
             return kprintln!("load: {e:?}");
         }
     }
+    let daemon = ld.is_daemon();
     match ld.finish(name, 2) {
         Ok(tid) => {
             kprintln!("loaded {} bytes at a fresh base, thread {}", blob.len(), tid.index());
-            if foreground {
+            if !daemon {
                 sched::join(tid);
                 thyra_kernel::loader::reap();
             }
@@ -434,13 +435,24 @@ fn exec_fallback(line: &str) -> bool {
     if word.is_empty() || word.contains(' ') {
         return false; // apps take no arguments yet
     }
-    // A bare word only runs if it exists; an explicit /mnt path gets
-    // its errors reported instead of "unknown command".
+    // A bare word means "a file in the CURRENT directory", nothing
+    // else: no search path, no surprises. Anything with a '/' is an
+    // explicit path and gets its errors reported instead of
+    // "unknown command".
     let explicit = word.contains('/');
     let Some(resolved) = resolve(word) else { return false };
     let path = resolved.as_str();
     if !path.starts_with("/mnt/") {
         return false;
+    }
+    if !explicit {
+        // The word resolved through the cwd; only run it if the cwd
+        // actually is a volume directory (i.e. the file sits beside
+        // the user, not somewhere a stale cwd points).
+        let cwd_ok = CWD.lock().as_str().starts_with("/mnt/");
+        if !cwd_ok {
+            return false;
+        }
     }
     let name_full = path.rsplit('/').next().unwrap_or("app");
     let name = name_full.split('.').next().unwrap_or(name_full);
@@ -472,21 +484,26 @@ fn exec_fallback(line: &str) -> bool {
             kprintln!("{word}: not runnable ({e:?})");
             true
         }
-        (Ok(Ok(_)), None) => match ld.finish(name, 2) {
-            Ok(tid) => {
-                if background {
-                    kprintln!("{name}: running in the background, thread {}", tid.index());
-                } else {
-                    sched::join(tid);
-                    thyra_kernel::loader::reap();
+        (Ok(Ok(_)), None) => {
+            // Daemons (self-declared in the header) never hold the
+            // console; interactive apps do, unless '&' backgrounds.
+            let daemon = ld.is_daemon();
+            match ld.finish(name, 2) {
+                Ok(tid) => {
+                    if daemon || background {
+                        kprintln!("{name}: running in the background, thread {}", tid.index());
+                    } else {
+                        sched::join(tid);
+                        thyra_kernel::loader::reap();
+                    }
+                    true
                 }
-                true
+                Err(e) => {
+                    kprintln!("{word}: load failed ({e:?})");
+                    true
+                }
             }
-            Err(e) => {
-                kprintln!("{word}: load failed ({e:?})");
-                true
-            }
-        },
+        }
     }
 }
 

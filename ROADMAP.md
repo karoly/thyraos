@@ -66,9 +66,14 @@ Principles, learned the hard way on the H745:
   CPU tick sampling new in the kernel, key_read), and `top` uses it:
   a btop-flavoured monitor as a loadable app. There is no run
   command: the shell's command fallback executes programs straight
-  off the mounted volumes by name (foreground; trailing `&`
-  backgrounds), apps carry their file name in ps/top, and top hides
-  the idle thread while charging it to the total-CPU figure. Apps always build --release (they must fit small loader
+  off the mounted volumes by name (bare words mean the current
+  directory only; explicit paths report their errors), apps carry
+  their file name in ps/top, and top hides the idle thread while
+  charging it to the total-CPU figure. Apps self-describe their
+  nature in the TAP2 header: exporting THYRA_DAEMON marks a
+  background service that never holds the console (hello), while
+  interactive apps (top) keep it until they exit; trailing `&`
+  backgrounds anything. Apps always build --release (they must fit small loader
   pools; hello.tap is ~700 bytes, top.tap ~6 KiB). Remaining from the
   plan: FAT write, and the SVC/MPU unprivileged phase.
 - Device model: `kernel::dev`, the registry of what actually came up

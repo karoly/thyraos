@@ -82,6 +82,12 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
 /// Silkscreen index 1 = LD7 (green) on the DISCO.
 const LED_INDEX: u32 = 1;
 
+/// Marks this app as a background service: the shell starts it
+/// without holding the console (no `&` needed, `kill` stops it).
+#[no_mangle]
+#[used]
+pub static THYRA_DAEMON: u8 = 1;
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 // Mirror of kernel::loader's constants.
-const MAGIC: u32 = u32::from_le_bytes(*b"TAPP");
+const MAGIC: u32 = u32::from_le_bytes(*b"TAP2");
 const R_WORD32: u32 = 1;
 const R_MOVW: u32 = 2;
 const R_MOVT: u32 = 3;
@@ -131,6 +131,10 @@ pub fn convert(elf: &[u8], stack_len: u32, api_version: u32) -> Result<Vec<u8>, 
         .find(|(_, n)| sym_name(*n) == "app_main")
         .map(|(v, _)| *v)
         .ok_or("no app_main symbol")? as u32;
+    // Apps self-describe: exporting THYRA_DAEMON marks a background
+    // service (the shell will not hold the console for it).
+    let daemon = symbols.iter().any(|(_, n)| sym_name(*n) == "THYRA_DAEMON");
+    let flags: u32 = if daemon { 1 } else { 0 };
 
     // Relocations against allocated sections.
     let mut fixups: Vec<(u32, u32, u64)> = Vec::new();
@@ -236,7 +240,7 @@ pub fn convert(elf: &[u8], stack_len: u32, api_version: u32) -> Result<Vec<u8>, 
         EM_RISCV => 3,
         _ => unreachable!(),
     };
-    let mut out = Vec::with_capacity(32 + blob.len() + fixups.len() * 16);
+    let mut out = Vec::with_capacity(36 + blob.len() + fixups.len() * 16);
     for v in [
         MAGIC,
         arch,
@@ -246,6 +250,7 @@ pub fn convert(elf: &[u8], stack_len: u32, api_version: u32) -> Result<Vec<u8>, 
         stack_len,
         entry,
         fixups.len() as u32,
+        flags,
     ] {
         out.extend_from_slice(&v.to_le_bytes());
     }
