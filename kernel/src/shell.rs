@@ -235,6 +235,19 @@ command!("heartbeat", "heartbeat on|off", |args| match args {
     _ => kprintln!("usage: heartbeat on|off"),
 });
 
+/// Set by the `exit` builtin, consumed by [`session`] right after the
+/// command returns. Per image, and there is one session per image.
+static EXIT_REQUESTED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+command!("exit", "close this shell session", |_| {
+    EXIT_REQUESTED.store(true, core::sync::atomic::Ordering::Release);
+});
+
+fn take_exit_request() -> bool {
+    EXIT_REQUESTED.swap(false, core::sync::atomic::Ordering::AcqRel)
+}
+
 static VICTIM: Task<2048> = Task::new();
 
 fn deep(n: u32) -> u32 {
@@ -422,17 +435,19 @@ pub fn greeting() {
     kprintln!("type 'help' for commands, 'lscore'/'lsmem' for detail");
 }
 
-/// Run a shell session forever. `read` supplies keystrokes (blocking) and
-/// `try_read` the same source without blocking (used to decode escape
-/// sequences). Output goes to the console — which on a remote AMP core
-/// means the log ring, so a peer-driven shell needs nothing more than a
-/// byte channel for its input (see the shell example's `connect`).
+/// One shell session: runs until the `exit` builtin. `read` supplies
+/// keystrokes (blocking) and `try_read` the same source without
+/// blocking (used to decode escape sequences). Output goes to the
+/// console, which on a remote AMP core means the log ring, so a
+/// peer-driven shell needs nothing more than a byte channel for its
+/// input (see the shell example's `connect`, whose remote side loops
+/// on this and signals the tunnel when a session closes).
 ///
 /// Line editing: backspace, ESC clears the line, up/down walk the last
 /// [`HISTORY`] commands. A keystroke on an empty line after
 /// [`GREET_AFTER_IDLE_S`] of silence prints [`greeting`] first, so
 /// attaching a terminal and pressing Enter identifies the system.
-pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! {
+pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
     let mut line = [0u8; LINE_MAX];
     let mut len = 0usize;
     // history[0] is the most recent; `browse` is None when editing a
@@ -476,6 +491,10 @@ pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! 
                     stored = (stored + 1).min(HISTORY);
                 }
                 execute(text);
+                if take_exit_request() {
+                    kprintln!("bye.");
+                    return;
+                }
                 len = 0;
                 browse = None;
                 kprint!("{prompt}");
@@ -591,6 +610,21 @@ pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! 
             }
             _ => {}
         }
+    }
+}
+
+/// Run sessions forever: `exit` closes one, the next keystroke opens a
+/// fresh one (greeted, like any new attachment). The console transport
+/// has no connection to tear down, so this is what "closing" means
+/// there; transports with a real link (the remote shell's tunnel, a
+/// future TCP server) loop on [`session`] themselves and close the
+/// link between sessions.
+pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! {
+    loop {
+        session(prompt, read, try_read);
+        kprintln!("(session closed; press any key to open a new one)");
+        let _ = read();
+        greeting();
     }
 }
 

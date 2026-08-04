@@ -37,8 +37,16 @@ pub const PSQ_OFF: usize = 0x800;
 pub const PSR_OFF: usize = 0xC00;
 /// App scratch begins past the platform's clock slot (+0x1000).
 pub const PEER_READY_OFF: usize = 0x1004;
+/// "Remote shell session closed" flag: the CM4 side writes 1 when its
+/// session exits, the CM7's `connect` sees it and detaches.
+pub const SHELL_EOF_OFF: usize = 0x1008;
 /// Keystroke tunnel for the remote (CM4) shell session.
 pub const SHELL_KEYS_OFF: usize = 0x1100;
+
+/// The session-closed flag's address, when this system has a peer.
+pub fn shell_eof_flag() -> Option<*mut u32> {
+    ipc::shared_region().map(|base| (base + SHELL_EOF_OFF) as *mut u32)
+}
 
 pub type KeyChan = Channel<u8, 64>;
 

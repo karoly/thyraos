@@ -82,22 +82,42 @@ fn rshell_main(_: usize) {
     fn try_key() -> Option<u8> {
         crate::comm::key_channel().try_recv()
     }
-    thyra_kernel::shell::serve("cm4> ", read_key, try_key);
+    loop {
+        thyra_kernel::shell::session("cm4> ", read_key, try_key);
+        // `exit` on the remote side closes the tunnel: raise the flag
+        // the CM7's `connect` loop watches, then wait for the next
+        // connection's first keystroke.
+        if let Some(flag) = crate::comm::shell_eof_flag() {
+            unsafe { core::ptr::write_volatile(flag, 1) };
+        }
+    }
 }
 
-thyra_kernel::command!("connect", "shell into the peer core (ctrl-d detaches)", |_| {
+thyra_kernel::command!("connect", "shell into the peer core (exit or ctrl-d closes)", |_| {
     if ipc::shared_region().is_none() {
         return kprintln!("no peer core on this target");
     }
     let keys = crate::comm::key_channel();
-    kprintln!("connected to cm4 — ctrl-d to detach");
+    let eof = crate::comm::shell_eof_flag();
+    if let Some(flag) = eof {
+        unsafe { core::ptr::write_volatile(flag, 0) }; // clear stale close
+    }
+    kprintln!("connected to cm4; exit or ctrl-d to close");
     keys.send(b'\r'); // coax the remote prompt out
     loop {
-        let b = console::stdin_read();
-        if b == 0x04 {
-            return kprintln!("(detached)");
+        // Poll both ends: local keystrokes forward, a remote `exit`
+        // (the flag) closes the tunnel from the other side.
+        if let Some(flag) = eof {
+            if unsafe { core::ptr::read_volatile(flag) } != 0 {
+                unsafe { core::ptr::write_volatile(flag, 0) };
+                return kprintln!("(remote closed the session)");
+            }
         }
-        keys.send(b);
+        match console::stdin_try_read() {
+            Some(0x04) => return kprintln!("(detached)"),
+            Some(b) => keys.send(b),
+            None => sched::sleep_ms(5),
+        }
     }
 });
 
