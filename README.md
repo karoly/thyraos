@@ -21,7 +21,10 @@ doorbell interrupts (~500 µs CM7↔CM4 roundtrips); task placement by
 annotation; an interactive shell with **cross-core `ps`**; MPU stack guards
 with **per-thread fault recovery** (a stack overflow kills the offending
 thread and reports it — the system keeps running); drift-free periodic
-timers; and a HAL + compile-time device tree with the first driver wave.
+timers; a HAL + compile-time device tree with the first driver wave;
+and a from-scratch read-only FAT16/32 filesystem (long file names, MBR
+and superfloppy layouts) proven against the DISCO's eMMC on silicon and
+against macOS's FAT driver in both directions.
 
 ## Quick start
 
@@ -49,7 +52,8 @@ flash — the port re-enumerates).
 | --- | --- |
 | `kernel/` | Portable core: scheduler, sync, IPC, timers, console, IRQ service, `#[task]` runtime |
 | `arch/aarch64`, `arch/riscv64`, `arch/armv7em` | Boot code, exception/trap vectors, context switch, timers, fault handling |
-| `hal/` | Hardware traits (`OutputPin`, `SpiBus`, …) + the device-tree vocabulary (`hal::dt`) |
+| `hal/` | Hardware traits (`OutputPin`, `SpiBus`, `BlockDevice`, …) + the device-tree vocabulary (`hal::dt`) |
+| `fs/` | Read-only FAT16/32 over any `BlockDevice` (long names included) + a demo-volume mkfs; host-testable (`cargo test -p thyra-fs`) |
 | `bsp/<name>/` | Everything one board needs: its image crate(s) (linker script, clocks, console glue, `BootInfo`) and its board crate (compile-time device tree + owned device singletons) |
 | `bsp/current` | The board-selection facade examples and libraries build against |
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
@@ -266,7 +270,8 @@ of any `drivers/src/stm32h7` module (plain MMIO, RCC helper,
 `thyra_hal` traits, `kernel::irq` for interrupts). The shell doubles as
 the driver test bench: `temp`, `now`, `i2cscan`, `crc`, `dmatest`,
 `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`,
-`flashid`.
+`flashid`, and the filesystem set (`mkfs`, `mount`, `ls`, `cat`,
+`fsum`).
 
 ## Flashing mechanics (DISCO)
 
@@ -319,6 +324,14 @@ in [ROADMAP.md](ROADMAP.md). Completed milestones:
       the QUADSPI NOR answering its JEDEC id (SPI-class comms against
       a real device). Remaining for later waves: SPI IP against a bus
       device, 8-bit eMMC width, FDCAN/ETH/USB/SAI
+- [x] M5.3: `thyra-fs`, a dependency-free read-only FAT16/32 (LFN, MBR +
+      superfloppy) over the new `BlockDevice` trait, with eMMC block
+      writes and a demo mkfs so the blank eMMC has something to prove
+      the reader against. Validated three ways: host tests, macOS's FAT
+      driver reading our volume AND our reader walking a newfs_msdos
+      volume, and on silicon (`mkfs`/`mount`/`ls`/`cat`/`fsum`, contents
+      surviving reboots, a 10 kB multi-cluster file checksummed on
+      target matching the host)
 - [ ] M6 — XpressReal T3: `rtd1619b` platform, U-Boot chainload, runtime
       FDT → `hal::dt` nodes
 - [ ] M7 — SMP on the T3's 4× A55: PSCI bring-up, spinlocks, placement as

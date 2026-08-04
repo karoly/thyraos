@@ -7,6 +7,7 @@ edition.workspace = true
 thyra-kernel = { path = "../kernel" }
 thyra-hal = { path = "../hal" }
 thyra-drivers = { path = "../drivers" }
+thyra-fs = { path = "../fs" }
 board-current = { path = "../bsp/current" }
 
 [features]

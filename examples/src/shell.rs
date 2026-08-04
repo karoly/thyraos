@@ -278,6 +278,7 @@ mod hw {
         adc, crc, dac, dma, gpio, hsem, i2c, iwdg, quadspi, rcc, rtc, sdmmc, tim,
     };
     use thyra_hal::I2cBus;
+    use thyra_kernel::sync::Mutex;
 
     thyra_kernel::command!("temp", "die temperature + vdda (ADC)", |_| {
         match adc::Adc::new() {
@@ -683,6 +684,123 @@ mod hw {
                     l.len = i * 3 + 2;
                 }
                 l
+            }
+        }
+    }
+
+    // ---- filesystem (thyra-fs over the eMMC) -------------------------------
+
+    static VOLUME: Mutex<Option<thyra_fs::Volume<sdmmc::Emmc>>> = Mutex::new(None);
+
+    thyra_kernel::command!("mkfs", "mkfs yes: write the demo FAT16 volume (DESTROYS the eMMC)", |args| {
+        if args.trim() != "yes" {
+            return kprintln!("this overwrites the eMMC. `mkfs yes` if you mean it");
+        }
+        *VOLUME.lock() = None; // a stale mount would read the old world
+        let (mut mmc, _) = match emmc_up() {
+            Err(e) => return kprintln!("emmc: init failed ({e:?})"),
+            Ok(x) => x,
+        };
+        match thyra_fs::mkfs::mkfs_demo(&mut mmc) {
+            Err(e) => kprintln!("mkfs: failed ({e:?})"),
+            Ok(()) => kprintln!("FAT16 demo volume written; `mount` to use it"),
+        }
+    });
+
+    thyra_kernel::command!("mount", "mount the eMMC's FAT volume", |_| {
+        let (mmc, _) = match emmc_up() {
+            Err(e) => return kprintln!("emmc: init failed ({e:?})"),
+            Ok(x) => x,
+        };
+        match thyra_fs::Volume::mount(mmc) {
+            Err(e) => kprintln!("mount: {e:?}"),
+            Ok(v) => {
+                kprintln!(
+                    "mounted {} '{}', {} KiB clusters",
+                    match v.kind() {
+                        thyra_fs::FatKind::Fat16 => "FAT16",
+                        thyra_fs::FatKind::Fat32 => "FAT32",
+                    },
+                    v.label(),
+                    v.cluster_bytes() / 1024
+                );
+                *VOLUME.lock() = Some(v);
+            }
+        }
+    });
+
+    thyra_kernel::command!("ls", "ls [path]: list a directory", |args| {
+        let mut vol = VOLUME.lock();
+        let Some(v) = vol.as_mut() else {
+            return kprintln!("nothing mounted (try `mount`)");
+        };
+        let path = if args.trim().is_empty() { "/" } else { args.trim() };
+        match v.list(path, |e| {
+            kprintln!("  {:>9}  {}{}", e.size, e.name(), if e.is_dir { "/" } else { "" });
+        }) {
+            Ok(()) => {}
+            Err(e) => kprintln!("ls: {e:?}"),
+        }
+    });
+
+    thyra_kernel::command!("cat", "cat <path>: print a file (first 4 KiB)", |args| {
+        let path = args.trim();
+        if path.is_empty() {
+            return kprintln!("usage: cat <path>");
+        }
+        let mut vol = VOLUME.lock();
+        let Some(v) = vol.as_mut() else {
+            return kprintln!("nothing mounted (try `mount`)");
+        };
+        const CAP: usize = 4096;
+        let mut shown = 0usize;
+        match v.read_with(path, |chunk| {
+            let take = chunk.len().min(CAP - shown);
+            print_bytes(&chunk[..take]);
+            shown += take;
+            shown < CAP
+        }) {
+            Err(e) => kprintln!("cat: {e:?}"),
+            Ok(size) => {
+                if (size as usize) > shown {
+                    kprintln!("... ({size} bytes total, first {shown} shown)");
+                }
+            }
+        }
+    });
+
+    thyra_kernel::command!("fsum", "fsum <path>: FNV-1a checksum of a whole file", |args| {
+        let path = args.trim();
+        if path.is_empty() {
+            return kprintln!("usage: fsum <path>");
+        }
+        let mut vol = VOLUME.lock();
+        let Some(v) = vol.as_mut() else {
+            return kprintln!("nothing mounted (try `mount`)");
+        };
+        let mut hash: u32 = 0x811C_9DC5;
+        let mut bytes = 0usize;
+        match v.read_with(path, |chunk| {
+            for &b in chunk {
+                hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
+            }
+            bytes += chunk.len();
+            true
+        }) {
+            Err(e) => kprintln!("fsum: {e:?}"),
+            Ok(size) => kprintln!("fnv1a {hash:#010x}, {bytes} bytes (dir says {size})"),
+        }
+    });
+
+    /// Print file bytes: text passes through, anything else shows as '.'
+    /// (the console is not the place for raw binary).
+    fn print_bytes(chunk: &[u8]) {
+        for &b in chunk {
+            match b {
+                b'\n' => kprintln!(""),
+                b'\r' => {}
+                0x20..=0x7E | b'\t' => kprint!("{}", b as char),
+                _ => kprint!("."),
             }
         }
     }

@@ -26,8 +26,13 @@ Principles, learned the hard way on the H745:
   EL2→EL1, own MMU; awaiting a GICv3 driver for interrupts).
 - Drivers (stm32h7), all silicon-verified: GPIO, EXTI, USART, RNG, ADC
   (any instance), TIM, PWM, DAC, I2C, CRC, DMA, RTC, IWDG, HSEM, eMMC
-  over SDMMC, QUADSPI (NOR JEDEC id). SPI's own IP still awaits a bus
-  device; SPI-class comms are proven via the QUADSPI NOR.
+  over SDMMC (read + write), QUADSPI (NOR JEDEC id). SPI's own IP still
+  awaits a bus device; SPI-class comms are proven via the QUADSPI NOR.
+- Filesystem: `thyra-fs`, read-only FAT16/32 with long names over the
+  `BlockDevice` trait; host-tested, cross-validated against macOS's FAT
+  implementation in both directions, and proven on the DISCO's eMMC
+  (shell: `mkfs`/`mount`/`ls`/`cat`/`fsum`). Write support and exFAT
+  (SDXC) are open; FAT12 is detected and refused.
 
 ## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
 
