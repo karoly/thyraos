@@ -54,6 +54,7 @@ flash — the port re-enumerates).
 | `arch/aarch64`, `arch/riscv64`, `arch/armv7em` | Boot code, exception/trap vectors, context switch, timers, fault handling |
 | `hal/` | Hardware traits (`OutputPin`, `SpiBus`, `BlockDevice`, …) + the device-tree vocabulary (`hal::dt`) |
 | `fs/` | Read-only FAT16/32 over any `BlockDevice` (long names included) + a demo-volume mkfs; host-testable (`cargo test -p thyra-fs`) |
+| `fdt/` | Read-in-place parser for firmware-passed flattened device trees; host-tested against QEMU-dumped blobs, live behind the `dt` shell command |
 | `bsp/<name>/` | Everything one board needs: its image crate(s) (linker script, clocks, console glue, `BootInfo`) and its board crate (compile-time device tree + owned device singletons) |
 | `bsp/current` | The board-selection facade examples and libraries build against |
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
