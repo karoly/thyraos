@@ -1,4 +1,4 @@
-//! System Control Unit: the two touches drivers need — ungate a
+//! System Control Unit: the two touches drivers need: ungate a
 //! peripheral clock and release its reset.
 
 use core::ptr::{read_volatile, write_volatile};

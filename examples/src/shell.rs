@@ -1238,10 +1238,116 @@ mod xmc_hw {
             }
         }
         kprintln!(
-            "crc32 hw {hw:#010x}, soft {sw:#010x} — {}",
+            "crc32 hw {hw:#010x}, soft {sw:#010x}: {}",
             if hw == sw { "MATCH" } else { "MISMATCH" }
         );
     });
+
+    // ---- microSD slot ------------------------------------------------------
+
+    use board_current as board;
+    use thyra_drivers::xmc4::{gpio, sdmmc};
+    use thyra_kernel::sync::Mutex;
+
+    /// The registry's handle: lazily brought up, dropped on error so the
+    /// next operation re-runs the full identification.
+    static SD_DEV: Mutex<Option<sdmmc::SdCard>> = Mutex::new(None);
+
+    fn sd_up() -> Result<sdmmc::SdCard, sdmmc::Error> {
+        for p in board::SD_PINS {
+            gpio::Pin::from_ref(p).hardware_control();
+        }
+        sdmmc::SdCard::init()
+    }
+
+    fn sd_op<R>(
+        f: impl FnOnce(&mut sdmmc::SdCard) -> Result<R, sdmmc::Error>,
+    ) -> Result<R, thyra_hal::BusError> {
+        let mut guard = SD_DEV.lock();
+        if guard.is_none() {
+            *guard = Some(sd_up().map_err(|_| thyra_hal::BusError::Timeout)?);
+        }
+        let r = f(guard.as_mut().unwrap()).map_err(|_| thyra_hal::BusError::Timeout);
+        if r.is_err() {
+            *guard = None;
+        }
+        r
+    }
+
+    fn sd_read(lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
+        sd_op(|c| c.read_block(lba, buf))
+    }
+
+    /// The user's own card sits in this slot, so nothing on this board
+    /// writes to it: no mkfs command exists here, and the block-ops
+    /// write path refuses outright rather than trusting every caller.
+    fn sd_write(_lba: u32, _buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
+        Err(thyra_hal::BusError::Nack)
+    }
+
+    static SD_OPS: thyra_kernel::dev::BlockOps =
+        thyra_kernel::dev::BlockOps { read: sd_read, write: sd_write };
+    static SD_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
+        name: "sd0",
+        class: thyra_kernel::dev::Class::Block,
+        info: "microSD slot on SDMMC (1-bit, 24 MHz, read-only)",
+        block: Some(&SD_OPS),
+    };
+    static CONSOLE_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
+        name: "console",
+        class: thyra_kernel::dev::Class::Console,
+        info: "USIC0_CH0 via J-Link VCP, 115200 8N1",
+        block: None,
+    };
+
+    thyra_kernel::command!("sdprobe", "identify the card in the microSD slot", |_| {
+        match sd_op(|c| {
+            let (name, cap, ccs) = (c.name(), c.capacity_blocks(), c.block_addressed());
+            Ok((name, cap, ccs))
+        }) {
+            Err(_) => kprintln!("sd: no card answered (slot empty?)"),
+            Ok((name, cap, ccs)) => kprintln!(
+                "sd: '{}' {} MiB ({}, 24 MHz, 1-bit)",
+                core::str::from_utf8(&name).unwrap_or("?????").trim(),
+                cap / 2048,
+                if ccs { "SDHC/SDXC" } else { "SDSC" },
+            ),
+        }
+    });
+
+    thyra_kernel::command!("sddiag", "sddiag [blocks]: bulk-read soak with progress", |args| {
+        let count: u32 = args.trim().parse().unwrap_or(1024);
+        let mut buf = [0u8; 512];
+        let mut sum: u32 = 0x811c_9dc5;
+        for lba in 0..count {
+            if let Err(e) = sd_read(lba, &mut buf) {
+                let (ps, norm, err, clk) = sdmmc::regs();
+                kprintln!("sddiag: block {lba} failed ({e:?})");
+                return kprintln!(
+                    "  present {ps:#010x} int {norm:#06x} err {err:#06x} clk {clk:#06x}"
+                );
+            }
+            for &b in &buf {
+                sum = (sum ^ b as u32).wrapping_mul(0x0100_0193);
+            }
+            if lba % 256 == 255 {
+                kprintln!("  {} blocks ok", lba + 1);
+            }
+        }
+        kprintln!("sddiag: {count} blocks, fnv1a {sum:#010x}");
+    });
+
+    /// One-shot: put this board's devices in the registry, then exit.
+    #[task(name = "devreg", prio = 1, stack = 2048, on = Placement::core(0))]
+    fn devreg(_: usize) {
+        for d in [&SD_DEVICE, &CONSOLE_DEVICE] {
+            if !thyra_kernel::dev::register(d) {
+                kprintln!("devreg: could not register {}", d.name);
+            }
+        }
+        #[cfg(feature = "board-devices")]
+        thyra_kernel::api::set_led_hook(crate::board_cmds::led_hook);
+    }
 }
 
 // ---- STM32H7 driver test bench ---------------------------------------------

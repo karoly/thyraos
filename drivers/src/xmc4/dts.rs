@@ -7,8 +7,8 @@
 //! T_DTS [°C] = (DTSSTAT.RESULT - 605) / 2.05
 //! ```
 //!
-//! valid with the calibration trims the same section specifies —
-//! `DTSCON.BGTRIM = 0x8`, `DTSCON.REFTRIM = 0x4` — which `measure`
+//! valid with the calibration trims the same section specifies
+//! (`DTSCON.BGTRIM = 0x8`, `DTSCON.REFTRIM = 0x4`), which `measure`
 //! programs before converting. Accuracy per the datasheet: ±1 °C
 //! linearity, ±6 °C offset (uncalibrated part).
 

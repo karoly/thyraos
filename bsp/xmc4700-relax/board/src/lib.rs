@@ -9,7 +9,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_drivers::xmc4::board_devices::{Button, Led};
-use thyra_drivers::xmc4::pins::{p1, p15, p5};
+use thyra_drivers::xmc4::pins::{p1, p15, p3, p4, p5};
 use thyra_hal::dt::{button, led, MmioNode, UartNode};
 
 /// Effective CPU/peripheral clock as left by the boot ROM.
@@ -35,6 +35,12 @@ pub const CONSOLE_TX: thyra_hal::dt::PinRef = p1(5).af(2);
 pub const CONSOLE_RX: thyra_hal::dt::PinRef = p1(4);
 pub const CONSOLE_DX0_SOURCE: u8 = 1; // DX0B
 
+/// microSD slot on the SDMMC controller (board manual Table 9). The
+/// SDMMC owns these through hardware control (HWSEL = HW0), not an ALT
+/// function; roles: CLK P3.6, CMD P3.5, DAT0 P4.0, DAT1 P1.6, DAT2 P1.7,
+/// DAT3 P4.1.
+pub const SD_PINS: [thyra_hal::dt::PinRef; 6] = [p3(6), p3(5), p4(0), p1(6), p1(7), p4(1)];
+
 // The single core, for `lscore`. 144 MHz is what `clocks::init` sets up.
 thyra_hal::cpus! {
     cluster CM4 { CM4_0 { arch: "armv7e-m", mhz: 144 } }
@@ -51,7 +57,7 @@ pub const LED_NODES: [thyra_hal::dt::LedNode; 2] = [led(p5(9)), led(p5(8))];
 
 /// User buttons, in silkscreen order (pressed = low). Both live on the
 /// analog port P15, whose digital input stage the GPIO driver enables via
-/// PDISC — without that they read a constant level forever.
+/// PDISC; without that they read a constant level forever.
 pub const BUTTON_NAMES: [&str; 2] = ["BUTTON1", "BUTTON2"];
 pub const BUTTON_NODES: [thyra_hal::dt::ButtonNode; 2] = [
     button(p15(13)).active_low(),

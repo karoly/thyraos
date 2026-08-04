@@ -1,8 +1,8 @@
-//! FCE — Flexible CRC Engine, kernel 0 (IEEE 802.3 CRC-32).
+//! FCE (Flexible CRC Engine), kernel 0 (IEEE 802.3 CRC-32).
 //!
 //! Register offsets and the clock-gate bit come from the XMC4700 CMSIS
 //! header (the gate lives in CGATCLR2, a different set from most
-//! peripherals — missing it makes every result read back as zero).
+//! peripherals; missing it makes every result read back as zero).
 //! Verified on silicon to produce the same CRC-32/MPEG-2 as the STM32
 //! CRC unit, so both boards share one soft cross-check.
 

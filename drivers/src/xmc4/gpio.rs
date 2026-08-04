@@ -14,7 +14,7 @@ const PORT_STRIDE: usize = 0x100;
 const OMR: usize = 0x04;
 const IOCR0: usize = 0x10;
 const IN: usize = 0x24;
-/// Pin Function Decision Control — read-only on ports 0..13, writable on
+/// Pin Function Decision Control: read-only on ports 0..13, writable on
 /// the analog ports 14/15, where a set bit means "digital input disabled".
 const PDISC: usize = 0x60;
 const FIRST_ANALOG_PORT: u8 = 14;
@@ -51,6 +51,20 @@ impl Pin {
                 let reg = (self.base + PDISC) as *mut u32;
                 write_volatile(reg, read_volatile(reg) & !(1 << self.n));
             }
+        }
+    }
+
+    /// Hand the pin to a peripheral's hardware control (HWSEL = HW0):
+    /// how SDMMC owns its pins on this part; direction and function
+    /// switch with the controller's state machine, no ALT function
+    /// involved.
+    pub fn hardware_control(&self) {
+        self.set_mode(Mode::InputTristate);
+        self.enable_digital();
+        unsafe {
+            let r = (self.base + 0x74) as *mut u32; // HWSEL
+            let shift = (self.n as u32) * 2;
+            write_volatile(r, read_volatile(r) & !(0b11 << shift) | (0b01 << shift));
         }
     }
 

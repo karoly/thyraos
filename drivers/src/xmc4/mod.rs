@@ -1,6 +1,6 @@
 //! Infineon XMC4-family peripheral drivers (XMC4700 RM).
 //!
-//! Vendor dialect: pins are named `P5.9`-style — see [`pins`]. The USIC
+//! Vendor dialect: pins are named `P5.9`-style, see [`pins`]. The USIC
 //! is Infineon's shape-shifting serial engine; [`usic_uart`] configures a
 //! channel as a plain UART (ASC mode).
 //!
@@ -14,4 +14,5 @@ pub mod fce;
 pub mod gpio;
 pub mod pins;
 pub mod scu;
+pub mod sdmmc;
 pub mod usic_uart;

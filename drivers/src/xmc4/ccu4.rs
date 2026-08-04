@@ -3,14 +3,14 @@
 //! Each CCU4 module has four 16-bit slices; slice 0 is run as a
 //! free-running counter with the prescaler set so one tick is 1 µs. The
 //! counter is 16-bit, so [`micros`] extends it to 32 bits in software by
-//! accumulating wraps — call it more often than every 65 ms.
+//! accumulating wraps: call it more often than every 65 ms.
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::scu;
 
-/// SCU_CLK.CLKSET / CLKSTAT — the CCU *clock domain* enable, which sits
+/// SCU_CLK.CLKSET / CLKSTAT: the CCU *clock domain* enable, which sits
 /// above the per-peripheral gate: without CCUCEN the module is
 /// addressable but unclocked, so every register reads back 0.
 const SCU_CLKSET: usize = 0x5000_4604;
@@ -51,7 +51,7 @@ pub fn micros_init(module_clock_hz: u32) {
             psc += 1;
         }
         write_volatile(GCTRL as *mut u32, 0); // module clock = fCCU, no suspend
-        // CS0I: slice 0 out of idle; SPRB: start the module prescaler —
+        // CS0I: slice 0 out of idle; SPRB: start the module prescaler;
         // without the prescaler running the slice gets no clock and TIMER
         // stays at 0; PSIC clears the prescaler first.
         write_volatile(GIDLC as *mut u32, (1 << 0) | (1 << 8) | (1 << 9));

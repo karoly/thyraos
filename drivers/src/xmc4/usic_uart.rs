@@ -11,7 +11,7 @@ use core::ptr::{read_volatile, write_volatile};
 use thyra_hal::{SerialRx, SerialTx};
 
 // Offsets from the XMC4700 CMSIS header (USIC_CH_TypeDef). Verified on
-// silicon — an earlier set was uniformly 8 bytes high, which quietly
+// silicon; an earlier set was uniformly 8 bytes high, which quietly
 // wrote each field into its neighbour (SCTR landed in PCR, TCSR in CCR),
 // so the channel never left disabled mode.
 const KSCFG: usize = 0x00C;
@@ -36,7 +36,7 @@ const KSCFG_MODEN_BPMODEN: u32 = 0b11;
 const CCR_MODE_ASC: u32 = 0x2;
 const TCSR_TDV: u32 = 1 << 7;
 /// PSR ASC-mode receive indications: RIF (bit 14) and AIF (bit 15).
-/// NOT bit 13 — that is TBIF, a *transmit* flag, and treating it as
+/// NOT bit 13: that is TBIF, a *transmit* flag, and treating it as
 /// receive data makes every character the console prints look like an
 /// incoming keystroke (an endless prompt storm on hardware).
 const PSR_RX_FLAGS: u32 = (1 << 14) | (1 << 15);
@@ -58,7 +58,7 @@ impl UsicUart {
     }
 
     /// 8N1 at `baud` from the peripheral clock; `dx0_source` selects the
-    /// RX input mux (DX0A=0, DX0B=1, ... — board wiring).
+    /// RX input mux (DX0A=0, DX0B=1, ...: board wiring).
     pub fn init(&self, clock_hz: u32, baud: u32, dx0_source: u8) {
         unsafe {
             write_volatile(self.reg(KSCFG), KSCFG_MODEN_BPMODEN);
@@ -71,7 +71,7 @@ impl UsicUart {
             // 16 time quanta per bit (DCTQ = 15), PDIV = 0.
             write_volatile(self.reg(BRG), 15 << 10);
 
-            // SCTR: SDIR=0 (LSB first — ASC), PDL=1 (line idles HIGH:
+            // SCTR: SDIR=0 (LSB first, ASC), PDL=1 (line idles HIGH:
             // with PDL=0 the receiver sees a permanent break and decodes
             // 0x00 forever), TRM=1, FLE=7 and WLE=7 (8-bit frames/words).
             write_volatile(
@@ -108,7 +108,7 @@ impl UsicUart {
 
     /// Route receive events to service-request line 0 and enable them, so
     /// a byte wakes an interrupt instead of waiting for the next poll
-    /// (the USIC's receive buffer is 1-2 bytes deep — polling at tick rate
+    /// (the USIC's receive buffer is 1-2 bytes deep; polling at tick rate
     /// drops nearly every character of a typed line). The platform binds
     /// the matching NVIC line (USIC0 SR0 = IRQ 84 on the XMC4700).
     pub fn enable_rx_interrupt(&self) {

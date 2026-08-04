@@ -1,5 +1,5 @@
 //! Behavioral devices for XMC boards (same shapes as the stm32h7 ones).
-//! `Button::wait_press` polls at tick rate for now — the ERU (event
+//! `Button::wait_press` polls at tick rate for now; the ERU (event
 //! request unit, XMC's EXTI equivalent) upgrade comes with the driver
 //! wave.
 

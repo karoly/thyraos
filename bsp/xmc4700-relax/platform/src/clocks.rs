@@ -100,7 +100,7 @@ fn set_k2(k2: u32) -> bool {
 /// step timed out (caller keeps the boot clock).
 pub fn init() -> Option<u32> {
     unsafe {
-        // Flash needs 4 wait states above 120 MHz — set before speeding up.
+        // Flash needs 4 wait states above 120 MHz; set before speeding up.
         let fcon = read_volatile(FLASH0_FCON as *const u32);
         write_volatile(FLASH0_FCON as *mut u32, (fcon & !0xF) | 4);
 
@@ -162,7 +162,7 @@ pub fn init() -> Option<u32> {
 
         // Keep the PLL driving the system during sleep (SLEEPCR.SYSSEL=1).
         // The reset default switches to fOFI on WFI, which stops SysTick
-        // dead — the kernel idles into a sleep it can never be woken from.
+        // dead: the kernel idles into a sleep it can never be woken from.
         // Infineon's own system file never touches this, because their
         // examples don't sleep.
         write_volatile(SLEEPCR as *mut u32, 1);

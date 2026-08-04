@@ -1,8 +1,9 @@
 //! ThyraOS on the Infineon XMC4700 Relax Kit (single Cortex-M4F).
 //!
 //! Console: USIC0_CH0 → the on-board J-Link's virtual COM at 115200 8N1
-//! (note: 115200 here, not the DISCO's 460800). Runs the 24 MHz boot
-//! clock; PLL bring-up to 144 MHz is a follow-up.
+//! (note: 115200 here, not the DISCO's 460800). `clocks::init` takes the
+//! system to 144 MHz from the PLL; if that fails the kernel stays on the
+//! boot clock and says so.
 //!
 //! Run: `cargo xtask run xmc` (flashes via probe-rs over the J-Link OB).
 
@@ -46,7 +47,7 @@ fn console_init() {
     gpio::Pin::from_ref(board::CONSOLE_TX).set_mode(gpio::Mode::Alt(board::CONSOLE_TX.af));
 }
 
-/// USIC0 service-request line 0 — receive events (XMC4700 vector table).
+/// USIC0 service-request line 0: receive events (XMC4700 vector table).
 const USIC0_SR0_IRQ: usize = 84;
 
 fn usic_rx_irq() {
@@ -93,7 +94,7 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::kprintln!(
         "clocks: cpu {} MHz{}",
         CPU_HZ.load(Ordering::Relaxed) / 1_000_000,
-        if pll.is_none() { " (PLL bring-up failed — boot clock)" } else { "" }
+        if pll.is_none() { " (PLL bring-up failed, boot clock)" } else { "" }
     );
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",

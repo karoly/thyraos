@@ -1,5 +1,5 @@
-//! XMC pin-naming dialect: `p1(5)` is P1.5, `p5(9).af(2)` routes ALT2 —
-//! the names the Infineon datasheet uses. Produces the same neutral
+//! XMC pin-naming dialect: `p1(5)` is P1.5, `p5(9).af(2)` routes ALT2;
+//! these are the names the Infineon datasheet uses. Produces the same neutral
 //! `PinRef` data as every other vendor dialect.
 
 use thyra_hal::dt::PinRef;
