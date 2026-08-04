@@ -40,7 +40,7 @@ pub const R_MOVW_A32: u32 = 5; // A32 encodings of the same pair
 pub const R_MOVT_A32: u32 = 6;
 
 /// One app block: code+data+bss+stack together.
-pub const APP_BLOCK: usize = 12 * 1024;
+pub const APP_BLOCK: usize = 16 * 1024;
 const MAX_APPS: usize = 2;
 static APP_POOL: Pool<APP_BLOCK, MAX_APPS> = Pool::new();
 
@@ -197,7 +197,11 @@ impl Loader {
         self.reloc_count = u32le(h, 28);
         reap();
         let mut block = APP_POOL.try_alloc().ok_or(LoadError::NoMemory)?;
-        self.base_off = block.as_ptr().align_offset(4096);
+        // aarch64's adrp/lo12 pairs demand a page-aligned base; the
+        // other arches' absolute fixups work anywhere, so don't pay
+        // the up-to-4-KiB alignment tax there.
+        let align = if cfg!(target_arch = "aarch64") { 4096 } else { 16 };
+        self.base_off = block.as_ptr().align_offset(align);
         let usable = APP_BLOCK - self.base_off;
         let total = self.blob_len as usize + self.bss_len as usize + self.stack_len as usize;
         if total + 64 > usable || self.stack_len < 1024 {
@@ -316,8 +320,9 @@ pub fn reap() -> usize {
     let mut running = RUNNING.lock();
     let mut freed = 0;
     for slot in running.iter_mut() {
-        if let Some((tid, _)) = slot {
-            if sched::try_reap(sched::ThreadId::from_index(*tid)) {
+        if let Some((tid, block)) = slot {
+            let base = block.as_ptr() as usize;
+            if sched::app_thread_gone(sched::ThreadId::from_index(*tid), base, APP_BLOCK) {
                 *slot = None; // Block drops, pool block returns
                 freed += 1;
             }

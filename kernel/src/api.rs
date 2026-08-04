@@ -150,6 +150,25 @@ extern "C" fn api_evt_wait(
     }
 }
 
+/// Board LED control, registered by whoever owns the board devices
+/// (the kernel knows no boards). Unset = the API reports no LEDs.
+static LED_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_led_hook(f: fn(u32, bool) -> bool) {
+    LED_HOOK.store(f as usize, Ordering::Release);
+}
+
+extern "C" fn api_led_set(index: u32, on: u32) -> i32 {
+    match LED_HOOK.load(Ordering::Acquire) {
+        0 => -1,
+        raw => {
+            // SAFETY: stored from a valid fn in `set_led_hook`.
+            let f = unsafe { core::mem::transmute::<usize, fn(u32, bool) -> bool>(raw) };
+            if f(index, on != 0) { 0 } else { -1 }
+        }
+    }
+}
+
 fn release_handle(used: &AtomicU32, handle: i32, count: usize) -> i32 {
     match usize::try_from(handle) {
         Ok(idx) if idx < count && used.fetch_and(!(1 << idx), Ordering::AcqRel) & (1 << idx) != 0 => 0,
@@ -180,6 +199,7 @@ static TABLE: ThyraApi = ThyraApi {
     evt_wait: api_evt_wait,
     sem_destroy: api_sem_destroy,
     evt_destroy: api_evt_destroy,
+    led_set: api_led_set,
 };
 
 /// The table a loader (or a built-in proof app) hands to an

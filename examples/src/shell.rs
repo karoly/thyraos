@@ -1702,6 +1702,8 @@ mod hw {
                 kprintln!("devreg: could not register {}", d.name);
             }
         }
+        #[cfg(feature = "board-devices")]
+        thyra_kernel::api::set_led_hook(crate::board_cmds::led_hook);
     }
 
     thyra_kernel::command!("mkfs", "mkfs yes: write the demo FAT16 volume (DESTROYS the eMMC)", |args| {

@@ -33,6 +33,33 @@ fn resolve(which: &str, names: &[&str]) -> Option<usize> {
     names.iter().position(|n| n.eq_ignore_ascii_case(which))
 }
 
+/// The API table's LED backend: same lazy claim, same slots as the
+/// `led` command, so apps and the shell share one ownership picture.
+/// Registered by benches that run a devreg task (the DISCO's today);
+/// unused, not wrong, on boards that have not wired it yet.
+#[allow(dead_code)]
+pub fn led_hook(index: u32, on: bool) -> bool {
+    let i = index as usize;
+    if i >= board::LED_NAMES.len() {
+        return false;
+    }
+    let mut slot = LEDS.lock();
+    if slot[i].is_none() {
+        slot[i] = board::take_led(i);
+    }
+    match slot[i].as_mut() {
+        Some(led) => {
+            if on {
+                led.on()
+            } else {
+                led.off()
+            }
+            true
+        }
+        None => false,
+    }
+}
+
 thyra_kernel::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
     let mut w = args.split_whitespace();
     let (which, action) = (w.next(), w.next());

@@ -19,9 +19,9 @@
 
 #![no_std]
 
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 
-/// Everything a version-1 application may call.
+/// Everything an application may call; versioned, append-only.
 #[repr(C)]
 pub struct ThyraApi {
     /// `size_of::<ThyraApi>()` as built by the kernel: an app probes
@@ -65,6 +65,11 @@ pub struct ThyraApi {
     /// caller's contract, as with any RTOS delete call.
     pub sem_destroy: extern "C" fn(handle: i32) -> i32,
     pub evt_destroy: extern "C" fn(handle: i32) -> i32,
+
+    // -- 12: board devices (v2) ----------------------------------------------
+    /// Drive board LED `index` (silkscreen order); negative when the
+    /// board has none or the index is unknown.
+    pub led_set: extern "C" fn(index: u32, on: u32) -> i32,
 }
 
 /// The application entry point signature the loader will call.
@@ -121,6 +126,15 @@ impl Api {
     pub fn sem_create(&self, initial: u32) -> Result<Sem, ApiError> {
         match (self.raw.sem_create)(initial) {
             h if h >= 0 => Ok(Sem { api: *self, h }),
+            _ => Err(ApiError::Handle),
+        }
+    }
+
+    /// Drive a board LED (silkscreen order). `Err(Handle)` when the
+    /// board has none.
+    pub fn led_set(&self, index: u32, on: bool) -> Result<(), ApiError> {
+        match (self.raw.led_set)(index, on as u32) {
+            0 => Ok(()),
             _ => Err(ApiError::Handle),
         }
     }

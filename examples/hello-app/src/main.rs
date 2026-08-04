@@ -59,7 +59,28 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
     } else {
         "app(hello.tapp): FAIL\n"
     });
+
+    // Then stay resident: blink a board LED if there is one (LD7 on
+    // the DISCO), otherwise just idle. `kill <id>` ends the task and
+    // the loader reclaims the memory on the next load.
+    let has_led = api.led_set(LED_INDEX, true).is_ok();
+    api.print(if has_led {
+        "app(hello.tapp): blinking LED 1; kill my thread to stop\n"
+    } else {
+        "app(hello.tapp): no LED here, idling; kill my thread to stop\n"
+    });
+    let mut on = false;
+    loop {
+        on = !on;
+        if has_led {
+            let _ = api.led_set(LED_INDEX, on);
+        }
+        api.sleep_ms(250);
+    }
 }
+
+/// Silkscreen index 1 = LD7 (green) on the DISCO.
+const LED_INDEX: u32 = 1;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

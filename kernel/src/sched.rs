@@ -432,6 +432,25 @@ pub fn try_reap(id: ThreadId) -> bool {
     })
 }
 
+/// For the app loader: true when thread `id` no longer runs on a stack
+/// inside `[base, base+len)`: it exited (reaped here), was killed, or
+/// its slot was recycled by an unrelated thread. Judged by stack
+/// ownership, not slot index, so tid reuse cannot confuse it.
+pub fn app_thread_gone(id: ThreadId, base: usize, len: usize) -> bool {
+    with_irqs_off(|| unsafe {
+        let t = tcb(id.0);
+        let inside = (t.stack_base as usize) >= base && (t.stack_base as usize) < base + len;
+        match t.state {
+            State::Free => true,
+            State::Exited if inside => {
+                *tcb(id.0) = FREE_TCB;
+                true
+            }
+            _ => !inside,
+        }
+    })
+}
+
 /// Block the calling thread for `nticks` timer ticks.
 pub fn sleep(nticks: u32) {
     if nticks == 0 {
