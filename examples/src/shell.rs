@@ -274,7 +274,9 @@ mod hw {
 
     use super::*;
     use board_current as board;
-    use thyra_drivers::stm32h7::{adc, crc, dac, dma, gpio, hsem, i2c, iwdg, rcc, rtc, tim};
+    use thyra_drivers::stm32h7::{
+        adc, crc, dac, dma, gpio, hsem, i2c, iwdg, quadspi, rcc, rtc, sdmmc, tim,
+    };
     use thyra_hal::I2cBus;
 
     thyra_kernel::command!("temp", "die temperature + vdda (ADC)", |_| {
@@ -584,5 +586,132 @@ mod hw {
             }
             _ => kprintln!("usage: hsem [take|release <0..31>]"),
         }
+    });
+
+    fn emmc_up() -> Result<(sdmmc::Emmc, [u32; 4]), sdmmc::Error> {
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            for p in [board::EMMC_CK, board::EMMC_CMD, board::EMMC_D0] {
+                gpio::Pin::from_ref(p).into_alternate(p.af);
+            }
+        }
+        sdmmc::Emmc::init()
+    }
+
+    thyra_kernel::command!("sdinfo", "identify the on-board eMMC (SDMMC1)", |_| {
+        let (mut mmc, cid) = match emmc_up() {
+            Err(e) => return kprintln!("emmc: init failed ({e:?})"),
+            Ok(x) => x,
+        };
+        let (mid, name, psn) = sdmmc::decode_cid(&cid);
+        let name = core::str::from_utf8(&name).unwrap_or("?");
+        kprintln!(
+            "eMMC \"{name}\" (manufacturer {mid:#04x}), serial {psn:#010x}, {}",
+            if mmc.sector_mode() { "sector-addressed" } else { "byte-addressed" }
+        );
+        let mut ext = [0u8; 512];
+        match mmc.read_ext_csd(&mut ext) {
+            Err(e) => kprintln!("ext_csd: read failed ({e:?})"),
+            Ok(()) => {
+                let sectors = u32::from_le_bytes([ext[212], ext[213], ext[214], ext[215]]);
+                kprintln!(
+                    "capacity {} MiB ({sectors} sectors), ext_csd rev {}, device type {:#04x}",
+                    sectors / 2048,
+                    ext[192],
+                    ext[196]
+                );
+            }
+        }
+    });
+
+    thyra_kernel::command!("sdread", "sdread [lba]: dump a block's first 64 bytes", |args| {
+        let lba: u32 = match args.trim() {
+            "" => 0,
+            s => match s.parse() {
+                Ok(n) => n,
+                _ => return kprintln!("usage: sdread [lba]"),
+            },
+        };
+        let (mut mmc, _) = match emmc_up() {
+            Err(e) => return kprintln!("emmc: init failed ({e:?})"),
+            Ok(x) => x,
+        };
+        let mut block = [0u8; 512];
+        if let Err(e) = mmc.read_block(lba, &mut block) {
+            return kprintln!("emmc: read failed ({e:?})");
+        }
+        for row in block[..64].chunks(16) {
+            let line = heapless_hex(row);
+            kprintln!("  {}", line.as_str());
+        }
+        // An MBR/GPT-formatted device ends block 0 with the boot
+        // signature; report it as a plausibility check, not a must.
+        if lba == 0 {
+            kprintln!(
+                "boot signature: {:02x}{:02x} {}",
+                block[510],
+                block[511],
+                if block[510] == 0x55 && block[511] == 0xAA { "(MBR present)" } else { "(no MBR, fine)" }
+            );
+        }
+    });
+
+    /// Hex-format 16 bytes without allocating (no heap in the kernel).
+    fn heapless_hex(bytes: &[u8]) -> heapless_str::HexLine {
+        heapless_str::HexLine::from(bytes)
+    }
+
+    mod heapless_str {
+        pub struct HexLine {
+            buf: [u8; 48],
+            len: usize,
+        }
+
+        impl HexLine {
+            pub fn as_str(&self) -> &str {
+                core::str::from_utf8(&self.buf[..self.len]).unwrap_or("?")
+            }
+        }
+
+        impl From<&[u8]> for HexLine {
+            fn from(bytes: &[u8]) -> HexLine {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut l = HexLine { buf: [b' '; 48], len: 0 };
+                for (i, b) in bytes.iter().take(16).enumerate() {
+                    l.buf[i * 3] = HEX[(b >> 4) as usize];
+                    l.buf[i * 3 + 1] = HEX[(b & 0xF) as usize];
+                    l.len = i * 3 + 2;
+                }
+                l
+            }
+        }
+    }
+
+    thyra_kernel::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            for p in [board::QSPI_CLK, board::QSPI_NCS, board::QSPI_BK1_IO0, board::QSPI_BK1_IO1] {
+                gpio::Pin::from_ref(p).into_alternate(p.af);
+            }
+        }
+        let mut id = [0u8; 3];
+        if !quadspi::read_command(0x9E, &mut id) {
+            return kprintln!("qspi: no response");
+        }
+        let vendor = match id[0] {
+            0x20 => " (Micron)",
+            0xC2 => " (Macronix)",
+            0xEF => " (Winbond)",
+            _ => "",
+        };
+        // 00 or FF means a floating bus, not a device.
+        let plausible = id[0] != 0x00 && id[0] != 0xFF;
+        kprintln!(
+            "jedec id {:02x} {:02x} {:02x}{vendor}; a real device answered: {}",
+            id[0],
+            id[1],
+            id[2],
+            if plausible { "PASS" } else { "FAIL" }
+        );
     });
 }

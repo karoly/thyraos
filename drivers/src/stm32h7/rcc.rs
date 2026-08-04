@@ -5,6 +5,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 const RCC: usize = 0x5802_4400;
 
+pub const AHB3ENR: usize = RCC + 0xD4;
 pub const AHB1ENR: usize = RCC + 0xD8;
 pub const AHB2ENR: usize = RCC + 0xDC;
 pub const AHB4ENR: usize = RCC + 0xE0;

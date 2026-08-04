@@ -15,7 +15,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_drivers::stm32h7::board_devices::{Button, Led};
-use thyra_drivers::stm32h7::pins::{pa, pb, pc, pd, pi, pj};
+use thyra_drivers::stm32h7::pins::{pa, pb, pc, pd, pf, pg, pi, pj};
 use thyra_hal::dt::{button, led, MemRegion, MmioNode, UartNode};
 
 pub const APB1_HZ: u32 = 100_000_000;
@@ -104,6 +104,21 @@ pub const ARDUINO_D5_TIM1_CH1: thyra_hal::dt::PinRef = pa(8).af(1);
 pub const DAC1_OUT1: thyra_hal::dt::PinRef = pa(4);
 /// The ADC1 channel sharing that pad.
 pub const DAC1_OUT1_ADC1_CH: u8 = 18;
+
+/// On-board 4 GB eMMC on SDMMC1. 1-bit identification/read needs only
+/// CK, CMD and D0; the full 8-bit bus adds PC9-PC11, PB8/PB9, PC6/PC7.
+/// (Pin set per the ST BSP and UM2488, AF12 throughout.)
+pub const EMMC_CK: thyra_hal::dt::PinRef = pc(12).af(12);
+pub const EMMC_CMD: thyra_hal::dt::PinRef = pd(2).af(12);
+pub const EMMC_D0: thyra_hal::dt::PinRef = pc(8).af(12);
+
+/// MT25TL01G NOR flash (two stacked 512 Mbit dice) on QUADSPI. The
+/// one-line identification path: command out on BK1_IO0, data back on
+/// BK1_IO1. Per-pin AFs differ (ST's dialect, verified in the BSP).
+pub const QSPI_CLK: thyra_hal::dt::PinRef = pf(10).af(9);
+pub const QSPI_NCS: thyra_hal::dt::PinRef = pg(6).af(10);
+pub const QSPI_BK1_IO0: thyra_hal::dt::PinRef = pd(11).af(9);
+pub const QSPI_BK1_IO1: thyra_hal::dt::PinRef = pf(9).af(10);
 
 // ---- Owned devices ---------------------------------------------------------
 

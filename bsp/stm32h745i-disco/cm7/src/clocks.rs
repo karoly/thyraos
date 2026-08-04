@@ -92,12 +92,14 @@ pub fn init() -> Clocks {
         write_volatile(RCC_D3CFGR as *mut u32, 0b100 << 4);
 
         // PLL1: HSI(64) / DIVM1(8) = 8 MHz ref (range 8-16), ×100 =
-        // 800 MHz VCO (wide range), /2 = 400 MHz on the P output.
+        // 800 MHz VCO (wide range), /2 = 400 MHz on the P output. The Q
+        // output runs at VCO/8 = 100 MHz for SDMMC's kernel clock
+        // (D1CCIPR.SDMMCSEL resets to pll1_q).
         write_volatile(RCC_PLLCKSELR as *mut u32, 8 << 4); // DIVM1=8, src=HSI
-        write_volatile(RCC_PLLCFGR as *mut u32, (0b11 << 2) | (1 << 16)); // RGE 8-16, DIVP1EN
+        write_volatile(RCC_PLLCFGR as *mut u32, (0b11 << 2) | (1 << 16) | (1 << 17)); // RGE 8-16, DIVP1EN, DIVQ1EN
         write_volatile(
             RCC_PLL1DIVR as *mut u32,
-            (100 - 1) | ((2 - 1) << 9) | ((2 - 1) << 16) | ((2 - 1) << 24),
+            (100 - 1) | ((2 - 1) << 9) | ((8 - 1) << 16) | ((2 - 1) << 24),
         );
         let cr = read_volatile(RCC_CR as *const u32);
         write_volatile(RCC_CR as *mut u32, cr | CR_PLL1ON);
