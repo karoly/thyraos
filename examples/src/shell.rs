@@ -411,6 +411,9 @@ thyra_kernel::command!("apprun", "apprun [top]: load an embedded app (top runs f
     let daemon = ld.is_daemon();
     match ld.finish(name, 2) {
         Ok(tid) => {
+            if daemon {
+                sched::sleep_ms(200); // start-up output first, prompt after
+            }
             kprintln!("loaded {} bytes at a fresh base, thread {}", blob.len(), tid.index());
             if !daemon {
                 sched::join(tid);
@@ -491,6 +494,10 @@ fn exec_fallback(line: &str) -> bool {
             match ld.finish(name, 2) {
                 Ok(tid) => {
                     if daemon || background {
+                        // Let the app's start-up output land first, so
+                        // the prompt returns AFTER it instead of being
+                        // buried under it.
+                        sched::sleep_ms(200);
                         kprintln!("{name}: running in the background, thread {}", tid.index());
                     } else {
                         sched::join(tid);
