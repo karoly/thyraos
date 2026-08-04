@@ -57,7 +57,26 @@ fn usic_rx_irq() {
     }
 }
 
-fn platform_tasks() {}
+/// One-shot: measure the core clock against the 32.768 kHz hibernate
+/// crystal (the only reference on this part that is independent of the
+/// PLL). The RTC only ticks whole seconds, so this takes a couple of
+/// them; `lscore` shows the measured figure once it lands.
+static CPUCLK_CAL: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn cpuclk_calibrate() {
+    match thyra_drivers::xmc4::cpuclk::calibrate() {
+        Some(hz) => thyra_kernel::kprintln!(
+            "cpuclk: measured {}.{:02} MHz against the 32.768 kHz crystal",
+            hz / 1_000_000,
+            (hz % 1_000_000) / 10_000
+        ),
+        None => thyra_kernel::kprintln!("cpuclk: no usable 32 kHz reference"),
+    }
+}
+
+fn platform_tasks() {
+    CPUCLK_CAL.spawn("cpuclk-cal", 1, cpuclk_calibrate).unwrap();
+}
 
 fn irq_init() {
     let hz = CPU_HZ.load(Ordering::Relaxed);
@@ -106,7 +125,7 @@ extern "C" fn kmain() -> ! {
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,
         preemptive: true,
-        measure_cpu_hz: thyra_arch_armv7em::measure_cpu_hz,
+        measure_cpu_hz: thyra_drivers::xmc4::cpuclk::measure_cpu_hz,
         cpus: &board::CPUS,
         memories: &[],
         core_id: 0,

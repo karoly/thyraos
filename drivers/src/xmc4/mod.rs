@@ -9,6 +9,7 @@
 
 pub mod board_devices;
 pub mod ccu4;
+pub mod cpuclk;
 pub mod dts;
 pub mod fce;
 pub mod gpio;
