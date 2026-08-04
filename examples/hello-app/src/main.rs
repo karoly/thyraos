@@ -11,7 +11,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_api::{Api, ThyraApi};
 
-static GREETING: &str = "app(hello.tap): loaded, relocated, running\n";
+static GREETING: &str = "app(hello): loaded, relocated, running\n";
 static NUMBERS: [u32; 4] = [10, 20, 30, 40];
 static RUNS: AtomicU32 = AtomicU32::new(0);
 
@@ -55,9 +55,9 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
     }
 
     api.print(if ok {
-        "app(hello.tap): statics, fn tables, timing, api: PASS\n"
+        "app(hello): statics, fn tables, timing, api: PASS\n"
     } else {
-        "app(hello.tap): FAIL\n"
+        "app(hello): FAIL\n"
     });
 
     // Then stay resident: blink a board LED if there is one (LD7 on
@@ -65,9 +65,9 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
     // the loader reclaims the memory on the next load.
     let has_led = api.led_set(LED_INDEX, true).is_ok();
     api.print(if has_led {
-        "app(hello.tap): blinking LED 1; kill my thread to stop\n"
+        "app(hello): blinking LED 1; kill my thread to stop\n"
     } else {
-        "app(hello.tap): no LED here, idling; kill my thread to stop\n"
+        "app(hello): no LED here, idling; kill my thread to stop\n"
     });
     let mut on = false;
     loop {

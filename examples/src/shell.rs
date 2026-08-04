@@ -399,7 +399,7 @@ static TOP_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP_TOP"));
 thyra_kernel::command!("apprun", "apprun [top]: load an embedded app (top runs foreground)", |args| {
     let (blob, name, foreground) = match args.trim() {
         "top" => (TOP_TAPP, "top", true),
-        _ => (HELLO_TAPP, "app", false),
+        _ => (HELLO_TAPP, "hello", false),
     };
     let mut ld = thyra_kernel::loader::Loader::new();
     // Feed in awkward chunk sizes on purpose: the loader must not care.
@@ -420,21 +420,33 @@ thyra_kernel::command!("apprun", "apprun [top]: load an embedded app (top runs f
     }
 });
 
-thyra_kernel::command!("run", "run <path> [&]: run an app (foreground; & backgrounds)", |args| {
-    let args = args.trim();
-    let (path_arg, background) = match args.strip_suffix('&') {
+/// The command fallback: an unrecognized word is looked up on the
+/// mounted volumes and, if it is a TAPP file, executed: programs on
+/// disk ARE commands. Foreground by default (the app owns the console
+/// until it exits); a trailing `&` backgrounds it. Paths resolve
+/// against the working directory, so `cd /mnt/emmc0` then `top` works.
+fn exec_fallback(line: &str) -> bool {
+    let line = line.trim();
+    let (word, background) = match line.strip_suffix('&') {
         Some(p) => (p.trim_end(), true),
-        None => (args, false),
+        None => (line, false),
     };
-    if path_arg.is_empty() {
-        return kprintln!("usage: run /mnt/<vol>/<app-file> [&]");
+    if word.is_empty() || word.contains(' ') {
+        return false; // apps take no arguments yet
     }
-    let Some(resolved) = resolve(path_arg) else {
-        return kprintln!("run: path too long");
-    };
+    // A bare word only runs if it exists; an explicit /mnt path gets
+    // its errors reported instead of "unknown command".
+    let explicit = word.contains('/');
+    let Some(resolved) = resolve(word) else { return false };
+    let path = resolved.as_str();
+    if !path.starts_with("/mnt/") {
+        return false;
+    }
+    let name_full = path.rsplit('/').next().unwrap_or("app");
+    let name = name_full.split('.').next().unwrap_or(name_full);
     let mut ld = thyra_kernel::loader::Loader::new();
     let mut ferr = None;
-    let streamed = with_volume(resolved.as_str(), |vol, inner| {
+    let streamed = with_volume(path, |vol, inner| {
         vol.read_with(inner, |chunk| match ld.feed(chunk) {
             Ok(()) => true,
             Err(e) => {
@@ -444,23 +456,39 @@ thyra_kernel::command!("run", "run <path> [&]: run an app (foreground; & backgro
         })
     });
     match (streamed, ferr) {
-        (Err(msg), _) => kprintln!("run: {msg}"),
-        (_, Some(e)) => kprintln!("run: {e:?}"),
-        (Ok(Err(e)), _) => kprintln!("run: {e:?}"),
-        (Ok(Ok(size)), None) => match ld.finish("app", 2) {
+        (Err(msg), _) => {
+            if explicit {
+                kprintln!("{word}: {msg}");
+            }
+            explicit
+        }
+        (Ok(Err(fs_err)), _) => {
+            if explicit {
+                kprintln!("{word}: {fs_err:?}");
+            }
+            explicit
+        }
+        (_, Some(e)) => {
+            kprintln!("{word}: not runnable ({e:?})");
+            true
+        }
+        (Ok(Ok(_)), None) => match ld.finish(name, 2) {
             Ok(tid) => {
-                kprintln!("loaded {size} bytes from disk, thread {}", tid.index());
-                if !background {
-                    // Foreground: the app owns the console (and can
-                    // read keys through the ABI) until it exits.
+                if background {
+                    kprintln!("{name}: running in the background, thread {}", tid.index());
+                } else {
                     sched::join(tid);
                     thyra_kernel::loader::reap();
                 }
+                true
             }
-            Err(e) => kprintln!("run: {e:?}"),
+            Err(e) => {
+                kprintln!("{word}: load failed ({e:?})");
+                true
+            }
         },
     }
-});
+}
 
 // ---- the ABI-table proof app ------------------------------------------------
 //
@@ -932,6 +960,7 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
 #[task(name = "tabcomp", prio = 1, stack = 2048, on = cores(0, 1))]
 fn tabcomp(_: usize) {
     thyra_kernel::shell::set_completer(path_complete);
+    thyra_kernel::shell::set_command_fallback(exec_fallback);
 }
 
 thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>", |args| {
@@ -1737,10 +1766,10 @@ mod hw {
         };
         match thyra_fs::mkfs::mkfs_demo_with(
             &mut mmc,
-            &[(b"HELLO   TAP", super::HELLO_TAPP), (b"TOP     TAP", super::TOP_TAPP)],
+            &[(b"HELLO      ", super::HELLO_TAPP), (b"TOP        ", super::TOP_TAPP)],
         ) {
             Err(e) => kprintln!("mkfs: failed ({e:?})"),
-            Ok(()) => kprintln!("FAT16 demo volume written (hello.tap + top.tap included); `mount` to use it"),
+            Ok(()) => kprintln!("FAT16 demo volume written (apps: hello, top); `mount` to use it"),
         }
     });
 

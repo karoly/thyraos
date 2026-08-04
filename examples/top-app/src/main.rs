@@ -94,7 +94,10 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
                 prev_run[i] = t.run_ticks;
                 share[i] = d * 1000 / dt;
                 if i == 0 {
-                    idle_pm = share[i]; // slot 0 is the idle thread
+                    // Slot 0 is the idle thread: it feeds the total-CPU
+                    // figure but earns no row of its own.
+                    idle_pm = share[i];
+                    continue;
                 }
                 live += 1;
                 infos[i] = Some(t);
@@ -109,10 +112,9 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
         bar(&mut f, busy_pm);
         let _ = write!(
             f,
-            " {:>3}.{} %   threads {live}/{}   q quits\x1b[K\r\n\x1b[K\r\n",
+            " {:>3}.{} %   threads {live}   q quits\x1b[K\r\n\x1b[K\r\n",
             busy_pm / 10,
-            busy_pm % 10,
-            sys.max_threads
+            busy_pm % 10
         );
         let _ = write!(
             f,

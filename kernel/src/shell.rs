@@ -276,6 +276,17 @@ command!("overflow", "(test) a victim thread overflows its stack guard", |_| {
 
 // ---- the shell task --------------------------------------------------------
 
+/// Tried when no registered command matches the line; returns true
+/// when it handled it. The path tree installs one that executes apps
+/// straight from a mounted volume, so programs on disk ARE commands.
+pub type CommandFallback = fn(line: &str) -> bool;
+
+static FALLBACK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_command_fallback(f: CommandFallback) {
+    FALLBACK.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
 fn execute(line: &str) {
     let line = line.trim();
     if line.is_empty() {
@@ -285,6 +296,16 @@ fn execute(line: &str) {
     for c in registry() {
         if c.name == word {
             return (c.run)(rest.trim());
+        }
+    }
+    match FALLBACK.load(core::sync::atomic::Ordering::Acquire) {
+        0 => {}
+        raw => {
+            // SAFETY: stored from a valid fn in `set_command_fallback`.
+            let f = unsafe { core::mem::transmute::<usize, CommandFallback>(raw) };
+            if f(line) {
+                return;
+            }
         }
     }
     kprintln!("unknown command '{word}' (try: help)");

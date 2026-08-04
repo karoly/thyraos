@@ -48,6 +48,13 @@ static APP_POOL: Pool<APP_BLOCK, MAX_APPS> = Pool::new();
 static RUNNING: Mutex<[Option<(usize, Block<APP_BLOCK, MAX_APPS>)>; MAX_APPS]> =
     Mutex::new([None, None]);
 
+/// The task name shown for each app slot (ps, top): written only while
+/// the matching RUNNING slot is free, read via a 'static str after.
+struct Names(core::cell::UnsafeCell<[[u8; 16]; MAX_APPS]>);
+// SAFETY: mutated only under the RUNNING lock while the slot is free.
+unsafe impl Sync for Names {}
+static NAMES: Names = Names(core::cell::UnsafeCell::new([[0; 16]; MAX_APPS]));
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoadError {
     BadMagic,
@@ -269,8 +276,9 @@ impl Loader {
         Ok(())
     }
 
-    /// Validate completeness, make the code executable, spawn the app.
-    pub fn finish(mut self, name: &'static str, prio: u8) -> Result<sched::ThreadId, LoadError> {
+    /// Validate completeness, make the code executable, spawn the app
+    /// under `name` (truncated to 15 bytes; shown by ps and top).
+    pub fn finish(mut self, name: &str, prio: u8) -> Result<sched::ThreadId, LoadError> {
         if !matches!(self.state, State::Complete) {
             return Err(LoadError::Truncated);
         }
@@ -283,12 +291,28 @@ impl Loader {
         let block_end = (block.as_ptr() as usize + APP_BLOCK) & !15;
         let stack_len = (self.stack_len as usize) & !15;
         let stack_base = block_end - stack_len;
+        let mut running = RUNNING.lock();
+        let slot_idx = running
+            .iter()
+            .position(|s| s.is_none())
+            .ok_or(LoadError::NoMemory)?; // cannot happen: pool == slots
+        // Stash the name in this slot's buffer; the slot is free, so
+        // nothing reads it concurrently, and the resulting &'static str
+        // stays valid until the slot is reused (after this app's TCB
+        // is gone, at which point nothing shows the name anymore).
+        let name_str: &'static str = unsafe {
+            let buf = &mut (*NAMES.0.get())[slot_idx];
+            let n = name.len().min(15);
+            buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+            buf[n] = 0;
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(buf.as_ptr(), n))
+        };
         // SAFETY: the stack region is inside the block this app owns
         // exclusively; the block outlives the task (RUNNING holds it
         // until the task's TCB is reaped).
         let tid = unsafe {
             sched::spawn_raw(
-                name,
+                name_str,
                 app_trampoline,
                 entry,
                 stack_base as *mut u8,
@@ -297,12 +321,7 @@ impl Loader {
             )
         }
         .map_err(|_| LoadError::Spawn)?;
-
-        let mut running = RUNNING.lock();
-        match running.iter_mut().find(|s| s.is_none()) {
-            Some(slot) => *slot = Some((tid.index(), block)),
-            None => return Err(LoadError::NoMemory), // cannot happen: pool == slots
-        }
+        running[slot_idx] = Some((tid.index(), block));
         Ok(tid)
     }
 }

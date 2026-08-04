@@ -130,9 +130,11 @@ The API underneath, all in the prelude:
   table: word, Thumb/A32 MOVW/MOVT, 64-bit), then loaded ANYWHERE at
   runtime: base picked from a pool, fixups applied, caches synced, the
   app spawned as a task. Proven on every architecture; on the DISCO
-  the demo app loads from the FAT volume itself
-  (`run /mnt/emmc0/hello.tap`), on an MMU-less Cortex-M. `apprun`
-  loads the embedded copy, `app` runs the linked-in ABI proof, `ptest`
+  programs on disk ARE
+  commands: an unrecognized shell word resolves against the mounted
+  volumes and executes (`cd /mnt/emmc0` then `top`; trailing `&`
+  backgrounds, `kill` stops), on an MMU-less Cortex-M. `apprun` loads
+  an embedded copy, `app` runs the linked-in ABI proof, `ptest`
   self-tests every primitive.
 - **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
 - **Interrupts**: `irq::register(line, handler)` — controller-agnostic.

@@ -61,12 +61,14 @@ Principles, learned the hard way on the H745:
   Thumb/A32 MOVW/MOVT + 64-bit kinds), syncs caches through the new
   per-arch BootInfo::sync_code hook and spawns it. Verified on QEMU
   aarch64 and riscv64 and on the DISCO, including loading from the
-  FAT volume (`run /mnt/emmc0/hello.tap`; mkfs bakes the file until
-  FAT write support lands). API v3 adds introspection (sys_info,
-  thread_info with per-thread CPU tick sampling new in the kernel,
-  key_read), and `top.tap` uses it: a btop-flavoured monitor as a
-  loadable app, foreground via `run` (trailing `&` backgrounds), `q`
-  to quit. Apps always build --release (they must fit small loader
+  FAT volume (mkfs bakes the files until FAT write support lands).
+  API v3 adds introspection (sys_info, thread_info with per-thread
+  CPU tick sampling new in the kernel, key_read), and `top` uses it:
+  a btop-flavoured monitor as a loadable app. There is no run
+  command: the shell's command fallback executes programs straight
+  off the mounted volumes by name (foreground; trailing `&`
+  backgrounds), apps carry their file name in ps/top, and top hides
+  the idle thread while charging it to the total-CPU figure. Apps always build --release (they must fit small loader
   pools; hello.tap is ~700 bytes, top.tap ~6 KiB). Remaining from the
   plan: FAT write, and the SVC/MPU unprivileged phase.
 - Device model: `kernel::dev`, the registry of what actually came up
