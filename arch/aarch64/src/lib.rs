@@ -144,3 +144,23 @@ pub fn measure_cpu_hz() -> u32 {
     #[allow(unreachable_code)]
     0
 }
+
+/// Make freshly written bytes executable: dc cvau + ic ivau over the
+/// range, with the barriers the ARM ARM prescribes for self-modifying
+/// code.
+pub fn sync_code(start: usize, len: usize) {
+    unsafe {
+        let mut a = start & !63;
+        while a < start + len {
+            core::arch::asm!("dc cvau, {0}", in(reg) a);
+            a += 64;
+        }
+        core::arch::asm!("dsb ish");
+        let mut a = start & !63;
+        while a < start + len {
+            core::arch::asm!("ic ivau, {0}", in(reg) a);
+            a += 64;
+        }
+        core::arch::asm!("dsb ish", "isb");
+    }
+}

@@ -53,8 +53,17 @@ Principles, learned the hard way on the H745:
   producer seam), software timers (per-image service task; hardware
   comparator backend planned), fixed-block `Pool`, and direct task
   notifications. Plus `thyra-api`: the versioned C-ABI table apps
-  call the kernel through (proof app: `app`), the groundwork for
-  disk-loaded applications per the loadable-apps plan.
+  call the kernel through (proof app: `app`). And the payoff:
+  loadable applications are real. `examples/hello-app` builds as its
+  own crate against thyra-api alone, xtask converts the ELF to the
+  relocatable .tapp format, and `kernel::loader` places it at a
+  pool-allocated (4 KiB-aligned) base, applies the fixups (word +
+  Thumb/A32 MOVW/MOVT + 64-bit kinds), syncs caches through the new
+  per-arch BootInfo::sync_code hook and spawns it. Verified on QEMU
+  aarch64 and riscv64 and on the DISCO, including loading from the
+  FAT volume (`run /mnt/emmc0/hello.tap`; mkfs bakes the file until
+  FAT write support lands). Remaining from the plan: FAT write, and
+  the SVC/MPU unprivileged phase.
 - Device model: `kernel::dev`, the registry of what actually came up
   (name, class, block ops as plain fns; no alloc). Subsystems ask for
   a class, not a driver: `mount` takes the first block device. The

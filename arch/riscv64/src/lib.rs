@@ -121,3 +121,9 @@ pub fn measure_cpu_hz(#[allow(unused_variables)] timebase_hz: u32) -> u32 {
     #[allow(unreachable_code)]
     0
 }
+
+/// Make freshly written bytes executable. RISC-V takes the sledgehammer:
+/// fence.i synchronizes the whole hart's instruction stream.
+pub fn sync_code(_start: usize, _len: usize) {
+    unsafe { core::arch::asm!("fence.i") };
+}

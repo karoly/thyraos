@@ -86,3 +86,26 @@ pub fn reboot() -> ! {
 pub fn measure_cpu_hz() -> u32 {
     0
 }
+
+/// Make freshly written bytes executable: clean D-cache to the point
+/// of unification, invalidate I-cache over the range. On cores without
+/// caches (Cortex-M4) the SCB maintenance registers are RAZ/WI and
+/// this degrades to barriers.
+pub fn sync_code(start: usize, len: usize) {
+    const DCCMVAU: usize = 0xE000_EF64;
+    const ICIMVAU: usize = 0xE000_EF58;
+    unsafe {
+        let mut a = start & !31;
+        while a < start + len {
+            core::ptr::write_volatile(DCCMVAU as *mut u32, a as u32);
+            a += 32;
+        }
+        core::arch::asm!("dsb");
+        let mut a = start & !31;
+        while a < start + len {
+            core::ptr::write_volatile(ICIMVAU as *mut u32, a as u32);
+            a += 32;
+        }
+        core::arch::asm!("dsb", "isb");
+    }
+}

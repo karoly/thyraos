@@ -8,6 +8,8 @@
 //! QEMU platforms boot in the emulator; `disco` flashes an STM32H745I-DISCO
 //! via its ST-LINK mass-storage drive and then tails the serial console.
 
+mod tapp;
+
 use std::path::PathBuf;
 use std::process::{exit, Command};
 
@@ -178,13 +180,43 @@ fn elf_path(p: &Platform, release: bool) -> String {
     format!("target/{}/{profile}/{}", p.target, p.package)
 }
 
+/// Build the loadable demo app for this target and convert it to a
+/// .tapp; returns the absolute path for the kernel image to embed.
+fn build_hello_tapp(p: &Platform, release: bool) -> PathBuf {
+    let mut c = Command::new("cargo");
+    c.args(["build", "-p", "hello-app", "--target", p.target]);
+    if release {
+        c.arg("--release");
+    }
+    // Base-0 link with relocations preserved; applies only to this
+    // cargo invocation (the app + thyra-api).
+    c.env(
+        "RUSTFLAGS",
+        "-C link-arg=-Texamples/hello-app/link.ld -C link-arg=--emit-relocs -C relocation-model=static",
+    );
+    exec(&mut c);
+    let profile = if release { "release" } else { "debug" };
+    let elf = std::fs::read(format!("target/{}/{profile}/hello-app", p.target))
+        .expect("read hello-app ELF");
+    let blob = tapp::convert(&elf, 4096, 1).unwrap_or_else(|e| {
+        eprintln!("tapp conversion failed: {e}");
+        exit(1);
+    });
+    let out = PathBuf::from(format!("target/hello-{}.tapp", p.arch));
+    std::fs::write(&out, &blob).expect("write tapp");
+    println!("+ {} ({} bytes)", out.display(), blob.len());
+    std::fs::canonicalize(out).expect("canonicalize tapp path")
+}
+
 fn build(p: &Platform, release: bool, example: &Option<String>) {
+    let tapp_path = build_hello_tapp(p, release);
     let mut packages = vec![p.package];
     if matches!(p.run, Run::DiscoFlash) {
         packages.push("disco-h745-cm4"); // both AMP images stay in lockstep
     }
     for package in packages {
         let mut c = Command::new("cargo");
+        c.env("THYRA_TAPP", &tapp_path);
         c.args(["build", "-p", package, "--target", p.target]);
         if let Some(e) = example {
             // Demo instead of the user's app: swap the application feature.

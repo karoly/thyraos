@@ -78,6 +78,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         platform: "pico-pi-imx7",
         dtb,
         irq_init,
+        sync_code: thyra_arch_armv7a::sync_code,
         idle: thyra_arch_armv7a::wait_for_interrupt,
         park: thyra_arch_armv7a::park,
         reboot,

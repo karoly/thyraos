@@ -73,6 +73,7 @@ extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
         platform: "milkv-duos",
         dtb: 0,
         irq_init,
+        sync_code: thyra_arch_riscv64::sync_code,
         idle: thyra_arch_riscv64::wait_for_interrupt,
         park: thyra_arch_riscv64::park,
         reboot: thyra_arch_riscv64::reboot,

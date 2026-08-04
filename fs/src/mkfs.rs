@@ -19,6 +19,7 @@ const NUM_FATS: u32 = 2;
 const ROOT_ENTRIES: u32 = 512;
 const ROOT_SECTORS: u32 = ROOT_ENTRIES * 32 / 512;
 const FAT_SECTORS: u32 = 64; // 16384 FAT16 entries, enough for 16363 clusters
+const CLUSTER_BYTES: u32 = SEC_PER_CLUSTER * 512;
 
 pub const README_TEXT: &[u8] = b"Hello from ThyraOS!\n\
 This FAT16 volume was written by thyra-fs' mkfs on the kernel's own\n\
@@ -51,6 +52,26 @@ impl<D: BlockDevice> Writer<'_, D> {
 
 /// Write the demo volume. Destroys whatever the device held.
 pub fn mkfs_demo<D: BlockDevice>(dev: &mut D) -> Result<(), FsError> {
+    mkfs_demo_with(dev, &[])
+}
+
+/// [`mkfs_demo`] plus extra files baked into the root directory
+/// (8.3 name, content): how e.g. a loadable app reaches the volume
+/// before filesystem write support exists.
+pub fn mkfs_demo_with<D: BlockDevice>(
+    dev: &mut D,
+    extras: &[(&[u8; 11], &[u8])],
+) -> Result<(), FsError> {
+    // Extras follow the pattern file's chain, from cluster 9. All
+    // their FAT entries must fit the one FAT sector this writer
+    // maintains (256 entries).
+    let mut next_cluster = 9u32;
+    for (_, data) in extras {
+        next_cluster += (data.len() as u32).div_ceil(CLUSTER_BYTES).max(1);
+    }
+    if next_cluster > 250 || extras.len() > 8 {
+        return Err(FsError::Unsupported("mkfs extras exceed the demo layout"));
+    }
     let mut w = Writer { dev, buf: [0; 512] };
 
     // MBR: one FAT16 partition.
@@ -97,6 +118,16 @@ pub fn mkfs_demo<D: BlockDevice>(dev: &mut D) -> Result<(), FsError> {
         fat16(&mut w, 6, 7);
         fat16(&mut w, 7, 8);
         fat16(&mut w, 8, 0xFFFF);
+        // Extra files: contiguous chains from cluster 9.
+        let mut cl = 9u32;
+        for (_, data) in extras {
+            let n = (data.len() as u32).div_ceil(CLUSTER_BYTES).max(1);
+            for i in 0..n {
+                let v = if i == n - 1 { 0xFFFF } else { (cl + i + 1) as u16 };
+                fat16(&mut w, (cl + i) as usize, v);
+            }
+            cl += n;
+        }
         w.flush(fat_start + copy * FAT_SECTORS)?;
         // The rest of each FAT must read as free: write it clean rather
         // than trusting the device to be blank.
@@ -116,6 +147,11 @@ pub fn mkfs_demo<D: BlockDevice>(dev: &mut D) -> Result<(), FsError> {
     lfn_entry(&mut w.buf, 4, 1, false, b"long-filename", b"LONGFI~1TXT");
     dir_entry(&mut w.buf, 5, b"LONGFI~1TXT", 0x20, 5, LFN_TEXT.len() as u32);
     dir_entry(&mut w.buf, 6, b"PATTERN BIN", 0x20, 6, PATTERN_LEN);
+    let mut cl = 9u32;
+    for (slot, (name, data)) in extras.iter().enumerate() {
+        dir_entry(&mut w.buf, 7 + slot, name, 0x20, cl as u16, data.len() as u32);
+        cl += (data.len() as u32).div_ceil(CLUSTER_BYTES).max(1);
+    }
     w.flush(root_start)?;
     for s in 1..ROOT_SECTORS {
         w.flush(root_start + s)?;
@@ -152,6 +188,13 @@ pub fn mkfs_demo<D: BlockDevice>(dev: &mut D) -> Result<(), FsError> {
         }
         w.flush(lba)?;
         lba += 1;
+    }
+
+    // Extra files, on their contiguous chains.
+    let mut cl = 9u32;
+    for (_, data) in extras {
+        write_file(&mut w, cluster_lba(cl), data)?;
+        cl += (data.len() as u32).div_ceil(CLUSTER_BYTES).max(1);
     }
     Ok(())
 }

@@ -60,6 +60,7 @@ flash — the port re-enumerates).
 | `bsp/current` | The board-selection facade examples and libraries build against |
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
 | `application/` | **Your application** — the one this checkout maintains; ships as a hello template |
+| `examples/hello-app/` | A *loadable* application: separate crate, links only `thyra-api`, converted to `hello.tapp` and loaded at runtime (never linked into an image) |
 | `examples/` | The demo suite; one module per example, selected by cargo feature |
 | `macros/` | The `#[task]` attribute (hand-rolled parser, zero dependencies) |
 | `xtask/` | Build/flash/run automation (`cargo xtask …`) |
@@ -120,10 +121,17 @@ The API underneath, all in the prelude:
 - **Memory**: `Pool<BS, N>` — fixed-block allocation from a static
   backing store, ISR-safe `try_alloc`, blocking `alloc`, freed by
   `Drop`. No heap, by design.
-- **Application ABI** (`thyra-api`): a versioned `#[repr(C)]` function
-  table apps call the kernel through without linking it — the
-  groundwork for disk-loaded applications; entry indices double as
-  future SVC numbers. `app` runs the built-in proof app, `ptest`
+- **Application ABI + loader** (`thyra-api`, `kernel::loader`): a
+  versioned `#[repr(C)]` function table apps call the kernel through
+  without linking it (entry indices double as future SVC numbers), and
+  a loader for `.tapp` files: apps are separate crates linked at
+  address 0, converted by xtask (ELF relocations distilled to a fixup
+  table: word, Thumb/A32 MOVW/MOVT, 64-bit), then loaded ANYWHERE at
+  runtime: base picked from a pool, fixups applied, caches synced, the
+  app spawned as a task. Proven on every architecture; on the DISCO
+  the demo app loads from the FAT volume itself
+  (`run /mnt/emmc0/hello.tap`), on an MMU-less Cortex-M. `apprun`
+  loads the embedded copy, `app` runs the linked-in ABI proof, `ptest`
   self-tests every primitive.
 - **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
 - **Interrupts**: `irq::register(line, handler)` — controller-agnostic.

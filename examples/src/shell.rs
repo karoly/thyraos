@@ -168,7 +168,7 @@ struct PsEntry {
 const STATE_NAMES: [&str; 6] = ["ready", "running", "sleeping", "blocked", "exited", "?"];
 
 type PsReqChan = Channel<PsRequest, 2>;
-type PsRespChan = Channel<PsEntry, 8>;
+type PsRespChan = Channel<PsEntry, 16>;
 
 static LOCAL_PSQ: PsReqChan = Channel::new();
 static LOCAL_PSR: PsRespChan = Channel::new();
@@ -216,7 +216,7 @@ fn sysq_main(_: usize) {
             base_prio: 0,
             last: 0,
             cpu_hz,
-        }; 8];
+        }; 12];
         let mut n = 0;
         sched::threads(|id, name, state, prio, base| {
             let e = &mut entries[n];
@@ -384,6 +384,63 @@ fn print_prop(data: &[u8]) {
     }
     kprint!("[{} bytes]", data.len());
 }
+
+// ---- loadable applications --------------------------------------------------
+//
+// hello.tapp is a SEPARATE crate (apps/hello), linked only against
+// thyra-api, converted by xtask into the relocatable .tapp format and
+// embedded here so every target can prove the loader; the DISCO's
+// mkfs additionally bakes it into the FAT volume so `run` can load it
+// from disk, the full story.
+
+static HELLO_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
+
+thyra_kernel::command!("apprun", "load and run the embedded hello.tapp", |_| {
+    let mut ld = thyra_kernel::loader::Loader::new();
+    // Feed in awkward chunk sizes on purpose: the loader must not care.
+    for chunk in HELLO_TAPP.chunks(97) {
+        if let Err(e) = ld.feed(chunk) {
+            return kprintln!("load: {e:?}");
+        }
+    }
+    match ld.finish("app", 2) {
+        Ok(tid) => kprintln!(
+            "loaded {} bytes at a fresh base, thread {}",
+            HELLO_TAPP.len(),
+            tid.index()
+        ),
+        Err(e) => kprintln!("load: {e:?}"),
+    }
+});
+
+thyra_kernel::command!("run", "run <path>: load a .tapp from a mounted volume", |args| {
+    if args.trim().is_empty() {
+        return kprintln!("usage: run /mnt/<vol>/<file>.tapp");
+    }
+    let Some(resolved) = resolve(args.trim()) else {
+        return kprintln!("run: path too long");
+    };
+    let mut ld = thyra_kernel::loader::Loader::new();
+    let mut ferr = None;
+    let streamed = with_volume(resolved.as_str(), |vol, inner| {
+        vol.read_with(inner, |chunk| match ld.feed(chunk) {
+            Ok(()) => true,
+            Err(e) => {
+                ferr = Some(e);
+                false
+            }
+        })
+    });
+    match (streamed, ferr) {
+        (Err(msg), _) => kprintln!("run: {msg}"),
+        (_, Some(e)) => kprintln!("run: {e:?}"),
+        (Ok(Err(e)), _) => kprintln!("run: {e:?}"),
+        (Ok(Ok(size)), None) => match ld.finish("app", 2) {
+            Ok(tid) => kprintln!("loaded {size} bytes from disk, thread {}", tid.index()),
+            Err(e) => kprintln!("run: {e:?}"),
+        },
+    }
+});
 
 // ---- the ABI-table proof app ------------------------------------------------
 //
@@ -1656,9 +1713,9 @@ mod hw {
             Err(e) => return kprintln!("emmc: init failed ({e:?})"),
             Ok(x) => x,
         };
-        match thyra_fs::mkfs::mkfs_demo(&mut mmc) {
+        match thyra_fs::mkfs::mkfs_demo_with(&mut mmc, &[(b"HELLO   TAP", super::HELLO_TAPP)]) {
             Err(e) => kprintln!("mkfs: failed ({e:?})"),
-            Ok(()) => kprintln!("FAT16 demo volume written; `mount` to use it"),
+            Ok(()) => kprintln!("FAT16 demo volume written (hello.tap included); `mount` to use it"),
         }
     });
 

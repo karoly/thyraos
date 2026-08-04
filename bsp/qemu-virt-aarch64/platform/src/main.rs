@@ -41,6 +41,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         platform: "qemu-virt",
         dtb,
         irq_init,
+        sync_code: thyra_arch_aarch64::sync_code,
         idle: thyra_arch_aarch64::wait_for_interrupt,
         park: thyra_arch_aarch64::park,
         reboot: thyra_arch_aarch64::reboot,

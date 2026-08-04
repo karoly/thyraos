@@ -100,6 +100,7 @@ extern "C" fn kmain() -> ! {
         platform: "xmc4700-relax",
         dtb: 0,
         irq_init,
+        sync_code: thyra_arch_armv7em::sync_code,
         idle: thyra_arch_armv7em::wait_for_interrupt,
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,

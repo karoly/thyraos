@@ -173,6 +173,7 @@ extern "C" fn kmain() -> ! {
         platform: "stm32h745i-disco/cm7",
         dtb: board::DTB.as_ptr() as usize,
         irq_init,
+        sync_code: thyra_arch_armv7em::sync_code,
         idle: thyra_arch_armv7em::wait_for_interrupt,
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,

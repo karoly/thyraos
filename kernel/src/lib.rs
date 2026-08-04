@@ -15,6 +15,7 @@ pub mod console;
 pub mod dev;
 pub mod ipc;
 pub mod irq;
+pub mod loader;
 pub mod pool;
 pub mod queue;
 pub mod ring;
@@ -123,6 +124,17 @@ pub fn measure_cpu_hz() -> u32 {
     (platform().measure_cpu_hz)()
 }
 
+/// The arch's code-coherency op, recorded at boot for the app loader.
+static mut SYNC_CODE: fn(usize, usize) = no_sync_code;
+
+pub(crate) fn sync_code(start: usize, len: usize) {
+    // SAFETY: written once before the scheduler starts, read-only after.
+    (unsafe { core::ptr::read(core::ptr::addr_of!(SYNC_CODE)) })(start, len)
+}
+
+/// Fallback for platforms/emulators where nothing is required.
+pub fn no_sync_code(_start: usize, _len: usize) {}
+
 /// Fallback where the core has no independent clock reference.
 pub fn no_measure() -> u32 {
     0
@@ -156,6 +168,7 @@ pub fn main(boot_info: &BootInfo) -> ! {
     record_platform(boot_info);
     // SAFETY: single-threaded here, before the scheduler starts.
     unsafe { DTB_ADDR = boot_info.dtb };
+    unsafe { SYNC_CODE = boot_info.sync_code };
     ipc::set_shared_region(boot_info.shared_ipc);
     ipc::set_notify(boot_info.ipc_notify);
     irq::set_registrar(boot_info.irq_register);
@@ -206,6 +219,9 @@ pub struct BootInfo {
     pub idle: fn(),
     /// Low-power "halt forever" for this architecture.
     pub park: fn() -> !,
+    /// Make freshly written bytes executable (cache coherency for
+    /// loaded code); `no_sync_code` where nothing is needed.
+    pub sync_code: fn(usize, usize),
     /// Reset the SoC. Not architectural on most parts (Cortex-M has
     /// `AIRCR.SYSRESETREQ`, but an i.MX7 needs its watchdog), so the
     /// platform supplies it; `no_reboot` where nothing is wired.

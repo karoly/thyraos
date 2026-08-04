@@ -63,3 +63,19 @@ pub fn park() -> ! {
         }
     }
 }
+
+/// Make freshly written bytes executable: clean D-cache lines to the
+/// point of unification, invalidate I-cache and branch predictor.
+pub fn sync_code(start: usize, len: usize) {
+    unsafe {
+        let mut a = start & !63;
+        while a < start + len {
+            core::arch::asm!("mcr p15, 0, {0}, c7, c11, 1", in(reg) a); // DCCMVAU
+            a += 64;
+        }
+        core::arch::asm!("dsb");
+        core::arch::asm!("mcr p15, 0, {0}, c7, c5, 0", in(reg) 0usize); // ICIALLU
+        core::arch::asm!("mcr p15, 0, {0}, c7, c5, 6", in(reg) 0usize); // BPIALL
+        core::arch::asm!("dsb", "isb");
+    }
+}

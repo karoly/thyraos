@@ -26,7 +26,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::sync::RawMutex;
 use crate::timer;
 
-pub const MAX_THREADS: usize = 8;
+pub const MAX_THREADS: usize = 12;
 const IDLE: usize = 0;
 pub const IDLE_PRIO: u8 = u8::MAX;
 
@@ -415,6 +415,21 @@ pub fn join(id: ThreadId) {
         // Retry outside the critical section: on deferred-switch arches
         // the suspend happens here, at irq re-enable.
     }
+}
+
+/// Reap `id` if it has already exited (the tail of [`join`] without
+/// the wait): true when the slot is recycled or was already free.
+pub fn try_reap(id: ThreadId) -> bool {
+    with_irqs_off(|| unsafe {
+        match tcb(id.0).state {
+            State::Exited => {
+                *tcb(id.0) = FREE_TCB;
+                true
+            }
+            State::Free => true,
+            _ => false,
+        }
+    })
 }
 
 /// Block the calling thread for `nticks` timer ticks.

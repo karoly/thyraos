@@ -103,6 +103,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hello-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+]
+
+[[package]]
 name = "milkv-duos"
 version = "0.1.0"
 dependencies = [
