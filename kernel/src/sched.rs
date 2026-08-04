@@ -105,6 +105,11 @@ pub(crate) struct Tcb {
     pub(crate) held_locks: u8,
     /// Bitmask of threads blocked in `join` on this one.
     pub(crate) join_waiters: u32,
+    /// Direct-to-task notification bits (OR-accumulated); the
+    /// lightest-weight signal, one word per thread, no object needed.
+    pub(crate) notify_bits: u32,
+    /// Whether the thread is currently blocked in `wait_notify`.
+    pub(crate) notify_waiting: bool,
     /// Stack bounds, for diagnostics (watermark scans).
     pub(crate) stack_base: *mut u8,
     pub(crate) stack_len: usize,
@@ -120,6 +125,8 @@ const FREE_TCB: Tcb = Tcb {
     blocked_on: core::ptr::null(),
     held_locks: 0,
     join_waiters: 0,
+    notify_bits: 0,
+    notify_waiting: false,
     stack_base: null_mut(),
     stack_len: 0,
 };
@@ -450,6 +457,74 @@ pub fn sleep_for(d: core::time::Duration) {
 }
 
 /// Offer the CPU to an equal-or-higher-priority ready thread.
+/// The calling thread's id (usable with [`notify`], [`join`], `kill`).
+pub fn current() -> ThreadId {
+    ThreadId::from_index(with_irqs_off(current_idx))
+}
+
+/// OR `bits` into `id`'s notification word and wake it if it is
+/// blocked in [`wait_notify`]. ISR-safe (the signal-from-interrupt
+/// idiom, without even a semaphore object).
+pub fn notify(id: ThreadId, bits: u32) {
+    with_irqs_off(|| unsafe {
+        let t = tcb(id.index());
+        if matches!(t.state, State::Free) {
+            return;
+        }
+        t.notify_bits |= bits;
+        if t.notify_waiting {
+            t.notify_waiting = false;
+            unblock(id.index());
+        }
+    });
+}
+
+/// Block until this thread's notification word is non-zero, then take
+/// and clear it (clear-all-on-exit semantics).
+pub fn wait_notify() -> u32 {
+    loop {
+        let taken = with_irqs_off(|| unsafe {
+            let t = tcb(current_idx());
+            if t.notify_bits != 0 {
+                let bits = t.notify_bits;
+                t.notify_bits = 0;
+                return Some(bits);
+            }
+            t.notify_waiting = true;
+            block_current();
+            None
+        });
+        if let Some(bits) = taken {
+            return bits;
+        }
+    }
+}
+
+/// Non-blocking: take and clear the notification word (0 = nothing).
+pub fn try_take_notify() -> u32 {
+    with_irqs_off(|| unsafe {
+        let t = tcb(current_idx());
+        let bits = t.notify_bits;
+        t.notify_bits = 0;
+        bits
+    })
+}
+
+/// [`wait_notify`] with a deadline; `None` on timeout.
+pub fn wait_notify_timeout(ticks: u32) -> Option<u32> {
+    let deadline = crate::timer::ticks().wrapping_add(ticks);
+    loop {
+        let bits = try_take_notify();
+        if bits != 0 {
+            return Some(bits);
+        }
+        if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+            return None;
+        }
+        sleep(1);
+    }
+}
+
 pub fn yield_now() {
     with_irqs_off(|| unsafe { schedule_locked() });
 }

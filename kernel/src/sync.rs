@@ -60,7 +60,7 @@ unsafe fn boost_chain(mut thread: usize, prio: u8) {
     }
 }
 
-unsafe fn highest_prio_waiter(mask: u32) -> Option<usize> {
+pub(crate) unsafe fn highest_prio_waiter(mask: u32) -> Option<usize> {
     let mut best = None;
     let mut best_prio = u16::MAX;
     for i in 0..MAX_THREADS {
@@ -225,5 +225,96 @@ impl Semaphore {
                 }
             }
         });
+    }
+}
+
+/// Event flags: one 32-bit set several threads can wait on, for "wake
+/// me when ANY of these happen" (or ALL). `set` is ISR-safe, so flags
+/// are the natural fan-in point for interrupt sources: sensor-ready,
+/// line-idle and shutdown can wake one loop without three semaphores.
+///
+/// `set` wakes every waiter; each re-checks its own mask and blocks
+/// again if unsatisfied, so wake-ups are conservative, never lost.
+pub struct EventFlags {
+    bits: Cell<u32>,
+    waiters: Cell<u32>,
+}
+
+// SAFETY: only touched inside sched::with_irqs_off critical sections.
+unsafe impl Sync for EventFlags {}
+
+impl EventFlags {
+    pub const fn new(initial: u32) -> Self {
+        Self { bits: Cell::new(initial), waiters: Cell::new(0) }
+    }
+
+    /// OR bits in and wake the waiters. Callable from IRQ context.
+    pub fn set(&self, bits: u32) {
+        sched::with_irqs_off(|| unsafe {
+            self.bits.set(self.bits.get() | bits);
+            let mask = self.waiters.replace(0);
+            for i in 0..MAX_THREADS {
+                if mask & (1 << i) != 0 {
+                    sched::unblock(i);
+                }
+            }
+        });
+    }
+
+    /// Clear bits (waiters are not re-evaluated; clearing cannot
+    /// satisfy a wait).
+    pub fn clear(&self, bits: u32) {
+        sched::with_irqs_off(|| self.bits.set(self.bits.get() & !bits));
+    }
+
+    pub fn get(&self) -> u32 {
+        sched::with_irqs_off(|| self.bits.get())
+    }
+
+    /// Block until `mask` is satisfied: all its bits (`all = true`) or
+    /// any of them. Returns the matching bits; `clear` consumes them.
+    pub fn wait(&self, mask: u32, all: bool, clear: bool) -> u32 {
+        loop {
+            let hit = sched::with_irqs_off(|| unsafe {
+                match self.check(mask, all, clear) {
+                    Some(got) => Some(got),
+                    None => {
+                        self.waiters.set(self.waiters.get() | 1 << sched::current_idx());
+                        sched::block_current();
+                        None
+                    }
+                }
+            });
+            if let Some(got) = hit {
+                return got;
+            }
+        }
+    }
+
+    /// [`EventFlags::wait`] with a deadline; `None` on timeout.
+    pub fn wait_timeout(&self, mask: u32, all: bool, clear: bool, ticks: u32) -> Option<u32> {
+        let deadline = crate::timer::ticks().wrapping_add(ticks);
+        loop {
+            if let Some(got) = sched::with_irqs_off(|| self.check(mask, all, clear)) {
+                return Some(got);
+            }
+            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+                return None;
+            }
+            sched::sleep(1);
+        }
+    }
+
+    /// Non-blocking check-and-consume. Irq-off required.
+    fn check(&self, mask: u32, all: bool, clear: bool) -> Option<u32> {
+        let b = self.bits.get();
+        let satisfied = if all { b & mask == mask } else { b & mask != 0 };
+        if !satisfied {
+            return None;
+        }
+        if clear {
+            self.bits.set(b & !mask);
+        }
+        Some(b & mask)
     }
 }

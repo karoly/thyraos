@@ -10,11 +10,16 @@
 /// The `#[task]` attribute: annotate a function to declare it as a task.
 pub use thyra_macros::task;
 
+pub mod api;
 pub mod console;
 pub mod dev;
 pub mod ipc;
 pub mod irq;
+pub mod pool;
+pub mod queue;
+pub mod ring;
 pub mod sched;
+pub mod swtimer;
 #[cfg(feature = "shell")]
 pub mod shell;
 pub mod sync;
@@ -28,7 +33,11 @@ pub mod prelude {
     pub use crate::ipc::{self, Channel};
     pub use crate::irq;
     pub use crate::sched::{self, sleep, sleep_for, sleep_ms, sleep_until, yield_now, SpawnError, ThreadId};
-    pub use crate::sync::{Mutex, Semaphore};
+    pub use crate::pool::Pool;
+    pub use crate::queue::Queue;
+    pub use crate::ring::{ByteRing, ByteSource};
+    pub use crate::swtimer;
+    pub use crate::sync::{EventFlags, Mutex, Semaphore};
     pub use crate::task::{self, current_cluster, current_core, ClusterId, CoreId, Placement, Task};
     pub use crate::timer::{self, Periodic};
     pub use crate::{app, kprint, kprintln, tasks};

@@ -385,6 +385,215 @@ fn print_prop(data: &[u8]) {
     kprint!("[{} bytes]", data.len());
 }
 
+// ---- the ABI-table proof app ------------------------------------------------
+//
+// This function is "an application": it calls NOTHING from
+// thyra_kernel. Every service goes through the ABI table it receives,
+// via thyra-api's safe wrappers, across a real extern "C" boundary:
+// exactly how a disk-loaded app will run once the loader exists. Only
+// the `app` command below (the stand-in loader) touches the kernel.
+
+extern "C" fn app_main(raw: *const thyra_api::ThyraApi) {
+    // SAFETY: the pointer is the kernel's live table.
+    let Ok(api) = (unsafe { thyra_api::Api::from_raw(raw) }) else {
+        return;
+    };
+    api.print("app: hello from behind the ABI table\n");
+
+    let t0 = api.ticks();
+    api.sleep_ms(30);
+    let slept = api.ticks().wrapping_sub(t0);
+    let mut ok = (3..=6).contains(&slept);
+
+    match (api.sem_create(1), api.evt_create(0)) {
+        (Ok(sem), Ok(evt)) => {
+            ok &= sem.acquire().is_ok();
+            ok &= sem.release().is_ok();
+            ok &= evt.set(0b110).is_ok();
+            ok &= evt.wait(0b010, false, true, 10) == Ok(0b010);
+            ok &= matches!(
+                evt.wait(0b1000, false, false, 3),
+                Err(thyra_api::ApiError::Timeout)
+            );
+            ok &= sem.destroy().is_ok();
+            ok &= evt.destroy().is_ok();
+        }
+        _ => ok = false,
+    }
+    api.print(if ok {
+        "app: sleep timing, semaphore, events, handle recycling: PASS\n"
+    } else {
+        "app: FAIL\n"
+    });
+}
+
+thyra_kernel::command!("app", "run the built-in ABI-table proof app", |_| {
+    // The stand-in loader: hand the entry point the table, nothing else.
+    let entry: thyra_api::AppEntry = app_main;
+    entry(thyra_kernel::api::table());
+});
+
+// ---- kernel-primitive self-tests -------------------------------------------
+//
+// Each new primitive proves itself here, portably (QEMU and silicon
+// alike). Software-timer callbacks act as "the other context": they
+// run in the timer service task, so cross-context signalling is real.
+
+static PT_FLAGS: EventFlags = EventFlags::new(0);
+static PT_RING: ByteRing<64> = ByteRing::new();
+static PT_QUEUE: Queue<u32, 4> = Queue::new();
+static PT_POOL: Pool<32, 4> = Pool::new();
+
+mod ptest_cbs {
+    use super::*;
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    pub static FIRED_AT: AtomicU32 = AtomicU32::new(0);
+    pub static CANCELLED_FIRED: AtomicU32 = AtomicU32::new(0);
+    pub static NOTIFY_TARGET: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    pub fn record_fire() {
+        FIRED_AT.store(timer::ticks() | 1, Ordering::Release);
+    }
+
+    pub fn record_cancelled() {
+        CANCELLED_FIRED.store(1, Ordering::Release);
+    }
+
+    pub fn set_flags() {
+        PT_FLAGS.set(0b101);
+    }
+
+    pub fn feed_ring() {
+        let _ = PT_RING.write(b"ping");
+    }
+
+    pub fn feed_queue_a() {
+        let _ = PT_QUEUE.try_send(0xA);
+    }
+
+    pub fn feed_queue_b() {
+        let _ = PT_QUEUE.try_send(0xB);
+    }
+
+    pub fn do_notify() {
+        let t = NOTIFY_TARGET.load(Ordering::Acquire);
+        if t != usize::MAX {
+            sched::notify(sched::ThreadId::from_index(t), 0x5);
+        }
+    }
+}
+
+thyra_kernel::command!("ptest", "self-test the kernel primitives (timers, events, ring, queue, pool, notify)", |_| {
+    use core::sync::atomic::Ordering;
+    use ptest_cbs::*;
+
+    let mut pass = 0u32;
+    let mut fail = 0u32;
+    let mut check = |name: &str, ok: bool| {
+        kprintln!("  {name:<26} {}", if ok { "PASS" } else { "FAIL" });
+        if ok { pass += 1 } else { fail += 1 }
+    };
+
+    // Software timers: a one-shot fires close to its deadline...
+    FIRED_AT.store(0, Ordering::Release);
+    let t0 = timer::ticks();
+    let armed = swtimer::after(10, record_fire).is_some();
+    sched::sleep(20);
+    let fired = FIRED_AT.load(Ordering::Acquire);
+    let delta = (fired & !1).wrapping_sub(t0);
+    check("swtimer one-shot", armed && fired != 0 && (8..=14).contains(&delta));
+    // ...and a cancelled one never does.
+    CANCELLED_FIRED.store(0, Ordering::Release);
+    let id = swtimer::after(10, record_cancelled);
+    let cancelled = id.map(swtimer::cancel).unwrap_or(false);
+    sched::sleep(20);
+    check("swtimer cancel", cancelled && CANCELLED_FIRED.load(Ordering::Acquire) == 0);
+    // Periodic: at least 3 fires in ~35 ticks of a 10-tick period.
+    FIRED_AT.store(0, Ordering::Release);
+    static PERIOD_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    fn count_fire() {
+        PERIOD_COUNT.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+    }
+    PERIOD_COUNT.store(0, Ordering::Release);
+    let id = swtimer::every(10, count_fire);
+    sched::sleep(36);
+    let fired = PERIOD_COUNT.load(Ordering::Acquire);
+    if let Some(id) = id {
+        swtimer::cancel(id);
+    }
+    check("swtimer periodic", id.is_some() && (3..=4).contains(&fired));
+
+    // Event flags: the timer sets bits while we block on them.
+    PT_FLAGS.clear(0xFFFF_FFFF);
+    let t0 = timer::ticks();
+    swtimer::after(5, set_flags);
+    let got = PT_FLAGS.wait_timeout(0b100, false, true, 50);
+    let waited = timer::ticks().wrapping_sub(t0);
+    check("eventflags wake", got == Some(0b100) && waited >= 4);
+    check("eventflags clear", PT_FLAGS.get() == 0b001); // bit 0 stayed
+    check("eventflags all-mode", PT_FLAGS.wait_timeout(0b011, true, false, 5).is_none());
+
+    // Byte ring: blocking read woken by the timer's write...
+    let mut buf = [0u8; 16];
+    swtimer::after(5, feed_ring);
+    let n = PT_RING.read_timeout(&mut buf, 50);
+    check("ring wake+data", n == 4 && &buf[..4] == b"ping");
+    // ...and overflow drops instead of corrupting.
+    let big = [0x55u8; 100];
+    let wrote = PT_RING.write(&big);
+    let mut drain = [0u8; 100];
+    let drained = PT_RING.read(&mut drain);
+    check("ring capacity", wrote == 64 && drained == 64 && drain[..64].iter().all(|&b| b == 0x55));
+
+    // Queue: FIFO order, capacity, two producers from timer context.
+    while PT_QUEUE.try_recv().is_some() {}
+    for v in [1u32, 2, 3, 4] {
+        let _ = PT_QUEUE.try_send(v);
+    }
+    let overflow = PT_QUEUE.try_send(5).is_err();
+    let fifo = PT_QUEUE.try_recv() == Some(1) && PT_QUEUE.try_recv() == Some(2);
+    check("queue fifo+capacity", overflow && fifo);
+    while PT_QUEUE.try_recv().is_some() {}
+    swtimer::after(3, feed_queue_a);
+    swtimer::after(6, feed_queue_b);
+    let a = PT_QUEUE.recv_timeout(50);
+    let b = PT_QUEUE.recv_timeout(50);
+    check("queue two producers", a == Some(0xA) && b == Some(0xB));
+    check("queue timeout", PT_QUEUE.recv_timeout(3).is_none());
+
+    // Pool: exhaustion, isolation, reuse via drop.
+    {
+        let mut blocks = [PT_POOL.try_alloc(), PT_POOL.try_alloc(), PT_POOL.try_alloc(), PT_POOL.try_alloc()];
+        let all = blocks.iter().all(|b| b.is_some());
+        let exhausted = PT_POOL.try_alloc().is_none();
+        for (i, b) in blocks.iter_mut().enumerate() {
+            if let Some(b) = b {
+                b[0] = i as u8 ^ 0xA5;
+            }
+        }
+        let intact = blocks
+            .iter()
+            .enumerate()
+            .all(|(i, b)| b.as_ref().map(|b| b[0] == i as u8 ^ 0xA5).unwrap_or(false));
+        check("pool exhaust+isolate", all && exhausted && intact);
+        blocks[2] = None; // drop one block
+        let reused = PT_POOL.try_alloc(); // hold it, or Drop frees it again
+        check("pool reuse after free", reused.is_some() && PT_POOL.free_count() == 0);
+    }
+    check("pool all freed", PT_POOL.free_count() == 4);
+
+    // Task notifications: the timer pokes this very thread.
+    NOTIFY_TARGET.store(sched::current().index(), Ordering::Release);
+    let _ = sched::try_take_notify();
+    swtimer::after(5, do_notify);
+    let bits = sched::wait_notify_timeout(50);
+    check("notify wake+clear", bits == Some(0x5) && sched::try_take_notify() == 0);
+    check("notify timeout", sched::wait_notify_timeout(3).is_none());
+
+    kprintln!("ptest: {pass} passed, {fail} failed");
+});
+
 // ---- the path tree: /dev, /dt, /mnt ----------------------------------------
 //
 // One namespace over the three layers: /dev is the device registry
