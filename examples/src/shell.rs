@@ -387,7 +387,7 @@ fn print_prop(data: &[u8]) {
 
 // ---- loadable applications --------------------------------------------------
 //
-// hello.tapp is a SEPARATE crate (apps/hello), linked only against
+// hello.tap is a SEPARATE crate (apps/hello), linked only against
 // thyra-api, converted by xtask into the relocatable .tapp format and
 // embedded here so every target can prove the loader; the DISCO's
 // mkfs additionally bakes it into the FAT volume so `run` can load it
@@ -395,7 +395,7 @@ fn print_prop(data: &[u8]) {
 
 static HELLO_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
 
-thyra_kernel::command!("apprun", "load and run the embedded hello.tapp", |_| {
+thyra_kernel::command!("apprun", "load and run the embedded hello.tap", |_| {
     let mut ld = thyra_kernel::loader::Loader::new();
     // Feed in awkward chunk sizes on purpose: the loader must not care.
     for chunk in HELLO_TAPP.chunks(97) {
@@ -413,9 +413,9 @@ thyra_kernel::command!("apprun", "load and run the embedded hello.tapp", |_| {
     }
 });
 
-thyra_kernel::command!("run", "run <path>: load a .tapp from a mounted volume", |args| {
+thyra_kernel::command!("run", "run <path>: load a TAPP-format app from a mounted volume", |args| {
     if args.trim().is_empty() {
-        return kprintln!("usage: run /mnt/<vol>/<file>.tapp");
+        return kprintln!("usage: run /mnt/<vol>/<app-file>");
     }
     let Some(resolved) = resolve(args.trim()) else {
         return kprintln!("run: path too long");

@@ -60,7 +60,7 @@ flash — the port re-enumerates).
 | `bsp/current` | The board-selection facade examples and libraries build against |
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
 | `application/` | **Your application** — the one this checkout maintains; ships as a hello template |
-| `examples/hello-app/` | A *loadable* application: separate crate, links only `thyra-api`, converted to `hello.tapp` and loaded at runtime (never linked into an image) |
+| `examples/hello-app/` | A *loadable* application: separate crate, links only `thyra-api`, converted to `hello.tap` and loaded at runtime (never linked into an image) |
 | `examples/` | The demo suite; one module per example, selected by cargo feature |
 | `macros/` | The `#[task]` attribute (hand-rolled parser, zero dependencies) |
 | `xtask/` | Build/flash/run automation (`cargo xtask …`) |

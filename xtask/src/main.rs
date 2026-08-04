@@ -202,7 +202,7 @@ fn build_hello_tapp(p: &Platform, release: bool) -> PathBuf {
         eprintln!("tapp conversion failed: {e}");
         exit(1);
     });
-    let out = PathBuf::from(format!("target/hello-{}.tapp", p.arch));
+    let out = PathBuf::from(format!("target/hello-{}.tap", p.arch));
     std::fs::write(&out, &blob).expect("write tapp");
     println!("+ {} ({} bytes)", out.display(), blob.len());
     std::fs::canonicalize(out).expect("canonicalize tapp path")
