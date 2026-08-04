@@ -36,16 +36,18 @@ Principles, learned the hard way on the H745:
 - Device tree: `thyra-fdt` parses the firmware-passed FDT in place
   (no alloc, no copies), proven live on both QEMU targets (`dt`,
   `dt ls`, `dt cat`) and against committed QEMU-dumped fixtures.
-  This is the M6 groundwork. The agreed direction from here:
-  `.dts` files as each BSP's source of truth, compiled by our own
-  minimal dtc in xtask into generated Rust consts for MCU boards
-  (compile-time errors, dead-code elimination, `take_*` ownership)
-  or a DTB + runtime parsing for A-class boards, where the
-  firmware-passed tree wins and an embedded blob is the fallback
-  (`go`-chainloads pass nothing). Delivery mode becomes a `devtree`
-  field in xtask's platform table, orthogonal to the boot transport;
-  later, `compatible`-based driver binding via a linker-section
-  registry, the same trick `#[task]` uses.
+  This is the M6 groundwork. Phase 2 (the baked path) is live on the
+  DISCO: `bsp/stm32h745i-disco/board.dts` is the board's source of
+  truth, compiled by `dtc/` (our own dts-subset compiler, host-tested)
+  from the board crate's build.rs into the same named consts it always
+  exported; the full silicon bench passed unchanged on the generated
+  data. One design simplification landed while implementing: the baked
+  path needs no xtask flag at all; build.rs is its natural home, so a
+  plain `cargo build` works too. The `devtree` field in the platform
+  table is deferred to when an A-class board needs a DTB embedded as a
+  chainload fallback. Still ahead: migrating the remaining boards'
+  consts to dts, and `compatible`-based driver binding via a
+  linker-section registry, the same trick `#[task]` uses.
 
 ## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
 

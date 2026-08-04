@@ -1,0 +1,128 @@
+/dts-v1/;
+
+/* STM32H745I-DISCO (UM2488, MB1381): the board's wiring as data.
+ * Compiled by thyra-dtc (the board crate's build.rs) into the consts
+ * the rest of the tree consumes; a typo here fails the build, not the
+ * boot. Pin facts are silkscreen/datasheet names, verified on silicon;
+ * clock rates state the post-clocks::init tree (400 MHz CPU, 200 MHz
+ * HCLK, 100 MHz APB, PLL1Q 100 MHz to SDMMC). */
+
+/ {
+    model = "STM32H745I-DISCO";
+
+    /* Both cores; each is its own cluster so tasks can name the AMP
+     * peer as cluster(cpu::CM4). Ids follow declaration order and must
+     * match BootInfo::core_id. */
+    cpus {
+        cluster-0 {
+            label = "CM7";
+            core-0 { label = "CM7_0"; arch = "armv7e-m"; clock-mhz = <400>; };
+        };
+        cluster-1 {
+            label = "CM4";
+            core-0 { label = "CM4_0"; arch = "armv7e-m"; clock-mhz = <200>; };
+        };
+    };
+
+    /* USART3, hardwired to the ST-LINK V3E virtual COM port. */
+    serial@40004800 {
+        compatible = "st,stm32-usart";
+        reg = <0x40004800 0x400>;
+        interrupts = <39>;
+        clock-frequency = <100000000>; /* APB1, keep equal to APB1_HZ */
+        reg-shift = <0>;
+        pins = "PB10.7", "PB11.7"; /* TX, RX */
+        thyra,export = "CONSOLE";
+        thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
+    };
+
+    /* The on-board I2C bus: WM8994 codec (0x1a), FT5336 touch (0x38),
+     * also routed to the Arduino header. */
+    i2c@58001c00 {
+        compatible = "thyra,mmio";
+        reg = <0x58001c00 0x400>;
+        clock-frequency = <100000000>; /* APB4, keep equal to APB4_HZ */
+        pins = "PD12.4", "PD13.4"; /* SCL, SDA */
+        thyra,export = "I2C4";
+        thyra,pin-exports = "I2C4_SCL", "I2C4_SDA";
+    };
+
+    /* True random number generator. */
+    rng@48021800 {
+        compatible = "thyra,mmio";
+        reg = <0x48021800 0x400>;
+        clock-frequency = <48000000>;
+        thyra,export = "RNG";
+    };
+
+    /* Named by silkscreen label, never by colour: the printed label is
+     * the only thing a user can match against the board. */
+    leds {
+        led-0 { label = "LD6"; gpios = "PI13"; };
+        led-1 { label = "LD7"; gpios = "PJ2"; };
+    };
+
+    buttons {
+        button-0 { label = "B1"; gpios = "PC13"; }; /* high while pressed */
+    };
+
+    /* STM32H745XI memory map for lsmem: 2 MB flash in two banks and
+     * ~1 MB of RAM across TCM, AXI and the D2/D3 SRAMs. Speeds are the
+     * domain each sits on; TCM is core-speed by construction. */
+    memory-map {
+        m-flash { label = "FLASH";    kind = "flash"; reg = <0x08000000 0x200000>; };
+        m-itcm  { label = "ITCM";     kind = "tcm";   reg = <0x00000000 0x10000>; speed = "core clock"; };
+        m-dtcm  { label = "DTCM";     kind = "tcm";   reg = <0x20000000 0x20000>; speed = "core clock"; };
+        m-axi   { label = "AXI SRAM"; kind = "sram";  reg = <0x24000000 0x80000>; speed = "200 MHz"; };
+        m-sram1 { label = "SRAM1";    kind = "sram";  reg = <0x30000000 0x20000>; speed = "200 MHz"; };
+        m-sram2 { label = "SRAM2";    kind = "sram";  reg = <0x30020000 0x20000>; speed = "200 MHz"; };
+        m-sram3 { label = "SRAM3";    kind = "sram";  reg = <0x30040000 0x8000>;  speed = "200 MHz"; };
+        m-sram4 { label = "SRAM4";    kind = "sram";  reg = <0x38000000 0x10000>; speed = "200 MHz"; };
+    };
+
+    /* SRAM3, uncached on both cores: the cross-core communication
+     * area, and the same RAM through the CM4's D2 alias. */
+    shared-sram {
+        compatible = "thyra,region";
+        reg = <0x30040000 0x8000>;
+        thyra,export = "SHARED_SRAM";
+    };
+    shared-sram-cm4 {
+        compatible = "thyra,region";
+        reg = <0x10040000 0x8000>;
+        thyra,export = "SHARED_SRAM_CM4";
+    };
+
+    /* Silicon-verified bench pins. D5 sits on the Arduino header, free
+     * by default; PA4 is DAC1_OUT1's fixed pad, routed nowhere, which
+     * makes the wireless DAC -> ADC loopback possible. eMMC and QSPI
+     * AFs per the ST BSP. */
+    pins {
+        ARDUINO_D5_TIM1_CH1 = "PA8.1";
+        DAC1_OUT1 = "PA4";
+        EMMC_CK = "PC12.12";
+        EMMC_CMD = "PD2.12";
+        EMMC_D0 = "PC8.12";
+        QSPI_CLK = "PF10.9";
+        QSPI_NCS = "PG6.10";
+        QSPI_BK1_IO0 = "PD11.9";
+        QSPI_BK1_IO1 = "PF9.10";
+    };
+
+    constants-u32 {
+        APB1_HZ = <100000000>;
+        APB4_HZ = <100000000>;
+    };
+
+    /* Layout within SHARED_SRAM (offsets shared by both images):
+     * the log ring, then the region handed to applications as
+     * BootInfo::shared_ipc. */
+    constants-usize {
+        LOG_RING_OFF = <0x0000>;
+        APP_IPC_OFF = <0x1800>;
+    };
+
+    constants-u8 {
+        DAC1_OUT1_ADC1_CH = <18>; /* ADC1 INP18 shares the PA4 pad */
+    };
+};

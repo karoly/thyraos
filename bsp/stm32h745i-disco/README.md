@@ -3,6 +3,12 @@
 Dual-core AMP: `cm7/` (Cortex-M7, flash bank 1) and `cm4/` (Cortex-M4,
 flash bank 2) are separate images flashed together, sharing `board/`.
 
+The board's wiring is data: `board.dts` here is the source of truth,
+compiled at build time (`board/build.rs` runs `thyra-dtc`) into the
+consts the board crate exports. Change a pin fact in the tree and the
+build regenerates; break the tree and the build fails with a line
+number.
+
 - **Console**: USART3 → ST-LINK V3E virtual COM, **460800 8N1**
   (`picocom -b 460800 /dev/ttyACM0`).
 - **Flash**: `cargo xtask run disco [--example NAME]` — builds both

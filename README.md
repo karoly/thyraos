@@ -55,6 +55,7 @@ flash — the port re-enumerates).
 | `hal/` | Hardware traits (`OutputPin`, `SpiBus`, `BlockDevice`, …) + the device-tree vocabulary (`hal::dt`) |
 | `fs/` | Read-only FAT16/32 over any `BlockDevice` (long names included) + a demo-volume mkfs; host-testable (`cargo test -p thyra-fs`) |
 | `fdt/` | Read-in-place parser for firmware-passed flattened device trees; host-tested against QEMU-dumped blobs, live behind the `dt` shell command |
+| `dtc/` | Host-side dts-subset compiler: a board's `board.dts` becomes its generated `hal::dt` consts at build time (the DISCO builds this way) |
 | `bsp/<name>/` | Everything one board needs: its image crate(s) (linker script, clocks, console glue, `BootInfo`) and its board crate (compile-time device tree + owned device singletons) |
 | `bsp/current` | The board-selection facade examples and libraries build against |
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
@@ -146,7 +147,13 @@ suite stays untouched as reference material alongside your code.
 
 ## Boards and the device tree
 
-Hardware is described **once, as data**:
+Hardware is described **once, as data**, and for the DISCO that data
+now lives in a `.dts` file: `bsp/stm32h745i-disco/board.dts` is the
+single source of the board's wiring, compiled by `dtc/` from the board
+crate's `build.rs` into the same named consts the crate always
+exported. A typo'd tree fails the build, never the boot; the crate
+keeps only the behavioral layer (`take_*` ownership). Remaining boards
+still declare consts by hand and can migrate the same way.
 
 - `hal::dt` is the vendor-neutral vocabulary: `UartNode`, `PinRef`
   (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with
