@@ -166,6 +166,23 @@ pub fn set_ymd(year: u16, month: u8, day: u8) -> bool {
     true
 }
 
+/// The subsecond counter and its tick rate in Hz: a timebase clocked
+/// by the 32.768 kHz crystal (or LSI), which makes it the reference
+/// for measuring clocks the CPU itself is derived from. `None` until
+/// the RTC runs. The rate comes from PRER and the selected source, not
+/// from assumptions about who configured them.
+pub fn subsecond_ref() -> Option<(u32, u32)> {
+    let bdcr = reg(rcc::BDCR);
+    if bdcr & BDCR_RTCEN == 0 {
+        return None;
+    }
+    let src_hz = if bdcr & BDCR_RTCSEL_MASK == BDCR_RTCSEL_LSE { 32_768 } else { 32_000 };
+    let prediv_a = (reg(PRER) >> 16) & 0x7F;
+    let ssr = reg(RTC + 0x28); // SSR
+    let _ = reg(DR); // reading SSR locks the shadow set; DR unlocks it
+    Some((ssr, src_hz / (prediv_a + 1)))
+}
+
 fn unlock() {
     set(WPR, 0xCA);
     set(WPR, 0x53);

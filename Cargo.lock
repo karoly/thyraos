@@ -97,6 +97,7 @@ dependencies = [
  "board-current",
  "board-stm32h745i-disco",
  "thyra-arch-armv7em",
+ "thyra-drivers",
  "thyra-examples",
  "thyra-kernel",
 ]

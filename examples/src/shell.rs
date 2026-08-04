@@ -54,9 +54,11 @@ fn probe_peer(_core: u8) -> Option<thyra_kernel::shell::PeerState> {
     if psq.try_send(PsRequest { _pad: 0 }).is_err() {
         return Some(PeerState::Silent);
     }
-    match psr.recv_timeout(100) {
+    // The peer's first measurement takes a quarter second; be patient.
+    match psr.recv_timeout(500) {
         None => Some(PeerState::Silent),
         Some(mut e) => {
+            let measured_hz = e.cpu_hz;
             // Drain the full response so the next psall starts clean.
             while e.last == 0 {
                 match psr.recv_timeout(100) {
@@ -64,7 +66,7 @@ fn probe_peer(_core: u8) -> Option<thyra_kernel::shell::PeerState> {
                     None => break,
                 }
             }
-            Some(PeerState::Answering)
+            Some(PeerState::Answering { measured_hz })
         }
     }
 }
@@ -137,6 +139,10 @@ struct PsEntry {
     prio: u8,
     base_prio: u8,
     last: u8,
+    /// The answering core's measured clock (same value in every entry;
+    /// 0 when it cannot measure). Rides along so `lscore`'s probe gets
+    /// the number without a second protocol.
+    cpu_hz: u32,
 }
 
 const STATE_NAMES: [&str; 6] = ["ready", "running", "sleeping", "blocked", "exited", "?"];
@@ -160,12 +166,27 @@ fn ps_channels() -> (&'static PsReqChan, &'static PsRespChan) {
     }
 }
 
+/// The answering core's clock, measured once and cached (a quarter
+/// second per measurement; ps queries should stay snappy).
+fn measured_cached() -> u32 {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static MEASURED: AtomicU32 = AtomicU32::new(0);
+    let v = MEASURED.load(Ordering::Relaxed);
+    if v != 0 {
+        return v;
+    }
+    let m = thyra_kernel::measure_cpu_hz();
+    MEASURED.store(m.max(1), Ordering::Relaxed); // 1 = "measured, got 0"
+    m
+}
+
 /// Serves this kernel's thread table to the console core.
 #[task(name = "sysq", prio = 3, stack = 4096, on = worker_placement())]
 fn sysq_main(_: usize) {
     let (psq, psr) = ps_channels();
     loop {
         let _ = psq.recv();
+        let cpu_hz = measured_cached();
         let mut entries = [PsEntry {
             name: [0; PS_NAME_MAX],
             name_len: 0,
@@ -174,6 +195,7 @@ fn sysq_main(_: usize) {
             prio: 0,
             base_prio: 0,
             last: 0,
+            cpu_hz,
         }; 8];
         let mut n = 0;
         sched::threads(|id, name, state, prio, base| {

@@ -97,7 +97,7 @@ extern "C" fn kmain() -> ! {
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,
         preemptive: true,
-        measure_cpu_hz: thyra_arch_armv7em::measure_cpu_hz,
+        measure_cpu_hz: thyra_drivers::stm32h7::cpuclk::measure_cpu_hz,
         cpus: &board::CPUS,
         memories: &board::MEMORIES,
         core_id: 1,

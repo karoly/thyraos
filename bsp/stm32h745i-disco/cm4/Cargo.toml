@@ -12,6 +12,7 @@ thyra-examples = { path = "../../../examples", optional = true }
 board-current = { path = "../../current", features = ["stm32h745i-disco"] }
 board-stm32h745i-disco = { path = "../board" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em" }
+thyra-drivers = { path = "../../../drivers" }
 
 [features]
 default = ["application"]

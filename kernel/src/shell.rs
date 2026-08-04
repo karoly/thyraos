@@ -145,26 +145,37 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
         } else {
             cell(format_args!("{}", c.mhz))
         };
-        let measured = if this && measured_khz > 0 {
-            cell(format_args!("{}.{:02}", measured_khz / 1000, (measured_khz % 1000) / 10))
+        // A peer's state is reported from evidence, not the table: probe
+        // it (the hook actively queries over IPC) rather than printing a
+        // shrug for a core that may be answering queries right now. An
+        // answering peer measures its own clock and reports it, so the
+        // measured column fills for every core that can be asked.
+        let probe = if this { None } else { peer_probe(c.id) };
+        let state = if this {
+            "running ThyraOS"
+        } else {
+            match probe {
+                Some(PeerState::Answering { .. }) => "online (answered probe)",
+                Some(PeerState::Silent) => "no answer to probe",
+                None => "-",
+            }
+        };
+        let mkhz = if this {
+            measured_khz
+        } else {
+            match probe {
+                Some(PeerState::Answering { measured_hz }) => measured_hz / 1000,
+                _ => 0,
+            }
+        };
+        let measured = if mkhz > 0 {
+            cell(format_args!("{}.{:02}", mkhz / 1000, (mkhz % 1000) / 10))
         } else {
             cell(format_args!("-"))
         };
         let cluster = match c.cluster {
             Some(cl) => cell(format_args!("{cl}")),
             None => cell(format_args!("-")),
-        };
-        // A peer's state is reported from evidence, not the table: probe
-        // it (the hook actively queries over IPC) rather than printing a
-        // shrug for a core that may be answering queries right now.
-        let state = if this {
-            "running ThyraOS"
-        } else {
-            match peer_probe(c.id) {
-                Some(PeerState::Answering) => "online (answered probe)",
-                Some(PeerState::Silent) => "no answer to probe",
-                None => "-",
-            }
         };
         kprintln!(
             "  {:<7} {:<11} {:>4}  {:>8}  {:>7}  {}",
@@ -273,10 +284,11 @@ const LINE_MAX: usize = 128;
 // ---- tab completion --------------------------------------------------------
 
 /// What probing a peer core learned (see [`set_peer_probe`]): it
-/// answered a live query just now, or it did not.
+/// answered a live query just now (possibly reporting its own measured
+/// clock in Hz; 0 when it could not measure), or it did not.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PeerState {
-    Answering,
+    Answering { measured_hz: u32 },
     Silent,
 }
 

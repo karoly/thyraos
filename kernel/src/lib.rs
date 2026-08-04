@@ -100,6 +100,14 @@ pub fn dtb_addr() -> Option<usize> {
     (a != 0).then_some(a)
 }
 
+/// This core's clock measured via the platform's hook (0 where the
+/// part has no independent reference). Lets e.g. an AMP peer's query
+/// server report its own measured clock without knowing the platform.
+#[cfg(feature = "shell")]
+pub fn measure_cpu_hz() -> u32 {
+    (platform().measure_cpu_hz)()
+}
+
 /// Fallback where the core has no independent clock reference.
 pub fn no_measure() -> u32 {
     0

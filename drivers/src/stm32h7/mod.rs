@@ -9,6 +9,7 @@
 
 pub mod adc;
 pub mod board_devices;
+pub mod cpuclk;
 pub mod crc;
 pub mod dac;
 pub mod dma;
