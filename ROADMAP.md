@@ -24,8 +24,10 @@ Principles, learned the hard way on the H745:
   Cortex-A7, hardware-verified), riscv64 (QEMU virt *and* SG2000 C906 —
   one crate, hardware-verified), armv8-a on silicon (RTD1619B Cortex-A55:
   EL2→EL1, own MMU; awaiting a GICv3 driver for interrupts).
-- Drivers (stm32h7): GPIO, EXTI, USART, RNG, ADC, TIM, I2C, CRC, DMA —
-  all silicon-verified; SPI awaiting a bus device.
+- Drivers (stm32h7), all silicon-verified: GPIO, EXTI, USART, RNG, ADC
+  (any instance), TIM, PWM, DAC, I2C, CRC, DMA, RTC, IWDG, HSEM, eMMC
+  over SDMMC, QUADSPI (NOR JEDEC id). SPI's own IP still awaits a bus
+  device; SPI-class comms are proven via the QUADSPI NOR.
 
 ## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
 

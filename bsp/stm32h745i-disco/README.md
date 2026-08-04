@@ -16,4 +16,16 @@ flash bank 2) are separate images flashed together, sharing `board/`.
   non-cacheable; EXTI software lines 0/1 are the doorbells.
 - **Verified pin facts**: LEDs by silkscreen label — `LD6` = PI13,
   `LD7` = PJ2 — `B1` USER button = PC13 (active high), I2C4 on PD12/PD13
-  with WM8994 @0x1a and FT5336 @0x38.
+  with WM8994 @0x1a and FT5336 @0x38. From the M5.2 wave: Arduino D5 =
+  PA8 = TIM1_CH1 (AF1, the PWM bench pin), PA4 = DAC1_OUT1 =
+  ADC1_INP18 (routed nowhere, hence the wireless DAC loopback), eMMC
+  on SDMMC1 (CK PC12, CMD PD2, D0 PC8, all AF12; D1-D7 unused so far),
+  QSPI NOR id path CLK=PF10/AF9, NCS=PG6/AF10, IO0=PD11/AF9,
+  IO1=PF9/AF10. Neither LED pin reaches any timer (LTDC only), which
+  is why the PWM proof samples PA8 instead of dimming an LED.
+- **Storage**: 4 GB Micron eMMC (`sdinfo`/`sdread`), MT25TL01G QSPI
+  NOR (`flashid`). There is no µSD slot on this board.
+- **RTC**: the LSE 32.768 kHz crystal is fitted and starts; time
+  survives reflashes and watchdog resets (backup domain).
+- **Clock note**: PLL1's Q output runs at 100 MHz as the SDMMC kernel
+  clock (D1CCIPR reset mux); QUADSPI runs from hclk3/8 = 25 MHz.

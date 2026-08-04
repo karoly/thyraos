@@ -49,9 +49,9 @@ flash — the port re-enumerates).
 | --- | --- |
 | `kernel/` | Portable core: scheduler, sync, IPC, timers, console, IRQ service, `#[task]` runtime |
 | `arch/aarch64`, `arch/riscv64`, `arch/armv7em` | Boot code, exception/trap vectors, context switch, timers, fault handling |
-| `platform/*` | One bootable image each: linker script, clocks, console glue, `BootInfo` |
 | `hal/` | Hardware traits (`OutputPin`, `SpiBus`, …) + the device-tree vocabulary (`hal::dt`) |
-| `boards/*` | Per-board compile-time device trees + owned device singletons; `boards/current` is the selection facade |
+| `bsp/<name>/` | Everything one board needs: its image crate(s) (linker script, clocks, console glue, `BootInfo`) and its board crate (compile-time device tree + owned device singletons) |
+| `bsp/current` | The board-selection facade examples and libraries build against |
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
 | `application/` | **Your application** — the one this checkout maintains; ships as a hello template |
 | `examples/` | The demo suite; one module per example, selected by cargo feature |
@@ -121,7 +121,7 @@ target; each module's doc comment states its expected output):
 | `mutex` | the priority-inversion scenario, survived: watch LOW get boosted past MID |
 | `lifecycle` | tasks exit by returning; join; `Task::release` slot recycling |
 | `channel` | typed request/response with the worker on the other core; throughput demo |
-| `shell` | the kernel shell feature + example commands: cross-core `psall`, `prime <n>` (computed by the CM4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`) |
+| `shell` | the kernel shell feature + example commands: cross-core `psall`, `prime <n>` (computed by the CM4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG — via the board device tree |
 
 Adding one: drop `examples/src/yours.rs` with `#[task]` fns, add
@@ -150,7 +150,7 @@ Hardware is described **once, as data**:
   `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)` — the
   names the datasheet uses. A future SoC adds its own dialect (e.g. flat
   `gpio(17)` for the RTD1619B); all produce the same neutral `PinRef`.
-- `bsp/<name>/board` is a board: device-tree consts (`CONSOLE`,
+- `bsp/<name>/board` is the board: device-tree consts (`CONSOLE`,
   `SHARED_SRAM` + layout offsets) and device tables named by
   **silkscreen label** (`LED_NAMES = ["LD6", "LD7"]`) — never by colour,
   which no one can verify from code — plus **owned device singletons**:
@@ -163,22 +163,23 @@ Hardware is described **once, as data**:
 
 ### Which board is used, and adding a new one
 
-**The platform crate is the board choice.** Each `platform/*/Cargo.toml`
-selects its board on the `boards/current` facade:
+**The image crate is the board choice.** Each image's `Cargo.toml`
+(e.g. `bsp/stm32h745i-disco/cm7/`) selects its board on the
+`bsp/current` facade:
 
 ```toml
-board-current = { path = "../../boards/current", features = ["stm32h745i-disco"] }
+board-current = { path = "../../current", features = ["stm32h745i-disco"] }
 ```
 
 Examples and libraries write `use board_current as board;` and never name
 a concrete board — cargo feature unification carries the platform's
 selection through the whole graph. To bring up a new board:
 
-1. Write `boards/my-board/` (device tree + `take_*` singletons; the board
-   contract is documented in `boards/current/src/lib.rs`).
-2. Register it in `boards/current` (an optional dependency + feature).
-3. Write its `platform/` crate (linker script, clocks, console glue) and
-   point its `board-current` feature at your board.
+1. Write `bsp/my-board/board/` (device tree + `take_*` singletons; the
+   board contract is documented in `bsp/current/src/lib.rs`).
+2. Register it in `bsp/current` (an optional dependency + feature).
+3. Write its image crate under `bsp/my-board/` (linker script, clocks,
+   console glue) and point its `board-current` feature at your board.
 
 The examples are untouched — not even their `Cargo.toml`.
 
@@ -248,15 +249,24 @@ now encoded in the tree:
 ## STM32H7 driver matrix
 
 **Hardware-verified**: GPIO, EXTI, USART, RNG, ADC (die temp + VDDA via
-factory calibration), TIM (µs timebase + periodic IRQs), I2C master (the
-on-board WM8994 answers its ID register: 0x8994), CRC (cross-checked
-against a soft implementation), DMA mem-to-mem (with the D-cache
-clean/invalidate contract inside the driver). **Implemented, awaiting a
-device**: SPI master. **Planned**: PWM output, DAC, SDMMC, FDCAN, ETH,
-USB, RTC, IWDG, HSEM — copy the pattern of any `drivers/src/stm32h7`
-module (plain MMIO, RCC helper, `thyra_hal` traits, `kernel::irq` for
-interrupts). The shell doubles as the driver test bench: `temp`, `now`,
-`i2cscan`, `crc`, `dmatest`.
+factory calibration, now any instance: ADC3 internal channels or
+ADC1/2 pads), TIM (µs timebase + periodic IRQs), PWM (TIM1, duty
+self-measured by sampling the pad), DAC (proven by an on-chip
+DAC → ADC pad loopback, no wiring), I2C master (the on-board WM8994
+answers its ID register: 0x8994), CRC (cross-checked against a soft
+implementation), DMA mem-to-mem (with the D-cache clean/invalidate
+contract inside the driver), RTC (LSE crystal, time survives reflashes
+and watchdog resets), IWDG (starve it and `resetcause` names it),
+HSEM (cross-core proof over the remote shell), SDMMC against the
+on-board 4 GB eMMC (CID/EXT_CSD/block reads), and QUADSPI reading the
+MT25TL01G NOR's JEDEC id: SPI-class comms against real silicon.
+**Implemented, awaiting a device**: SPI master (the SPI IP proper).
+**Planned**: FDCAN, ETH, USB, SAI, 8-bit eMMC width. Copy the pattern
+of any `drivers/src/stm32h7` module (plain MMIO, RCC helper,
+`thyra_hal` traits, `kernel::irq` for interrupts). The shell doubles as
+the driver test bench: `temp`, `now`, `i2cscan`, `crc`, `dmatest`,
+`pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`,
+`flashid`.
 
 ## Flashing mechanics (DISCO)
 
@@ -302,8 +312,13 @@ in [ROADMAP.md](ROADMAP.md). Completed milestones:
       IRQs, DMA1 M2M with in-driver cache maintenance, CRC, and I2C proven
       against the on-board WM8994 (including the BUSY-gate fix for the H7
       I2C ghost-ACK trap)
-- [ ] M5.2 — remaining drivers (PWM, DAC, SDMMC, RTC, IWDG, HSEM…), SPI
-      on a real device, typed board contract if the roster grows
+- [x] M5.2: third driver wave, all silicon-verified with self-proving
+      shell commands: PWM (pad-sampled duty), DAC (on-chip ADC
+      loopback), RTC (LSE, survives resets), IWDG + `resetcause`,
+      cross-core HSEM, eMMC over SDMMC (CID/EXT_CSD/block reads), and
+      the QUADSPI NOR answering its JEDEC id (SPI-class comms against
+      a real device). Remaining for later waves: SPI IP against a bus
+      device, 8-bit eMMC width, FDCAN/ETH/USB/SAI
 - [ ] M6 — XpressReal T3: `rtd1619b` platform, U-Boot chainload, runtime
       FDT → `hal::dt` nodes
 - [ ] M7 — SMP on the T3's 4× A55: PSCI bring-up, spinlocks, placement as

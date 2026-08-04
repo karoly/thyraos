@@ -25,13 +25,13 @@ Status: ✅ ThyraOS driver exists (STM32H7 family), ⬜ none yet, — absent.
 | SPI | ✅ ×6 | ⬜ USIC-SPI | ⬜ eCSPI ×4 + QSPI | ⬜ DW 2M+2S + QSPI | ⬜ DW ×4 + SPI-NOR |
 | timers/PWM | ✅ TIM/LPTIM/HRTIM | ⬜ CCU4 ×4, CCU8 ×2, POSIF ×2 | ⬜ GPT ×4, PWM ×4 | ⬜ DW timers ×4 | ⬜ timers ×8, PWM ×16 |
 | ADC | ✅ ×3 16-bit | ⬜ VADC 4 grp ×8ch + DSD ×4 | ⬜ ×2 12-bit | — (FPGA-side) | ⬜ SARADC (few ch) |
-| DAC | ⬜ ×1 (2ch) | ⬜ ×2 12-bit | — | — | — |
+| DAC | ✅ ×1 (2ch) | ⬜ ×2 12-bit | — | — | — |
 | RNG/crypto | ✅ RNG (no CRYP on H745) | — (PRNG only) | ⬜ CAAM | — | ⬜ TRNG + crypto engine |
 | CRC | ✅ | ⬜ FCE | — (sw) | — (sw) | — (sw) |
 | DMA | ✅ DMA1/2+BDMA+MDMA | ⬜ GPDMA ×2 | ⬜ SDMA + APBH | ⬜ DMA-330 | ⬜ DW DMA |
-| RTC | ⬜ | ⬜ | ⬜ SNVS | — | ⬜ |
-| watchdog | ⬜ IWDG/WWDG ×2 | ⬜ WDT | ⬜ WDOG ×4 | ⬜ DW ×2 | ⬜ ×3 |
-| SD/MMC | ⬜ SDMMC ×2 | ⬜ SDMMC | ⬜ uSDHC ×3 | ⬜ DW SD/MMC | ⬜ SDHCI ×2 (SD + SDIO-WiFi) |
+| RTC | ✅ | ⬜ | ⬜ SNVS | — | ⬜ |
+| watchdog | ✅ IWDG1 (WWDG ⬜) | ⬜ WDT | ⬜ WDOG ×4 | ⬜ DW ×2 | ⬜ ×3 |
+| SD/MMC | ✅ SDMMC ×2 (eMMC on 1) | ⬜ SDMMC | ⬜ uSDHC ×3 | ⬜ DW SD/MMC | ⬜ SDHCI ×2 (SD + SDIO-WiFi) |
 | Ethernet MAC | ⬜ (Synopsys) | ⬜ (Synopsys, 10/100) | ⬜ ENET ×2 (GbE) | ⬜ EMAC ×2 (Synopsys GbE) | ⬜ 100M + int. PHY |
 | USB | ⬜ OTG HS ×2 | ⬜ OTG FS | ⬜ OTG ×2 + HSIC | ⬜ OTG ×2 (DWC2) | ⬜ 2.0 OTG |
 | CAN | ⬜ FDCAN ×2 | ⬜ MultiCAN+ (multi-node) | ⬜ FlexCAN ×2 | ⬜ ×2 (D-CAN) | — |
@@ -39,9 +39,9 @@ Status: ✅ ThyraOS driver exists (STM32H7 family), ⬜ none yet, — absent.
 | display | ⬜ LTDC | — | ⬜ LCDIF + MIPI-DSI | ⬜ via FPGA (+HDMI tx) | ⬜ MIPI-DSI 2-lane |
 | camera | — | — | ⬜ MIPI-CSI | ⬜ via FPGA | ⬜ MIPI-CSI ×2 + ISP |
 | audio | ⬜ SAI ×4 (+WM8994 on DISCO) | ⬜ USIC-I2S | ⬜ SAI ×3 | ⬜ via FPGA | ⬜ I2S ×4 |
-| inter-core | ✅ shared SRAM (+HSEM ⬜) | — (single core) | ⬜ MU mailbox + SEMA4 + RDC | ⬜ shared DDR/SGI | ⬜ mailbox (big↔little↔8051) |
-| ext. storage ctrl | ⬜ QUADSPI, FMC | ⬜ EBU | ⬜ QSPI, EIM | ⬜ QSPI, NAND | ⬜ SPI-NOR/NAND |
-| special | ⬜ JPEG, DMA2D, HSEM | ⬜ LEDTS, DSD, ERU | ⬜ PXP, RDC, TEMPMON | ⬜ **FPGA fabric + bridges + FPGA manager** | ⬜ **NPU 0.5 TOPS**, video codec, TEMPSEN |
+| inter-core | ✅ shared SRAM (+HSEM ✅) | — (single core) | ⬜ MU mailbox + SEMA4 + RDC | ⬜ shared DDR/SGI | ⬜ mailbox (big↔little↔8051) |
+| ext. storage ctrl | ✅ QUADSPI (id read), ⬜ FMC | ⬜ EBU | ⬜ QSPI, EIM | ⬜ QSPI, NAND | ⬜ SPI-NOR/NAND |
+| special | ⬜ JPEG, DMA2D (HSEM ✅ above) | ⬜ LEDTS, DSD, ERU | ⬜ PXP, RDC, TEMPMON | ⬜ **FPGA fabric + bridges + FPGA manager** | ⬜ **NPU 0.5 TOPS**, video codec, TEMPSEN |
 
 (Note: EtherCAT is XMC4800-only — our XMC4700 does not have it.)
 
@@ -98,7 +98,10 @@ get it from the board device tree before writing an `led` command.
 ## Board-level devices (beyond the SoC)
 
 - **STM32H745I-DISCO**: WM8994 codec + FT5336 touch (I2C4 ✅ scanned),
-  4.3" RGB LCD, µSD, QSPI flash, GbE PHY (LAN8742), ST-LINK V3E.
+  4.3" RGB LCD, 4 GB eMMC (✅ identified: Micron Q2J54A, blocks read),
+  MT25TL01G QSPI NOR (✅ JEDEC id), GbE PHY (LAN8742, MII), CAN FD
+  transceivers, ST-LINK V3E. No µSD slot; the earlier claim of one
+  was wrong (checked against the ST BSP and Zephyr trees).
 - **XMC4700 Relax Kit**: 10/100 PHY, µSD slot, 2 LEDs + 2 buttons,
   Arduino headers, on-board J-Link (debug + CDC serial). Flashing story:
   probe-rs/J-Link — to be chosen at bring-up.
