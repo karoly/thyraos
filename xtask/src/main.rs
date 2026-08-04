@@ -480,12 +480,14 @@ fn flash_disco(p: &Platform, release: bool) {
 
     // Preflight: an image whose .thyra_tasks section is empty will boot to
     // heartbeats and nothing else — catch the "example not linked" trap.
+    // llvm-objdump ships with every rustup toolchain (llvm-readelf does not).
     let mut check = Command::new("sh");
     check.args([
         "-c",
         &format!(
-            "size=$(readelf -S {} | grep thyra_tasks | awk '{{print $6}}'); \
-             if [ x$size = x000000 ]; then echo 'WARNING: no tasks registered in CM7 image!'; fi",
+            "size=$({} -h {} | grep thyra_tasks | awk '{{print $3}}'); \
+             if [ x$size = x -o x$size = x00000000 ]; then echo 'WARNING: no tasks registered in CM7 image!'; fi",
+            llvm_tool("llvm-objdump").display(),
             elf_path(p, release)
         ),
     ]);
@@ -502,16 +504,11 @@ fn flash_disco(p: &Platform, release: bool) {
 
     // Remount for a fresh view: after a previous flash the ST-LINK drive
     // re-enumerates, and copying into the stale mount silently goes
-    // nowhere (the "phantom flash" failure mode).
-    let mut remount = Command::new("sh");
-    remount.args([
-        "-c",
-        "udisksctl unmount -b /dev/disk/by-label/DIS_H745XI >/dev/null 2>&1; \
-         udisksctl mount -b /dev/disk/by-label/DIS_H745XI >/dev/null 2>&1; true",
-    ]);
-    exec(&mut remount);
+    // nowhere (the "phantom flash" failure mode). macOS automounts the
+    // re-enumerated drive itself, so the dance is Linux-only.
+    remount_disco();
     let Some(drive) = find_disco_drive() else {
-        eprintln!("no DIS_H745* drive found under /media — plug in the ST-LINK USB and re-run");
+        eprintln!("no DIS_H745* drive found; plug in the ST-LINK USB and re-run");
         exit(1);
     };
     println!("+ cp -> {}", drive.display());
@@ -520,27 +517,88 @@ fn flash_disco(p: &Platform, release: bool) {
     exec(&mut Command::new("sync"));
     // Confirm the programmer consumed the image (it deletes the file when
     // flashing starts); a file still present means the flash didn't happen.
+    // The drive drops off the bus while programming; wait for it to come
+    // back before looking.
     std::thread::sleep(std::time::Duration::from_secs(6));
-    let mut recheck = Command::new("sh");
-    recheck.args([
-        "-c",
-        "udisksctl unmount -b /dev/disk/by-label/DIS_H745XI >/dev/null 2>&1; \
-         udisksctl mount -b /dev/disk/by-label/DIS_H745XI >/dev/null 2>&1; true",
-    ]);
-    exec(&mut recheck);
+    remount_disco();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !drive.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     if dest.exists() {
         eprintln!("warning: image not consumed by the programmer — flash may not have happened");
     } else {
         println!("+ image consumed: flash confirmed");
     }
 
-    println!("+ waiting for reflash, then tailing /dev/ttyACM0 (10 s)");
-    let mut tail = Command::new("sh");
-    tail.args([
+    match disco_console_port() {
+        Some(tty) => tail_console(&tty, 10),
+        None => println!("no console port found (set THYRA_DISCO_TTY); board is flashed"),
+    }
+}
+
+fn remount_disco() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut remount = Command::new("sh");
+    remount.args([
         "-c",
-        "sleep 8 && stty -F /dev/ttyACM0 460800 raw -echo && timeout 10 cat /dev/ttyACM0 || true",
+        "udisksctl unmount -b /dev/disk/by-label/DIS_H745XI >/dev/null 2>&1; \
+         udisksctl mount -b /dev/disk/by-label/DIS_H745XI >/dev/null 2>&1; true",
     ]);
-    exec(&mut tail);
+    exec(&mut remount);
+}
+
+/// The ST-LINK VCP: `/dev/ttyACM<n>` on Linux, `/dev/cu.usbmodem*` on
+/// macOS. `THYRA_DISCO_TTY` overrides.
+fn disco_console_port() -> Option<String> {
+    if let Ok(t) = std::env::var("THYRA_DISCO_TTY") {
+        return Some(t);
+    }
+    if cfg!(target_os = "macos") {
+        let mut candidates: Vec<String> = std::fs::read_dir("/dev")
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("cu.usbmodem"))
+            .map(|n| format!("/dev/{n}"))
+            .collect();
+        candidates.sort();
+        return candidates.into_iter().next();
+    }
+    (0..4).map(|n| format!("/dev/ttyACM{n}")).find(|p| std::path::Path::new(p).exists())
+}
+
+/// Wait out the reflash, then mirror the console for `secs` seconds.
+/// The port stays open across the stty call: macOS reverts termios
+/// settings on last close, so a separate stty-then-cat loses the baud.
+fn tail_console(tty: &str, secs: u64) {
+    use std::io::{Read, Write};
+    println!("+ waiting for reflash, then tailing {tty} ({secs} s)");
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let Ok(mut port) = std::fs::OpenOptions::new().read(true).write(true).open(tty) else {
+        eprintln!("cannot open {tty}; board is flashed regardless");
+        return;
+    };
+    let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
+    let mut stty = Command::new("stty");
+    // min 0 / time 5: reads return empty after 0.5 s instead of blocking
+    // forever on a silent board, so the deadline below always fires.
+    stty.args([flag, tty, "460800", "raw", "-echo", "min", "0", "time", "5"]);
+    exec(&mut stty);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut out = std::io::stdout();
+    let mut buf = [0u8; 256];
+    while std::time::Instant::now() < deadline {
+        if let Ok(n) = port.read(&mut buf) {
+            if n > 0 {
+                let _ = out.write_all(&buf[..n]);
+                let _ = out.flush();
+            }
+        }
+    }
+    println!();
 }
 
 fn objcopy_cmd(tool: &std::path::Path, args: [&str; 4]) -> Command {
@@ -550,15 +608,22 @@ fn objcopy_cmd(tool: &std::path::Path, args: [&str; 4]) -> Command {
 }
 
 fn find_disco_drive() -> Option<PathBuf> {
-    let media = PathBuf::from("/media").join(std::env::var("USER").ok()?);
-    for entry in std::fs::read_dir(media).ok()? {
-        let path = entry.ok()?.path();
-        if path
-            .file_name()?
-            .to_string_lossy()
-            .starts_with("DIS_H745")
-        {
-            return Some(path);
+    let mut roots = vec![PathBuf::from("/Volumes")];
+    if let Ok(user) = std::env::var("USER") {
+        roots.push(PathBuf::from("/media").join(&user));
+        roots.push(PathBuf::from("/run/media").join(&user));
+    }
+    for root in roots {
+        let Ok(dir) = std::fs::read_dir(root) else { continue };
+        for entry in dir.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .map(|n| n.to_string_lossy().starts_with("DIS_H745"))
+                .unwrap_or(false)
+            {
+                return Some(path);
+            }
         }
     }
     None
@@ -573,7 +638,15 @@ fn llvm_tool(name: &str) -> PathBuf {
             .stdout,
     )
     .unwrap();
-    let host = "x86_64-unknown-linux-gnu";
+    let vv = String::from_utf8(
+        Command::new("rustc").args(["-vV"]).output().expect("rustc -vV").stdout,
+    )
+    .unwrap();
+    let host = vv
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))
+        .expect("host triple in rustc -vV")
+        .to_string();
     PathBuf::from(sysroot.trim())
         .join("lib/rustlib")
         .join(host)
