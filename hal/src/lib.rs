@@ -74,6 +74,14 @@ pub trait I2cBus {
     fn write_read(&mut self, addr: u8, bytes: &[u8], buf: &mut [u8]) -> Result<(), BusError>;
 }
 
+/// A 512-byte-block storage device (eMMC, SD, raw NOR behind an FTL...).
+/// `lba` counts blocks from the start of the device; partitioning is the
+/// filesystem layer's business, not the driver's.
+pub trait BlockDevice {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError>;
+    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError>;
+}
+
 /// A source of hardware random numbers.
 pub trait Rng {
     fn next_u32(&mut self) -> u32;

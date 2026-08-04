@@ -41,11 +41,14 @@ const STA_CCRCFAIL: u32 = 1 << 0;
 const STA_DCRCFAIL: u32 = 1 << 1;
 const STA_CTIMEOUT: u32 = 1 << 2;
 const STA_DTIMEOUT: u32 = 1 << 3;
+const STA_TXUNDERR: u32 = 1 << 4;
 const STA_CMDREND: u32 = 1 << 6;
 const STA_CMDSENT: u32 = 1 << 7;
 const STA_DATAEND: u32 = 1 << 8;
+const STA_TXFIFOHE: u32 = 1 << 14;
 const STA_RXFIFOHF: u32 = 1 << 15;
 const STA_RXFIFOE: u32 = 1 << 19;
+const STA_BUSYD0: u32 = 1 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -154,6 +157,47 @@ impl Emmc {
         self.read_transfer(17, arg, buf) // READ_SINGLE_BLOCK
     }
 
+    /// Write one 512-byte block (CMD24), then wait for the device to
+    /// finish programming (DAT0 goes busy after the transfer; returning
+    /// early would fail the next command instead of this one).
+    pub fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), Error> {
+        let arg = if self.sector_mode { lba } else { lba * 512 };
+        set(DTIMER, 25_000_000);
+        set(DLEN, 512);
+        set(DCTRL, 9 << 4); // DTDIR=write, 512-byte blocks; DTEN stays 0
+        command(24, arg, RESP_SHORT, true)?; // WRITE_BLOCK
+        let words = buf.as_ptr();
+        let mut w = 0usize;
+        for _ in 0..4_000_000 {
+            let sta = reg(STA);
+            if sta & (STA_DCRCFAIL | STA_DTIMEOUT | STA_TXUNDERR) != 0 {
+                return Err(Error::Data(sta));
+            }
+            if w < 128 && sta & STA_TXFIFOHE != 0 {
+                for _ in 0..8 {
+                    if w < 128 {
+                        let word = unsafe {
+                            words.add(w * 4).cast::<u32>().read_unaligned()
+                        };
+                        set(FIFO, word);
+                        w += 1;
+                    }
+                }
+                continue;
+            }
+            if sta & STA_DATAEND != 0 && w == 128 {
+                // Programming: DAT0 low means busy.
+                for _ in 0..4_000_000 {
+                    if reg(STA) & STA_BUSYD0 == 0 {
+                        return Ok(());
+                    }
+                }
+                return Err(Error::Stalled(reg(STA)));
+            }
+        }
+        Err(Error::Stalled(reg(STA)))
+    }
+
     pub fn rca(&self) -> u32 {
         self.rca
     }
@@ -202,6 +246,16 @@ impl Emmc {
 /// alignment; store FIFO words without assuming more.
 unsafe fn write_unaligned_word(base: *mut u32, index: usize, value: u32) {
     (base as *mut u8).add(index * 4).cast::<u32>().write_unaligned(value)
+}
+
+impl thyra_hal::BlockDevice for Emmc {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
+        Emmc::read_block(self, lba, buf).map_err(|_| thyra_hal::BusError::Timeout)
+    }
+
+    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
+        Emmc::write_block(self, lba, buf).map_err(|_| thyra_hal::BusError::Timeout)
+    }
 }
 
 /// Decode the interesting CID fields: (manufacturer id, product name,
