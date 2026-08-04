@@ -86,6 +86,19 @@ fn record_platform(boot_info: &BootInfo) {
 #[cfg(not(feature = "shell"))]
 fn record_platform(_boot_info: &BootInfo) {}
 
+/// The firmware-passed device tree blob's address; 0 when the boot path
+/// provided none. Written once in [`main`] before any task runs.
+static mut DTB_ADDR: usize = 0;
+
+/// Address of the flattened device tree the previous boot stage handed
+/// over, if any (QEMU and U-Boot's `booti`/`bootm` pass one; chainloads
+/// via `go` do not).
+pub fn dtb_addr() -> Option<usize> {
+    // SAFETY: written once before the scheduler starts, read-only after.
+    let a = unsafe { core::ptr::read(core::ptr::addr_of!(DTB_ADDR)) };
+    (a != 0).then_some(a)
+}
+
 /// Fallback where the core has no independent clock reference.
 pub fn no_measure() -> u32 {
     0
@@ -117,6 +130,8 @@ pub fn main(boot_info: &BootInfo) -> ! {
         boot_info.cpus,
     );
     record_platform(boot_info);
+    // SAFETY: single-threaded here, before the scheduler starts.
+    unsafe { DTB_ADDR = boot_info.dtb };
     ipc::set_shared_region(boot_info.shared_ipc);
     ipc::set_notify(boot_info.ipc_notify);
     irq::set_registrar(boot_info.irq_register);

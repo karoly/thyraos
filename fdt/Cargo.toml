@@ -1,0 +1,6 @@
+[package]
+name = "thyra-fdt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

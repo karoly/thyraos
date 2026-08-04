@@ -202,6 +202,53 @@ impl Emmc {
         self.rca
     }
 
+    /// The card's R1 status (CMD13): state machine + error bits.
+    pub fn card_status(&mut self) -> Result<u32, Error> {
+        command(13, self.rca << 16, RESP_SHORT, false)
+    }
+
+    /// Drop the data clock (diagnostics: a transfer that works slow but
+    /// not fast is a clocking/signal problem, not a protocol one).
+    pub fn set_data_hz(&mut self, hz: u32) {
+        set(CLKCR, clkdiv(hz));
+    }
+
+    /// One raw CMD17 with staged reporting for `sddiag`: returns
+    /// (resp1, sta snapshots over ~2 s, dcount, words read).
+    pub fn diag_read(&mut self, lba: u32) -> (u32, [u32; 4], u32, u32) {
+        let arg = if self.sector_mode { lba } else { lba * 512 };
+        set(DTIMER, 25_000_000);
+        set(DLEN, 512);
+        set(DCTRL, (1 << 1) | (9 << 4));
+        let resp = command(17, arg, RESP_SHORT, true).unwrap_or(0xDEAD_0000);
+        let mut snaps = [0u32; 4];
+        let mut words = 0u32;
+        for snap in snaps.iter_mut() {
+            for _ in 0..1_000_000 {
+                if reg(STA) & (STA_RXFIFOHF | STA_RXFIFOE) == STA_RXFIFOHF {
+                    let _ = reg(FIFO);
+                    words += 1;
+                }
+            }
+            *snap = reg(STA);
+        }
+        (resp, snaps, reg(SDMMC1 + 0x30), words) // 0x30 = DCOUNT
+    }
+
+    /// CMD12 STOP_TRANSMISSION: the unwedge attempt.
+    pub fn stop_transmission(&mut self) -> Result<u32, Error> {
+        command(12, 0, RESP_SHORT, false)
+    }
+
+    /// Reset the host's data path state machine (DCTRL FIFORST + a
+    /// fresh DPSM setup happens on the next transfer anyway).
+    pub fn host_data_reset(&mut self) {
+        // Clear every latched flag; DPSM idles once DTEN-less config is
+        // rewritten by the next transfer.
+        set(ICR, 0xFFFF_FFFF);
+        set(DCTRL, 1 << 13); // FIFORST
+    }
+
     pub fn sector_mode(&self) -> bool {
         self.sector_mode
     }

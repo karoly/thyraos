@@ -199,6 +199,106 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
     }
 });
 
+// ---- device tree (firmware-passed FDT) -------------------------------------
+
+thyra_kernel::command!("dt", "dt [ls|cat <path>]: the firmware-passed device tree", |args| {
+    let Some(addr) = thyra_kernel::dtb_addr() else {
+        return kprintln!("no device tree was passed to this kernel");
+    };
+    // SAFETY: the address came from the boot register; from_addr
+    // validates the header before trusting any of it.
+    let fdt = match unsafe { thyra_fdt::Fdt::from_addr(addr) } {
+        Err(e) => return kprintln!("dtb at {addr:#x}: parse failed ({e:?})"),
+        Ok(f) => f,
+    };
+    let mut w = args.split_whitespace();
+    let r = match (w.next(), w.next()) {
+        (None, _) => dt_info(&fdt, addr),
+        (Some("ls"), path) => dt_ls(&fdt, path.unwrap_or("/")),
+        (Some("cat"), Some(path)) => dt_cat(&fdt, path),
+        _ => {
+            kprintln!("usage: dt | dt ls [path] | dt cat <path>");
+            Ok(())
+        }
+    };
+    if let Err(e) = r {
+        kprintln!("dt: malformed tree ({e:?})");
+    }
+});
+
+fn dt_info(fdt: &thyra_fdt::Fdt, addr: usize) -> Result<(), thyra_fdt::FdtError> {
+    let root = fdt.root()?;
+    let mut nodes = 0;
+    fdt.walk(|_, _| {
+        nodes += 1;
+        true
+    })?;
+    kprintln!("dtb at {addr:#x}, {} bytes, {nodes} nodes", fdt.total_size());
+    if let Some(c) = root.prop_str("compatible")? {
+        kprintln!("root compatible: {c}");
+    }
+    if let Some(m) = root.prop_str("model")? {
+        kprintln!("model: {m}");
+    }
+    Ok(())
+}
+
+fn dt_ls(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
+    let Some(node) = fdt.find(path)? else {
+        return Ok(kprintln!("dt: no node '{path}'"));
+    };
+    let mut children = node.children();
+    while let Some(c) = children.next()? {
+        kprintln!("  {}/", c.name());
+    }
+    let mut props = node.properties();
+    while let Some(p) = props.next()? {
+        kprintln!("  {} ({} bytes)", p.name, p.data.len());
+    }
+    Ok(())
+}
+
+fn dt_cat(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
+    let Some(node) = fdt.find(path)? else {
+        return Ok(kprintln!("dt: no node '{path}'"));
+    };
+    let mut props = node.properties();
+    while let Some(p) = props.next()? {
+        kprint!("  {} = ", p.name);
+        print_prop(p.data);
+        kprintln!("");
+    }
+    Ok(())
+}
+
+/// Render a property the way dtc would: empty, string list, u32 cells,
+/// or raw hex as a last resort.
+fn print_prop(data: &[u8]) {
+    if data.is_empty() {
+        return kprint!("true");
+    }
+    let stringy = *data.last().unwrap() == 0
+        && data[..data.len() - 1]
+            .split(|&b| b == 0)
+            .all(|s| !s.is_empty() && s.iter().all(|&b| (0x20..0x7F).contains(&b)));
+    if stringy {
+        for (i, s) in data[..data.len() - 1].split(|&b| b == 0).enumerate() {
+            let s = core::str::from_utf8(s).unwrap_or("?");
+            kprint!("{}\"{s}\"", if i > 0 { ", " } else { "" });
+        }
+        return;
+    }
+    if data.len() % 4 == 0 && data.len() <= 64 {
+        kprint!("<");
+        for (i, c) in data.chunks_exact(4).enumerate() {
+            let v = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+            kprint!("{}{v:#x}", if i > 0 { " " } else { "" });
+        }
+        return kprint!(">");
+    }
+    kprint!("[{} bytes]", data.len());
+}
+
 // ---- RTD1619B (XpressReal T3) driver test bench ----------------------------
 
 #[cfg(feature = "rtd16xx-bench")]
@@ -622,6 +722,55 @@ mod hw {
                     ext[196]
                 );
             }
+        }
+    });
+
+    thyra_kernel::command!("sddiag", "sddiag [hz]: staged eMMC read diagnostics", |args| {
+        let (mut mmc, _) = match emmc_up() {
+            Err(e) => return kprintln!("emmc: init failed ({e:?})"),
+            Ok(x) => x,
+        };
+        if let Ok(hz) = args.trim().parse::<u32>() {
+            mmc.set_data_hz(hz);
+            kprintln!("data clock set to {hz} Hz");
+        }
+        match mmc.card_status() {
+            Err(e) => kprintln!("CMD13 failed ({e:?})"),
+            Ok(s) => kprintln!(
+                "card status {s:#010x}: state {}, ready_for_data {}",
+                (s >> 9) & 0xF,
+                (s >> 8) & 1
+            ),
+        }
+        let (resp, snaps, dcount, words) = mmc.diag_read(0);
+        kprintln!("CMD17 resp1 {resp:#010x}");
+        for (i, s) in snaps.iter().enumerate() {
+            kprintln!("  sta[{i}] {s:#010x}");
+        }
+        kprintln!("dcount {dcount}, fifo words drained {words}");
+        match mmc.card_status() {
+            Err(e) => kprintln!("post status: CMD13 failed ({e:?})"),
+            Ok(s) => kprintln!("post status {s:#010x} (state {})", (s >> 9) & 0xF),
+        }
+        match mmc.stop_transmission() {
+            Err(e) => kprintln!("CMD12: {e:?}"),
+            Ok(s) => kprintln!("CMD12 ok, status {s:#010x}"),
+        }
+        mmc.host_data_reset();
+        // Write direction: host drives DAT0. LBA far outside the demo
+        // volume's 64 MiB partition, so nothing of value is at risk.
+        let junk = [0xA5u8; 512];
+        match mmc.write_block(1_000_000, &junk) {
+            Err(e) => kprintln!("write test: {e:?}"),
+            Ok(()) => kprintln!("write test: OK (DAT0 host->card works)"),
+        }
+        let mut back = [0u8; 512];
+        match mmc.read_block(1_000_000, &mut back) {
+            Err(e) => kprintln!("readback: {e:?}"),
+            Ok(()) => kprintln!(
+                "readback: OK, {}",
+                if back == junk { "data matches" } else { "DATA MISMATCH" }
+            ),
         }
     });
 

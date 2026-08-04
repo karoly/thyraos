@@ -6,6 +6,7 @@ members = [
     "drivers",
     "hal",
     "fs",
+    "fdt",
     "bsp/stm32h745i-disco/board",
     "bsp/qemu-virt-aarch64/board",
     "bsp/qemu-virt-riscv64/board",

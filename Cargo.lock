@@ -197,10 +197,15 @@ version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-drivers",
+ "thyra-fdt",
  "thyra-fs",
  "thyra-hal",
  "thyra-kernel",
 ]
+
+[[package]]
+name = "thyra-fdt"
+version = "0.1.0"
 
 [[package]]
 name = "thyra-fs"

@@ -8,6 +8,7 @@ thyra-kernel = { path = "../kernel" }
 thyra-hal = { path = "../hal" }
 thyra-drivers = { path = "../drivers" }
 thyra-fs = { path = "../fs" }
+thyra-fdt = { path = "../fdt" }
 board-current = { path = "../bsp/current" }
 
 [features]

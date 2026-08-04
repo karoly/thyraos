@@ -27,6 +27,10 @@ enum Run {
     Qemu {
         qemu: &'static str,
         args: &'static [&'static str],
+        /// Boot the objcopy'd raw image instead of the ELF. QEMU only
+        /// follows the Linux boot protocol (DTB address in x0) for raw
+        /// aarch64 images; ELFs boot with x0 undefined.
+        raw: bool,
     },
     DiscoFlash,
 }
@@ -50,6 +54,7 @@ const PLATFORMS: &[Platform] = &[
         run: Run::Qemu {
             qemu: "qemu-system-aarch64",
             args: &["-machine", "virt", "-cpu", "cortex-a53", "-smp", "1", "-m", "512M"],
+            raw: true,
         },
         example_features: &[],
     },
@@ -60,6 +65,8 @@ const PLATFORMS: &[Platform] = &[
         run: Run::Qemu {
             qemu: "qemu-system-riscv64",
             args: &["-machine", "virt", "-smp", "1", "-m", "512M", "-bios", "default"],
+            // OpenSBI passes the DTB in a1 regardless of image format.
+            raw: false,
         },
         example_features: &[],
     },
@@ -151,7 +158,7 @@ fn main() {
             let p = selected[0];
             build(p, release, &example);
             match &p.run {
-                Run::Qemu { qemu, args } => run_qemu(p, qemu, args, release),
+                Run::Qemu { qemu, args, raw } => run_qemu(p, qemu, args, *raw, release),
                 Run::DiscoFlash => flash_disco(p, release),
                 Run::Probe { chip, jlink_device, load_addr } => {
                     flash_probe(p, release, chip, jlink_device, load_addr)
@@ -451,10 +458,20 @@ fn jlink_path() -> PathBuf {
     PathBuf::from("JLinkExe")
 }
 
-fn run_qemu(p: &Platform, qemu: &str, args: &[&str], release: bool) {
+fn run_qemu(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool) {
+    let kernel = if raw {
+        let bin = format!("target/{}.bin", p.package);
+        exec(&mut objcopy_cmd(
+            &llvm_tool("llvm-objcopy"),
+            [&elf_path(p, release), "-O", "binary", &bin],
+        ));
+        bin
+    } else {
+        elf_path(p, release)
+    };
     println!("+ {qemu} (ctrl-a x to quit)");
     let mut c = Command::new(qemu);
-    c.args(args).args(["-nographic", "-kernel", &elf_path(p, release)]);
+    c.args(args).args(["-nographic", "-kernel", &kernel]);
     exec(&mut c);
 }
 
