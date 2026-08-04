@@ -270,9 +270,11 @@ mod xmc_hw {
 
 #[cfg(feature = "stm32h7-bench")]
 mod hw {
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
     use super::*;
     use board_current as board;
-    use thyra_drivers::stm32h7::{adc, crc, dma, gpio, i2c, tim};
+    use thyra_drivers::stm32h7::{adc, crc, dac, dma, gpio, hsem, i2c, iwdg, rcc, rtc, tim};
     use thyra_hal::I2cBus;
 
     thyra_kernel::command!("temp", "die temperature + vdda (ADC)", |_| {
@@ -373,6 +375,214 @@ mod hw {
                 "dma: 64 KiB mem-to-mem in {dt} tick(s), {errors} error(s) — {}",
                 if errors == 0 { "PASS" } else { "FAIL" }
             );
+        }
+    });
+
+    thyra_kernel::command!("pwm", "pwm <0..100>: TIM1_CH1 on PA8 (Arduino D5), self-measured", |args| {
+        let Ok(duty) = args.trim().parse::<u32>() else {
+            return kprintln!("usage: pwm <duty 0..100>");
+        };
+        let duty = duty.min(100);
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            gpio::Pin::from_ref(board::ARDUINO_D5_TIM1_CH1)
+                .into_alternate(board::ARDUINO_D5_TIM1_CH1.af);
+        }
+        let mut pwm = tim::Pwm::tim1(1, 1_000);
+        pwm.set_duty_permille(duty * 10);
+        // The proof needs no scope: IDR reflects the pad in AF mode, so
+        // sampling it across many periods measures the actual duty.
+        let probe = gpio::Pin::from_ref(board::ARDUINO_D5_TIM1_CH1);
+        const N: u32 = 200_000;
+        let mut high = 0u32;
+        for _ in 0..N {
+            if probe.level() {
+                high += 1;
+            }
+        }
+        let measured = (high * 100 + N / 2) / N;
+        kprintln!(
+            "pwm: set {duty} %, pad measures {measured} % ({N} samples): {}",
+            if measured.abs_diff(duty) <= 3 { "PASS" } else { "FAIL" }
+        );
+    });
+
+    thyra_kernel::command!("dac", "dac [code]: DAC1_OUT1 (PA4) read back via ADC1", |args| {
+        let code: u16 = match args.trim() {
+            "" => 2048,
+            s => match s.parse() {
+                Ok(c) if c < 4096 => c,
+                _ => return kprintln!("usage: dac [0..4095]"),
+            },
+        };
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            gpio::Pin::from_ref(board::DAC1_OUT1).into_analog();
+        }
+        let mut d = dac::Dac::new();
+        d.enable(1);
+        d.set(1, code);
+        sched::sleep_ms(1);
+        let Some(mut a) = adc::Adc::adc1() else {
+            return kprintln!("adc1: bring-up failed");
+        };
+        match a.read(board::DAC1_OUT1_ADC1_CH) {
+            None => kprintln!("adc1: conversion timeout"),
+            Some(raw) => {
+                let read12 = (raw >> 4) as i32;
+                let mv = read12 * 3300 / 4095;
+                // The output buffer can't reach the rails; mid-codes
+                // should land within ~3 % of full scale.
+                let pass = (read12 - code as i32).unsigned_abs() <= 123;
+                kprintln!(
+                    "dac: wrote {code}, pad reads {read12} (~{mv} mV): {}",
+                    if pass { "PASS" } else { "FAIL" }
+                );
+            }
+        }
+    });
+
+    thyra_kernel::command!("date", "date [hh:mm:ss | yyyy-mm-dd]: RTC calendar", |args| {
+        let Some((src, kept)) = rtc::init() else {
+            return kprintln!("rtc: no oscillator came up");
+        };
+        let args = args.trim();
+        if !args.is_empty() {
+            let mut t = args.split(':');
+            let mut d = args.split('-');
+            let set_ok = if let (Some(h), Some(m), Some(s)) = (t.next(), t.next(), t.next()) {
+                match (h.parse(), m.parse(), s.parse()) {
+                    (Ok(h @ 0..24), Ok(m @ 0..60), Ok(s @ 0..60)) => rtc::set_hms(h, m, s),
+                    _ => return kprintln!("usage: date [hh:mm:ss | yyyy-mm-dd]"),
+                }
+            } else if let (Some(y), Some(mo), Some(dy)) = (d.next(), d.next(), d.next()) {
+                match (y.parse(), mo.parse(), dy.parse()) {
+                    (Ok(y @ 2000..2100), Ok(mo @ 1..=12), Ok(dy @ 1..=31)) => rtc::set_ymd(y, mo, dy),
+                    _ => return kprintln!("usage: date [hh:mm:ss | yyyy-mm-dd]"),
+                }
+            } else {
+                return kprintln!("usage: date [hh:mm:ss | yyyy-mm-dd]");
+            };
+            if !set_ok {
+                return kprintln!("rtc: set failed (INIT timeout)");
+            }
+        }
+        let (h, m, s, y, mo, d) = rtc::now();
+        kprintln!(
+            "{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02} ({}{})",
+            match src {
+                rtc::Source::Lse => "LSE crystal",
+                rtc::Source::Lsi => "LSI, ~1% off",
+            },
+            if kept { ", kept across reset" } else { ", freshly started" }
+        );
+    });
+
+    /// Milliseconds between feeds; 0 = not armed (or deliberately
+    /// starved via `wdg bite`).
+    static WDG_PERIOD_MS: AtomicU32 = AtomicU32::new(0);
+
+    #[task(name = "wdg-feed", prio = 1, stack = 2048, on = Placement::core(0))]
+    fn wdg_feeder(_: usize) {
+        loop {
+            sched::sleep_ms(250);
+            if WDG_PERIOD_MS.load(Ordering::Relaxed) != 0 {
+                iwdg::feed();
+            }
+        }
+    }
+
+    thyra_kernel::command!("wdg", "wdg <1..32>|bite: IWDG1 (unstoppable by design)", |args| {
+        if task::current_core().0 != 0 {
+            return kprintln!("IWDG1 is the console core's watchdog; run this there");
+        }
+        match args.trim() {
+            "bite" => {
+                if WDG_PERIOD_MS.swap(0, Ordering::AcqRel) == 0 {
+                    return kprintln!("watchdog not armed (wdg <seconds> first)");
+                }
+                kprintln!("feeder stopped: reset within the timeout, check `resetcause` after");
+            }
+            s => match s.parse::<u32>() {
+                Ok(sec @ 1..=32) => {
+                    iwdg::start(sec * 1000);
+                    WDG_PERIOD_MS.store(sec * 1000, Ordering::Release);
+                    kprintln!(
+                        "IWDG1 armed: {sec} s timeout, feeder task keeps it fed; \
+                         `wdg bite` lets it bite (there is no disarming)"
+                    );
+                }
+                _ => kprintln!("usage: wdg <seconds 1..32> | wdg bite"),
+            },
+        }
+    });
+
+    thyra_kernel::command!("resetcause", "why the SoC last reset; `resetcause clear`", |args| {
+        const FLAGS: [(u32, &str); 14] = [
+            (22, "pin reset"),
+            (23, "power-on"),
+            (21, "brown-out"),
+            (24, "software (CM7)"),
+            (25, "software (CM4)"),
+            (26, "IWDG1"),
+            (27, "IWDG2"),
+            (28, "WWDG1"),
+            (29, "WWDG2"),
+            (30, "low-power fault"),
+            (17, "CM7 core"),
+            (18, "CM4 core"),
+            (19, "D1 domain exit"),
+            (20, "D2 domain exit"),
+        ];
+        // SAFETY: read-only status register; the clear writes one
+        // documented bit (RMVF).
+        let rsr = unsafe { core::ptr::read_volatile(rcc::RSR as *const u32) };
+        if args.trim() == "clear" {
+            unsafe { core::ptr::write_volatile(rcc::RSR as *mut u32, rsr | (1 << 16)) };
+            return kprintln!("reset flags cleared");
+        }
+        let mut any = false;
+        for (bit, name) in FLAGS {
+            if rsr & (1 << bit) != 0 {
+                kprintln!("  {name}");
+                any = true;
+            }
+        }
+        if !any {
+            kprintln!("no reset flags set (cleared since boot)");
+        }
+    });
+
+    thyra_kernel::command!("hsem", "hsem [take|release <0..31>]: hardware semaphores", |args| {
+        let mut w = args.split_whitespace();
+        match (w.next(), w.next().and_then(|s| s.parse::<usize>().ok())) {
+            (None, _) => {
+                let mut held = 0;
+                for i in 0..hsem::COUNT {
+                    if let Some(h) = hsem::holder(i) {
+                        kprintln!("  sem {i}: held by {}", hsem::master_name(h));
+                        held += 1;
+                    }
+                }
+                if held == 0 {
+                    kprintln!("all {} semaphores free (this core: {})", hsem::COUNT, hsem::self_name());
+                }
+            }
+            (Some("take"), Some(n)) if n < hsem::COUNT => match hsem::try_take(n) {
+                true => kprintln!("sem {n}: taken by {}", hsem::self_name()),
+                false => kprintln!(
+                    "sem {n}: busy (held by {})",
+                    hsem::holder(n).map(hsem::master_name).unwrap_or("nobody?")
+                ),
+            },
+            (Some("release"), Some(n)) if n < hsem::COUNT => {
+                hsem::release(n);
+                match hsem::holder(n) {
+                    None => kprintln!("sem {n}: free"),
+                    Some(h) => kprintln!("sem {n}: still held by {} (not ours to release)", hsem::master_name(h)),
+                }
+            }
+            _ => kprintln!("usage: hsem [take|release <0..31>]"),
         }
     });
 }

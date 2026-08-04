@@ -106,6 +106,18 @@ impl Pin {
         self.field2(MODER, 0b10);
     }
 
+    /// Analog mode: hands the pad to the ADC/DAC (also the reset state
+    /// of most pins).
+    pub fn into_analog(self) {
+        self.field2(MODER, 0b11);
+    }
+
+    /// The pad's current level via IDR; valid in any mode, including
+    /// alternate function (useful for observing what a peripheral drives).
+    pub fn level(&self) -> bool {
+        (unsafe { read_volatile((self.base + IDR) as *const u32) }) & (1 << self.n) != 0
+    }
+
     /// Open-drain (defaults to push-pull).
     pub fn open_drain(&self) {
         unsafe {

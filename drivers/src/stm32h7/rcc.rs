@@ -5,11 +5,19 @@ use core::ptr::{read_volatile, write_volatile};
 
 const RCC: usize = 0x5802_4400;
 
+pub const AHB1ENR: usize = RCC + 0xD8;
 pub const AHB2ENR: usize = RCC + 0xDC;
 pub const AHB4ENR: usize = RCC + 0xE0;
 pub const APB1LENR: usize = RCC + 0xE8;
 pub const APB2ENR: usize = RCC + 0xF0;
 pub const APB4ENR: usize = RCC + 0xF4;
+
+/// Backup-domain control (LSE, RTC clock source), owned by the RTC driver.
+pub const BDCR: usize = RCC + 0x70;
+/// LSI control/status.
+pub const CSR: usize = RCC + 0x74;
+/// Reset status: which reset brought the system up (IWDG, POR, pin, …).
+pub const RSR: usize = RCC + 0xD0;
 
 /// Set an enable bit and read it back (the readback orders the enable
 /// before the first peripheral register access).

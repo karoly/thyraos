@@ -15,7 +15,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_drivers::stm32h7::board_devices::{Button, Led};
-use thyra_drivers::stm32h7::pins::{pb, pc, pd, pi, pj};
+use thyra_drivers::stm32h7::pins::{pa, pb, pc, pd, pi, pj};
 use thyra_hal::dt::{button, led, MemRegion, MmioNode, UartNode};
 
 pub const APB1_HZ: u32 = 100_000_000;
@@ -94,6 +94,16 @@ pub const I2C4_SDA: thyra_hal::dt::PinRef = pd(13).af(4);
 
 /// True random number generator.
 pub const RNG: MmioNode = MmioNode { base: 0x4802_1800, irq: None, clock_hz: 48_000_000 };
+
+/// Arduino-header pin D5 = PA8, free by default and TIM1_CH1's pad
+/// (AF1): the PWM bench pin, self-measured by sampling the pad.
+pub const ARDUINO_D5_TIM1_CH1: thyra_hal::dt::PinRef = pa(8).af(1);
+
+/// DAC1_OUT1's fixed pad, PA4, routed nowhere on this board (not even
+/// the headers), so the DAC → ADC1 INP18 pad loopback needs no wiring.
+pub const DAC1_OUT1: thyra_hal::dt::PinRef = pa(4);
+/// The ADC1 channel sharing that pad.
+pub const DAC1_OUT1_ADC1_CH: u8 = 18;
 
 // ---- Owned devices ---------------------------------------------------------
 
