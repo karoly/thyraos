@@ -366,6 +366,107 @@ fn fdt() -> Option<thyra_fdt::Fdt<'static>> {
     thyra_kernel::dtb_addr().and_then(|a| unsafe { thyra_fdt::Fdt::from_addr(a) }.ok())
 }
 
+// ---- the working directory --------------------------------------------------
+
+const PATH_MAX: usize = 96;
+
+struct Cwd {
+    buf: [u8; PATH_MAX],
+    len: usize,
+}
+
+impl Cwd {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("/")
+    }
+}
+
+/// One per image: the console shell and the CM4's remote shell live in
+/// different images, so each gets its own.
+static CWD: Mutex<Cwd> = Mutex::new(Cwd { buf: [b'/'; PATH_MAX], len: 1 });
+
+/// Join `arg` onto the cwd (unless absolute) and normalize `.`, `..`
+/// and duplicate slashes. Invariant: starts with '/', no trailing
+/// slash except the root itself.
+fn resolve(arg: &str) -> Option<Cwd> {
+    let mut out = Cwd { buf: [0; PATH_MAX], len: 0 };
+    if arg.starts_with('/') {
+        out.buf[0] = b'/';
+        out.len = 1;
+    } else {
+        let cwd = CWD.lock();
+        out.buf[..cwd.len].copy_from_slice(&cwd.buf[..cwd.len]);
+        out.len = cwd.len;
+    }
+    for comp in arg.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        if comp == ".." {
+            while out.len > 1 && out.buf[out.len - 1] != b'/' {
+                out.len -= 1;
+            }
+            if out.len > 1 {
+                out.len -= 1; // drop the separator too, unless at root
+            }
+        } else {
+            if out.len > 1 {
+                if out.len + 1 > PATH_MAX {
+                    return None;
+                }
+                out.buf[out.len] = b'/';
+                out.len += 1;
+            }
+            if out.len + comp.len() > PATH_MAX {
+                return None;
+            }
+            out.buf[out.len..out.len + comp.len()].copy_from_slice(comp.as_bytes());
+            out.len += comp.len();
+        }
+    }
+    Some(out)
+}
+
+/// Is `path` something one can stand in? (The namespace roots, a tree
+/// node, a mounted volume's directory.)
+fn check_dir(path: &str) -> Result<(), &'static str> {
+    match path {
+        "/" | "/dev" | "/dt" | "/mnt" => Ok(()),
+        p if p.starts_with("/dev/") => Err("not a directory"),
+        p if p.starts_with("/dt/") => {
+            let fdt = fdt().ok_or("no device tree on this kernel")?;
+            match fdt.find(&p["/dt".len()..]) {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err("no such node"),
+                Err(_) => Err("malformed tree"),
+            }
+        }
+        p if p.starts_with("/mnt/") => {
+            match with_volume(p, |vol, inner| vol.list(inner, |_| ())) {
+                Err(msg) => Err(msg),
+                Ok(Err(thyra_fs::FsError::NotADirectory)) => Err("not a directory"),
+                Ok(Err(thyra_fs::FsError::NotFound)) => Err("no such directory"),
+                Ok(Err(_)) => Err("volume error"),
+                Ok(Ok(())) => Ok(()),
+            }
+        }
+        _ => Err("no such path"),
+    }
+}
+
+thyra_kernel::command!("cd", "cd [path]: change directory (.. and relative paths work)", |args| {
+    let target = args.trim();
+    let resolved = match resolve(if target.is_empty() { "/" } else { target }) {
+        Some(r) => r,
+        None => return kprintln!("cd: path too long"),
+    };
+    match check_dir(resolved.as_str()) {
+        Err(msg) => kprintln!("cd: {}: {msg}", resolved.as_str()),
+        Ok(()) => *CWD.lock() = resolved,
+    }
+});
+
+thyra_kernel::command!("pwd", "print the working directory", |_| {
+    kprintln!("{}", CWD.lock().as_str());
+});
+
 thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>", |args| {
     use thyra_kernel::dev;
     let dev = match args.trim() {
@@ -419,8 +520,10 @@ thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
 });
 
 thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
-    let path = args.trim();
-    let path = if path.is_empty() { "/" } else { path };
+    let Some(resolved) = resolve(args.trim()) else {
+        return kprintln!("ls: path too long");
+    };
+    let path = resolved.as_str();
     match path.trim_end_matches('/') {
         "" => {
             kprintln!("  dev/");
@@ -473,10 +576,13 @@ thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args|
 });
 
 thyra_kernel::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
-    let path = args.trim();
-    if path.is_empty() {
+    if args.trim().is_empty() {
         return kprintln!("usage: cat </dev/x | /dt/node | /mnt/vol/file>");
     }
+    let Some(resolved) = resolve(args.trim()) else {
+        return kprintln!("cat: path too long");
+    };
+    let path = resolved.as_str();
     if let Some(name) = path.strip_prefix("/dev/") {
         return match thyra_kernel::dev::by_name(name.trim_end_matches('/')) {
             Some(d) => kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info),
@@ -513,11 +619,14 @@ thyra_kernel::command!("cat", "cat <path>: a file, a device, a tree node", |args
     }
 });
 
-thyra_kernel::command!("fsum", "fsum /mnt/<vol>/<file>: FNV-1a checksum", |args| {
-    let path = args.trim();
-    if path.is_empty() {
+thyra_kernel::command!("fsum", "fsum <file>: FNV-1a checksum (under /mnt)", |args| {
+    if args.trim().is_empty() {
         return kprintln!("usage: fsum /mnt/<vol>/<file>");
     }
+    let Some(resolved) = resolve(args.trim()) else {
+        return kprintln!("fsum: path too long");
+    };
+    let path = resolved.as_str();
     let mut hash: u32 = 0x811C_9DC5;
     let mut bytes = 0usize;
     match with_volume(path, |vol, inner| {
