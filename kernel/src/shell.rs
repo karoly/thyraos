@@ -154,6 +154,18 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
             Some(cl) => cell(format_args!("{cl}")),
             None => cell(format_args!("-")),
         };
+        // A peer's state is reported from evidence, not the table: probe
+        // it (the hook actively queries over IPC) rather than printing a
+        // shrug for a core that may be answering queries right now.
+        let state = if this {
+            "running ThyraOS"
+        } else {
+            match peer_probe(c.id) {
+                Some(PeerState::Answering) => "online (answered probe)",
+                Some(PeerState::Silent) => "no answer to probe",
+                None => "-",
+            }
+        };
         kprintln!(
             "  {:<7} {:<11} {:>4}  {:>8}  {:>7}  {}",
             c.name,
@@ -161,7 +173,7 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
             nominal.as_str(),
             measured.as_str(),
             cluster.as_str(),
-            if this { "running ThyraOS" } else { "-" }
+            state
         );
     }
     if measured_khz == 0 {
@@ -259,6 +271,37 @@ pub const HISTORY: usize = 5;
 const LINE_MAX: usize = 128;
 
 // ---- tab completion --------------------------------------------------------
+
+/// What probing a peer core learned (see [`set_peer_probe`]): it
+/// answered a live query just now, or it did not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PeerState {
+    Answering,
+    Silent,
+}
+
+/// A peer-liveness probe: actively ask the given core whether it is
+/// alive (however the platform's IPC does that); `None` when this
+/// image has no way to ask. Installed by whoever owns the cross-core
+/// channels, so `lscore` reports evidence instead of shrugging.
+pub type PeerProbe = fn(core_id: u8) -> Option<PeerState>;
+
+static PEER_PROBE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_peer_probe(f: PeerProbe) {
+    PEER_PROBE.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn peer_probe(core_id: u8) -> Option<PeerState> {
+    match PEER_PROBE.load(core::sync::atomic::Ordering::Acquire) {
+        0 => None,
+        raw => {
+            // SAFETY: stored from a valid `PeerProbe` in `set_peer_probe`.
+            let f = unsafe { core::mem::transmute::<usize, PeerProbe>(raw) };
+            f(core_id)
+        }
+    }
+}
 
 /// A completion source: called with the whole line and the word being
 /// completed (the text after the last space); calls `emit` once per

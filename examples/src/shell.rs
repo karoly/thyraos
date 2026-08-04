@@ -37,6 +37,36 @@ fn chan_init(_: usize) {
     psq.reset();
     psr.reset();
     crate::comm::key_channel().reset();
+    // lscore's peer state comes from asking, not from the core table.
+    thyra_kernel::shell::set_peer_probe(probe_peer);
+}
+
+/// Ask the peer for its thread table and report only whether it
+/// answered: `lscore`'s evidence, gathered the way `psall` gathers its
+/// rows. Only the console core owns the query direction.
+fn probe_peer(_core: u8) -> Option<thyra_kernel::shell::PeerState> {
+    use thyra_kernel::shell::PeerState;
+    if ipc::shared_region().is_none() || task::current_core().0 != 0 {
+        return None;
+    }
+    let (psq, psr) = ps_channels();
+    while psr.try_recv().is_some() {}
+    if psq.try_send(PsRequest { _pad: 0 }).is_err() {
+        return Some(PeerState::Silent);
+    }
+    match psr.recv_timeout(100) {
+        None => Some(PeerState::Silent),
+        Some(mut e) => {
+            // Drain the full response so the next psall starts clean.
+            while e.last == 0 {
+                match psr.recv_timeout(100) {
+                    Some(next) => e = next,
+                    None => break,
+                }
+            }
+            Some(PeerState::Answering)
+        }
+    }
 }
 
 /// Remote shell server: a full shell session on the peer core, fed by the
