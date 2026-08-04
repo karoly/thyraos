@@ -16,6 +16,12 @@ use thyra_drivers::stm32h7::board_devices::{Button, Led};
 
 include!(concat!(env!("OUT_DIR"), "/board_dt.rs"));
 
+/// The same tree as a flattened device tree blob, compiled from
+/// board.dts alongside the consts above. Platforms hand its address to
+/// the kernel as `BootInfo::dtb`, so `dt` and the `/dt` namespace show
+/// this board exactly the way a firmware-passed tree would.
+pub const DTB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/board.dtb"));
+
 // ---- Owned devices ---------------------------------------------------------
 
 static LEDS_TAKEN: AtomicU32 = AtomicU32::new(0);

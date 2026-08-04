@@ -11,6 +11,7 @@
 pub use thyra_macros::task;
 
 pub mod console;
+pub mod dev;
 pub mod ipc;
 pub mod irq;
 pub mod sched;

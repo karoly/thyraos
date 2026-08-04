@@ -48,6 +48,13 @@ Principles, learned the hard way on the H745:
   chainload fallback. Still ahead: migrating the remaining boards'
   consts to dts, and `compatible`-based driver binding via a
   linker-section registry, the same trick `#[task]` uses.
+- Device model: `kernel::dev`, the registry of what actually came up
+  (name, class, block ops as plain fns; no alloc). Subsystems ask for
+  a class, not a driver: `mount` takes the first block device. The
+  shell's `ls`/`cat`/`fsum` walk one path tree over the three layers:
+  `/dev` (registry), `/dt` (device tree; the DISCO embeds an FDT
+  compiled from its board.dts, so the view matches firmware-passed
+  trees), `/mnt` (mounted volumes, `mount`/`umount`).
 
 ## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
 

@@ -195,6 +195,9 @@ dependencies = [
 [[package]]
 name = "thyra-dtc"
 version = "0.1.0"
+dependencies = [
+ "thyra-fdt",
+]
 
 [[package]]
 name = "thyra-examples"

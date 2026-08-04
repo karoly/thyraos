@@ -299,6 +299,255 @@ fn print_prop(data: &[u8]) {
     kprint!("[{} bytes]", data.len());
 }
 
+// ---- the path tree: /dev, /dt, /mnt ----------------------------------------
+//
+// One namespace over the three layers: /dev is the device registry
+// (what came up), /dt the device tree (what exists, firmware-passed
+// or embedded, same view), /mnt the mounted volumes. `ls`, `cat` and
+// `fsum` dispatch on the first path component; boards contribute by
+// registering devices, nothing here names a driver.
+
+/// A registry block device as a `thyra-fs` disk.
+#[derive(Clone, Copy)]
+struct RegistryDisk(&'static thyra_kernel::dev::BlockOps);
+
+impl thyra_hal::BlockDevice for RegistryDisk {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
+        (self.0.read)(lba, buf)
+    }
+    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
+        (self.0.write)(lba, buf)
+    }
+}
+
+struct MountEntry {
+    name: [u8; 12],
+    name_len: usize,
+    vol: thyra_fs::Volume<RegistryDisk>,
+}
+
+impl MountEntry {
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
+    }
+}
+
+static MOUNT_TABLE: Mutex<[Option<MountEntry>; 2]> = Mutex::new([None, None]);
+
+/// Drop every mount (mkfs calls this: a stale mount would read the
+/// old world). Unused on boards without a formatter, hence the allow.
+#[allow(dead_code)]
+fn unmount_all() {
+    *MOUNT_TABLE.lock() = [None, None];
+}
+
+/// Split "/mnt/<name>/rest" and run `f` on that mounted volume.
+fn with_volume<R>(
+    path: &str,
+    f: impl FnOnce(&mut thyra_fs::Volume<RegistryDisk>, &str) -> R,
+) -> Result<R, &'static str> {
+    let rest = path.strip_prefix("/mnt/").ok_or("not under /mnt")?;
+    let (name, inner) = match rest.split_once('/') {
+        Some((n, i)) => (n, i),
+        None => (rest, ""),
+    };
+    let mut table = MOUNT_TABLE.lock();
+    let entry = table
+        .iter_mut()
+        .flatten()
+        .find(|e| e.name() == name)
+        .ok_or("no such mount (try `mount`)")?;
+    Ok(f(&mut entry.vol, inner))
+}
+
+fn fdt() -> Option<thyra_fdt::Fdt<'static>> {
+    // SAFETY: the address came from the boot register or the embedded
+    // blob; from_addr validates the header before trusting any of it.
+    thyra_kernel::dtb_addr().and_then(|a| unsafe { thyra_fdt::Fdt::from_addr(a) }.ok())
+}
+
+thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>", |args| {
+    use thyra_kernel::dev;
+    let dev = match args.trim() {
+        "" => dev::first(dev::Class::Block),
+        name => dev::by_name(name),
+    };
+    let Some(dev) = dev else {
+        return kprintln!("no such block device (see `ls /dev`)");
+    };
+    let Some(ops) = dev.block else {
+        return kprintln!("{}: not a block device", dev.name);
+    };
+    let mut table = MOUNT_TABLE.lock();
+    if table.iter().flatten().any(|e| e.name() == dev.name) {
+        return kprintln!("{} is already mounted at /mnt/{}", dev.name, dev.name);
+    }
+    let Some(slot) = table.iter_mut().find(|s| s.is_none()) else {
+        return kprintln!("mount table full");
+    };
+    match thyra_fs::Volume::mount(RegistryDisk(ops)) {
+        Err(e) => kprintln!("mount {}: {e:?}", dev.name),
+        Ok(vol) => {
+            let mut name = [0u8; 12];
+            let len = dev.name.len().min(12);
+            name[..len].copy_from_slice(&dev.name.as_bytes()[..len]);
+            kprintln!(
+                "mounted {} '{}' at /mnt/{} ({} KiB clusters)",
+                match vol.kind() {
+                    thyra_fs::FatKind::Fat16 => "FAT16",
+                    thyra_fs::FatKind::Fat32 => "FAT32",
+                },
+                vol.label(),
+                dev.name,
+                vol.cluster_bytes() / 1024
+            );
+            *slot = Some(MountEntry { name, name_len: len, vol });
+        }
+    }
+});
+
+thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
+    let name = args.trim();
+    let mut table = MOUNT_TABLE.lock();
+    match table.iter_mut().find(|e| e.as_ref().is_some_and(|e| e.name() == name)) {
+        Some(slot) => {
+            *slot = None;
+            kprintln!("unmounted /mnt/{name}");
+        }
+        None => kprintln!("no such mount"),
+    }
+});
+
+thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
+    let path = args.trim();
+    let path = if path.is_empty() { "/" } else { path };
+    match path.trim_end_matches('/') {
+        "" => {
+            kprintln!("  dev/");
+            kprintln!("  dt/");
+            kprintln!("  mnt/");
+        }
+        "/dev" => {
+            let mut n = 0;
+            thyra_kernel::dev::for_each(|d| {
+                kprintln!("  {:<10} {:<8} {}", d.name, d.class.as_str(), d.info);
+                n += 1;
+            });
+            if n == 0 {
+                kprintln!("  (no devices registered on this core)");
+            }
+        }
+        "/mnt" => {
+            let table = MOUNT_TABLE.lock();
+            let mut n = 0;
+            for e in table.iter().flatten() {
+                kprintln!("  {}/", e.name());
+                n += 1;
+            }
+            if n == 0 {
+                kprintln!("  (nothing mounted; try `mount`)");
+            }
+        }
+        p if p == "/dt" || p.starts_with("/dt/") => {
+            let Some(fdt) = fdt() else {
+                return kprintln!("no device tree on this kernel");
+            };
+            let node = p.strip_prefix("/dt").unwrap_or("/");
+            if let Err(e) = dt_ls(&fdt, if node.is_empty() { "/" } else { node }) {
+                kprintln!("ls: malformed tree ({e:?})");
+            }
+        }
+        p if p.starts_with("/mnt/") => {
+            match with_volume(p, |vol, inner| {
+                vol.list(inner, |e| {
+                    kprintln!("  {:>9}  {}{}", e.size, e.name(), if e.is_dir { "/" } else { "" });
+                })
+            }) {
+                Err(msg) => kprintln!("ls: {msg}"),
+                Ok(Err(e)) => kprintln!("ls: {e:?}"),
+                Ok(Ok(())) => {}
+            }
+        }
+        _ => kprintln!("ls: no such path (try /, /dev, /dt, /mnt)"),
+    }
+});
+
+thyra_kernel::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
+    let path = args.trim();
+    if path.is_empty() {
+        return kprintln!("usage: cat </dev/x | /dt/node | /mnt/vol/file>");
+    }
+    if let Some(name) = path.strip_prefix("/dev/") {
+        return match thyra_kernel::dev::by_name(name.trim_end_matches('/')) {
+            Some(d) => kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info),
+            None => kprintln!("cat: no such device"),
+        };
+    }
+    if let Some(node) = path.strip_prefix("/dt") {
+        let Some(fdt) = fdt() else {
+            return kprintln!("no device tree on this kernel");
+        };
+        let node = if node.is_empty() { "/" } else { node };
+        if let Err(e) = dt_cat(&fdt, node) {
+            kprintln!("cat: malformed tree ({e:?})");
+        }
+        return;
+    }
+    const CAP: usize = 4096;
+    let mut shown = 0usize;
+    match with_volume(path, |vol, inner| {
+        vol.read_with(inner, |chunk| {
+            let take = chunk.len().min(CAP - shown);
+            print_bytes(&chunk[..take]);
+            shown += take;
+            shown < CAP
+        })
+    }) {
+        Err(msg) => kprintln!("cat: {msg}"),
+        Ok(Err(e)) => kprintln!("cat: {e:?}"),
+        Ok(Ok(size)) => {
+            if (size as usize) > shown {
+                kprintln!("... ({size} bytes total, first {shown} shown)");
+            }
+        }
+    }
+});
+
+thyra_kernel::command!("fsum", "fsum /mnt/<vol>/<file>: FNV-1a checksum", |args| {
+    let path = args.trim();
+    if path.is_empty() {
+        return kprintln!("usage: fsum /mnt/<vol>/<file>");
+    }
+    let mut hash: u32 = 0x811C_9DC5;
+    let mut bytes = 0usize;
+    match with_volume(path, |vol, inner| {
+        vol.read_with(inner, |chunk| {
+            for &b in chunk {
+                hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
+            }
+            bytes += chunk.len();
+            true
+        })
+    }) {
+        Err(msg) => kprintln!("fsum: {msg}"),
+        Ok(Err(e)) => kprintln!("fsum: {e:?}"),
+        Ok(Ok(size)) => kprintln!("fnv1a {hash:#010x}, {bytes} bytes (dir says {size})"),
+    }
+});
+
+/// Print file bytes: text passes through, anything else shows as '.'
+/// (the console is not the place for raw binary).
+fn print_bytes(chunk: &[u8]) {
+    for &b in chunk {
+        match b {
+            b'\n' => kprintln!(""),
+            b'\r' => {}
+            0x20..=0x7E | b'\t' => kprint!("{}", b as char),
+            _ => kprint!("."),
+        }
+    }
+}
+
 // ---- RTD1619B (XpressReal T3) driver test bench ----------------------------
 
 #[cfg(feature = "rtd16xx-bench")]
@@ -840,15 +1089,70 @@ mod hw {
         }
     }
 
-    // ---- filesystem (thyra-fs over the eMMC) -------------------------------
+    // ---- device registration + mkfs ----------------------------------------
 
-    static VOLUME: Mutex<Option<thyra_fs::Volume<sdmmc::Emmc>>> = Mutex::new(None);
+    /// The registry's handle: lazily brought up, dropped on error so
+    /// the next operation re-initializes (which includes the IP reset).
+    static EMMC_DEV: Mutex<Option<sdmmc::Emmc>> = Mutex::new(None);
+
+    fn emmc_op<R>(
+        f: impl FnOnce(&mut sdmmc::Emmc) -> Result<R, sdmmc::Error>,
+    ) -> Result<R, thyra_hal::BusError> {
+        let mut guard = EMMC_DEV.lock();
+        if guard.is_none() {
+            *guard = Some(emmc_up().map_err(|_| thyra_hal::BusError::Timeout)?.0);
+        }
+        let r = f(guard.as_mut().unwrap()).map_err(|_| thyra_hal::BusError::Timeout);
+        if r.is_err() {
+            *guard = None;
+        }
+        r
+    }
+
+    fn emmc_read(lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
+        emmc_op(|m| m.read_block(lba, buf))
+    }
+
+    fn emmc_write(lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
+        emmc_op(|m| m.write_block(lba, buf))
+    }
+
+    static EMMC_OPS: thyra_kernel::dev::BlockOps =
+        thyra_kernel::dev::BlockOps { read: emmc_read, write: emmc_write };
+    static EMMC_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
+        name: "emmc0",
+        class: thyra_kernel::dev::Class::Block,
+        info: "4 GB eMMC on SDMMC1 (1-bit, 25 MHz)",
+        block: Some(&EMMC_OPS),
+    };
+    static CONSOLE_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
+        name: "console",
+        class: thyra_kernel::dev::Class::Console,
+        info: "USART3 via ST-LINK VCP, 460800 8N1",
+        block: None,
+    };
+    static RNG_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
+        name: "rng0",
+        class: thyra_kernel::dev::Class::Rng,
+        info: "true random number generator",
+        block: None,
+    };
+
+    /// One-shot: put this board's devices in the registry, then exit.
+    #[task(name = "devreg", prio = 1, stack = 2048, on = Placement::core(0))]
+    fn devreg(_: usize) {
+        for d in [&EMMC_DEVICE, &CONSOLE_DEVICE, &RNG_DEVICE] {
+            if !thyra_kernel::dev::register(d) {
+                kprintln!("devreg: could not register {}", d.name);
+            }
+        }
+    }
 
     thyra_kernel::command!("mkfs", "mkfs yes: write the demo FAT16 volume (DESTROYS the eMMC)", |args| {
         if args.trim() != "yes" {
             return kprintln!("this overwrites the eMMC. `mkfs yes` if you mean it");
         }
-        *VOLUME.lock() = None; // a stale mount would read the old world
+        super::unmount_all(); // a stale mount would read the old world
         let (mut mmc, _) = match emmc_up() {
             Err(e) => return kprintln!("emmc: init failed ({e:?})"),
             Ok(x) => x,
@@ -858,104 +1162,6 @@ mod hw {
             Ok(()) => kprintln!("FAT16 demo volume written; `mount` to use it"),
         }
     });
-
-    thyra_kernel::command!("mount", "mount the eMMC's FAT volume", |_| {
-        let (mmc, _) = match emmc_up() {
-            Err(e) => return kprintln!("emmc: init failed ({e:?})"),
-            Ok(x) => x,
-        };
-        match thyra_fs::Volume::mount(mmc) {
-            Err(e) => kprintln!("mount: {e:?}"),
-            Ok(v) => {
-                kprintln!(
-                    "mounted {} '{}', {} KiB clusters",
-                    match v.kind() {
-                        thyra_fs::FatKind::Fat16 => "FAT16",
-                        thyra_fs::FatKind::Fat32 => "FAT32",
-                    },
-                    v.label(),
-                    v.cluster_bytes() / 1024
-                );
-                *VOLUME.lock() = Some(v);
-            }
-        }
-    });
-
-    thyra_kernel::command!("ls", "ls [path]: list a directory", |args| {
-        let mut vol = VOLUME.lock();
-        let Some(v) = vol.as_mut() else {
-            return kprintln!("nothing mounted (try `mount`)");
-        };
-        let path = if args.trim().is_empty() { "/" } else { args.trim() };
-        match v.list(path, |e| {
-            kprintln!("  {:>9}  {}{}", e.size, e.name(), if e.is_dir { "/" } else { "" });
-        }) {
-            Ok(()) => {}
-            Err(e) => kprintln!("ls: {e:?}"),
-        }
-    });
-
-    thyra_kernel::command!("cat", "cat <path>: print a file (first 4 KiB)", |args| {
-        let path = args.trim();
-        if path.is_empty() {
-            return kprintln!("usage: cat <path>");
-        }
-        let mut vol = VOLUME.lock();
-        let Some(v) = vol.as_mut() else {
-            return kprintln!("nothing mounted (try `mount`)");
-        };
-        const CAP: usize = 4096;
-        let mut shown = 0usize;
-        match v.read_with(path, |chunk| {
-            let take = chunk.len().min(CAP - shown);
-            print_bytes(&chunk[..take]);
-            shown += take;
-            shown < CAP
-        }) {
-            Err(e) => kprintln!("cat: {e:?}"),
-            Ok(size) => {
-                if (size as usize) > shown {
-                    kprintln!("... ({size} bytes total, first {shown} shown)");
-                }
-            }
-        }
-    });
-
-    thyra_kernel::command!("fsum", "fsum <path>: FNV-1a checksum of a whole file", |args| {
-        let path = args.trim();
-        if path.is_empty() {
-            return kprintln!("usage: fsum <path>");
-        }
-        let mut vol = VOLUME.lock();
-        let Some(v) = vol.as_mut() else {
-            return kprintln!("nothing mounted (try `mount`)");
-        };
-        let mut hash: u32 = 0x811C_9DC5;
-        let mut bytes = 0usize;
-        match v.read_with(path, |chunk| {
-            for &b in chunk {
-                hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
-            }
-            bytes += chunk.len();
-            true
-        }) {
-            Err(e) => kprintln!("fsum: {e:?}"),
-            Ok(size) => kprintln!("fnv1a {hash:#010x}, {bytes} bytes (dir says {size})"),
-        }
-    });
-
-    /// Print file bytes: text passes through, anything else shows as '.'
-    /// (the console is not the place for raw binary).
-    fn print_bytes(chunk: &[u8]) {
-        for &b in chunk {
-            match b {
-                b'\n' => kprintln!(""),
-                b'\r' => {}
-                0x20..=0x7E | b'\t' => kprint!("{}", b as char),
-                _ => kprint!("."),
-            }
-        }
-    }
 
     thyra_kernel::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
         static ROUTED: AtomicBool = AtomicBool::new(false);

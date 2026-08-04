@@ -101,3 +101,51 @@ fn value_shapes_roundtrip() {
     assert_eq!(root.cells("a"), Some(&[1, 16, 3][..]));
     assert_eq!(root.prop("c"), Some(&Value::Empty));
 }
+
+/// dts -> DTB -> thyra-fdt: two independent implementations must agree
+/// on the tree.
+#[test]
+fn dtb_roundtrip_via_kernel_parser() {
+    let root = parse(MINI).unwrap();
+    let blob = crate::dtb::to_dtb(&root).unwrap();
+    let fdt = thyra_fdt::Fdt::new(&blob).unwrap();
+    let froot = fdt.root().unwrap();
+    assert_eq!(froot.prop_str("model").unwrap(), Some("test-board"));
+
+    let serial = fdt.find("/serial@1000").unwrap().expect("serial node");
+    let mut regs = Vec::new();
+    serial.reg(1, 1, |a, s| {
+        regs.push((a, s));
+        true
+    })
+    .unwrap();
+    assert_eq!(regs, [(0x1000, 0x400)]);
+    assert!(serial
+        .prop_str_list_contains("compatible", "st,stm32-usart")
+        .unwrap());
+    assert_eq!(
+        serial.prop_str("thyra,export").unwrap(),
+        Some("CONSOLE")
+    );
+
+    let led1 = fdt.find("/leds/led-1").unwrap().expect("led-1");
+    assert_eq!(led1.prop_str("gpios").unwrap(), Some("PJ2"));
+    assert_eq!(led1.prop("active-low").unwrap().map(|d| d.len()), Some(0));
+
+    // Every node survives, none invented.
+    let mut count = 0;
+    fdt.walk(|_, _| {
+        count += 1;
+        true
+    })
+    .unwrap();
+    // root + serial + leds(3) + memory-map(2) + cpus(3) + pins +
+    // constants-u32 + shared = 13.
+    assert_eq!(count, 13, "node count");
+}
+
+#[test]
+fn dtb_rejects_wide_cells() {
+    let root = parse("/ { x = <0x100000000>; };").unwrap();
+    assert!(crate::dtb::to_dtb(&root).is_err());
+}

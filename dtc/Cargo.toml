@@ -4,3 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+# The round-trip proof: what this crate serializes, the kernel's own
+# FDT parser must walk.
+thyra-fdt = { path = "../fdt" }

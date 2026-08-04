@@ -171,7 +171,7 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",
         platform: "stm32h745i-disco/cm7",
-        dtb: 0,
+        dtb: board::DTB.as_ptr() as usize,
         irq_init,
         idle: thyra_arch_armv7em::wait_for_interrupt,
         park: thyra_arch_armv7em::park,

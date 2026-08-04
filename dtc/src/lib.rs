@@ -14,6 +14,7 @@
 //! [`codegen`].
 
 pub mod codegen;
+pub mod dtb;
 
 #[derive(Debug, PartialEq)]
 pub enum Value {

@@ -288,8 +288,13 @@ of any `drivers/src/stm32h7` module (plain MMIO, RCC helper,
 `thyra_hal` traits, `kernel::irq` for interrupts). The shell doubles as
 the driver test bench: `temp`, `now`, `i2cscan`, `crc`, `dmatest`,
 `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`,
-`flashid`, and the filesystem set (`mkfs`, `mount`, `ls`, `cat`,
-`fsum`).
+`flashid`, and the path tree: `ls`/`cat`/`fsum` walk one namespace
+where `/dev` is the device registry (what came up), `/dt` the device
+tree (what exists), and `/mnt` the mounted volumes
+(`mount`/`umount`/`mkfs`). On the DISCO, `/dt` walks the FDT compiled
+from its own `board.dts`, the very tree its consts were generated
+from; on QEMU it walks the firmware-passed one. Same view, both
+sources.
 
 ## Flashing mechanics (DISCO)
 
