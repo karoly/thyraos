@@ -207,6 +207,33 @@ pub unsafe fn context_switch(save: *mut *mut u8, load: *mut u8) {
 /// No MPU/MMU protection wired yet on this port.
 pub fn protect_stack(_slot: usize, _base: *mut u8) {}
 
+/// Registered IRQ handlers, indexed by GIC intid (SGIs and PPIs are
+/// 0..31, SPIs from 32). Same one-slot-per-line model as armv7em.
+const MAX_INTID: usize = 160;
+#[allow(clippy::declare_interior_mutable_const)]
+static HANDLERS: [core::sync::atomic::AtomicUsize; MAX_INTID] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_INTID];
+
+pub fn irq_register(intid: usize, handler: fn()) {
+    if intid >= MAX_INTID {
+        return;
+    }
+    HANDLERS[intid].store(handler as usize, Ordering::Release);
+    gic().enable(intid as u32);
+}
+
+/// Pend a software-generated interrupt at THIS core (GICD_SGIR,
+/// target-list filter 0b10 = requesting CPU only). The suite's
+/// interrupt-latency probe on A-class parts.
+pub fn sgi_self(intid: u32) {
+    let gicd = GICD.load(Ordering::Relaxed);
+    if gicd != 0 {
+        unsafe {
+            core::ptr::write_volatile((gicd + 0xF00) as *mut u32, (2 << 24) | (intid & 0xF));
+        }
+    }
+}
+
 #[no_mangle]
 extern "C" fn armv7a_irq_handler() {
     let gic = gic();
@@ -216,8 +243,17 @@ extern "C" fn armv7a_irq_handler() {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
-        kprintln!("\nspurious IRQ, intid {intid} with no handler; masking it");
-        gic.disable(intid);
+        match (intid as usize) < MAX_INTID {
+            true => match HANDLERS[intid as usize].load(Ordering::Acquire) {
+                0 => {
+                    kprintln!("\nspurious IRQ, intid {intid} with no handler; masking it");
+                    gic.disable(intid);
+                }
+                // SAFETY: stored from a valid fn in `irq_register`.
+                raw => unsafe { core::mem::transmute::<usize, fn()>(raw)() },
+            },
+            false => gic.disable(intid),
+        }
     }
     if intid < SPURIOUS {
         gic.eoi(iar);

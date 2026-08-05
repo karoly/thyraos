@@ -1,0 +1,84 @@
+# The built-in shell
+
+The interactive console (kernel feature `shell`). It exists to make
+every kernel and driver claim provable from a serial port: if a feature
+cannot be demonstrated through a command, it is not considered done.
+
+## Line editing
+
+History (up/down), backspace, and tab completion: command names
+complete natively; arguments complete through a pluggable completer
+(`shell::set_completer`), which the examples wire to the path tree so
+`cat /mnt/em<TAB>` works. `exit` closes the session (the next byte
+reopens it); after 60 s of console silence the next keystroke first
+prints a greeting banner with a system summary.
+
+## Registering commands
+
+Any crate adds commands with no registration list:
+
+```rust
+thyra_kernel::command!("mycmd", "one-line help", |args| {
+    kprintln!("got: {args}");
+});
+```
+
+The macro places an entry in the `.thyra_commands` linker section; the
+shell walks the section. `help` lists everything present in the image.
+
+## Built-ins (kernel)
+
+| command | does |
+| --- | --- |
+| `help` | list every command in this image |
+| `ps` / `free` | thread table / stack high-water marks |
+| `uptime`, `ticks` | time since boot |
+| `lscore` / `lsmem` | cores (with **measured** clock, peers probed live) / memory map |
+| `kill <id>` | terminate a thread (idle is protected) |
+| `reboot` | reset via the platform hook (on an AMP secondary: restart just that core's image) |
+| `overflow` | sacrificial thread overflows its stack into the MPU guard; the kernel survives |
+| `heartbeat`, `echo` | tick liveness, argument echo |
+
+## The path tree (examples shell)
+
+Devices and filesystems present as a tree: `ls`, `cat`, `cd`, `pwd`,
+`fsum` (FNV-1a checksum), `mount`/`umount`.
+
+- `/dev`: registered devices (block, console, rng) with one-line info.
+- `/dt`: the firmware-passed device tree; `cat` prints properties.
+- `/mnt/<vol>`: mounted FAT16/32 volumes.
+
+**Programs on disk are commands**: an unrecognized word resolves
+against the current directory under `/mnt`; a `.tapp` found there is
+loaded, relocated, and run. Trailing `&` backgrounds it; daemons
+(self-declared in the app header) never hold the console; `kill` stops
+them. `top` is such a program: a full-screen monitor showing every
+core with cluster, load, and thread table.
+
+## Multi-core commands (AMP boards)
+
+| command | does |
+| --- | --- |
+| `psall` | thread tables of every core (peers answer over shared-memory channels) |
+| `connect` | interactive shell ON the peer core (`exit` or ctrl-d returns) |
+| `core [start\|stop\|restart]` | peer lifecycle through the boot gate |
+| `spawn /mnt/<vol>/<app>` | run a loadable app ON the peer (streamed to its loader) |
+| `rkill <id>` | kill a peer thread by its `psall` row |
+| `prime <n>` | ask the worker core to compute (round-trip demo) |
+
+## Validation and measurement
+
+| command | does |
+| --- | --- |
+| `suite` | run all 64 validation cases (see [testing.md](testing.md)); `suite soak` runs a 60 s soak |
+| `memlat <hex-addr> <hex-len>` | dependent-read memory latency in cycles per access (writes to the region) |
+| `ptest` | quick self-test of every kernel primitive |
+| `app` / `apprun` | ABI-table proof app / run an embedded loadable app |
+
+## Driver benches (per board)
+
+Board-specific commands prove drivers on silicon: the DISCO's
+(`temp`, `i2cscan`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`,
+`sdinfo`, `sdread`, `flashid`, `dmatest`, `crc`, `mkfs`), the XMC's
+(`temp`, `now`, `crc`, `sdprobe`, `sddiag`), and the LED/button
+commands shared by every board that declares devices (`led`, `button`).

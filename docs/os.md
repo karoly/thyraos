@@ -1,0 +1,199 @@
+# The OS itself
+
+How ThyraOS is put together: the kernel/arch/board layering, the
+boot contract, multi-core control, and what porting actually costs.
+
+## Architecture notes
+
+- **Kernel/arch split**: the kernel is arch-agnostic; each `arch/*` crate
+  supplies boot, vectors, timer, and a bundled `SCHED_API` (context switch,
+  IRQ masking, stack frames) consumed via `BootInfo`.
+- **Two context-switch models** behind one scheduler: direct stack swap
+  (aarch64/riscv64, switching inside the IRQ handler tail) and deferred
+  PendSV (Cortex-M). Blocking primitives follow a "mark, schedule, retry
+  outside the critical section" contract so both models behave identically.
+- **Every vector has a real handler.** No architecture leaves a slot in a
+  silent `loop {}`: ARMv7E-M reports unexpected exceptions by name (and
+  takes MemManage/Bus/Usage faults as themselves rather than escalating);
+  aarch64 names its 16 vector-table entries; riscv64 decodes `scause` into
+  a readable cause. An interrupt with no registered handler is reported
+  **and masked**: one diagnostic beats a livelock. CPU policy (VTOR, CCR)
+  is established in the first statement of `kmain`, because "whichever
+  code runs first" is not a dependency worth having.
+- **Fault containment (Cortex-M)**: every task stack has a 256-byte
+  no-access MPU guard; MemManage/HardFault handlers run on a dedicated
+  stack (a guard-hit SP could lock the core otherwise) and recover by
+  rewriting the faulting thread's stacked PC into the thread-exit path;
+  the offender dies reported and reaped, everything else keeps running.
+  Try `overflow` in the shell.
+- **Cross-core contract**: everything inter-core (log ring, channels,
+  doorbells, the remote shell) bottoms out on some mutually addressable
+  RAM. Single-kernel targets degrade gracefully at runtime (peer features
+  report their absence; cost: one unused task stack, since compile-time
+  capability gating is the known, deferred fix). Multicore chips WITHOUT
+  shared RAM would need the channel transport reimplemented over their
+  hardware mailbox, deliberately deferred until such a chip exists here;
+  everything above `send`/`recv` is already transport-agnostic.
+- **Dual-core AMP (STM32H745)**: each core boots its own kernel image
+  (CM7 = flash bank 1, CM4 = bank 2, flashed together). They share SRAM3
+  (MPU-mapped non-cacheable): a log ring gives both kernels one console,
+  typed `Channel`s carry application traffic, EXTI software-interrupt
+  lines 0/1 are the wake doorbells, and the boot handshake sequences
+  clock publication before the CM4 configures its timers.
+- **Clocks (H745)**: 64 MHz HSI boot → 400 MHz CM7 / 200 MHz CM4 via PLL1
+  at VOS1 (direct SMPS), flash wait states, I+D caches. Every wait is
+  bounded and falls back to HSI rather than hanging.
+
+## Boards and the device tree
+
+Hardware is described **once, as data**, and for the DISCO that data
+now lives in a `.dts` file: `bsp/stm32h745i-disco/board.dts` is the
+single source of the board's wiring, compiled by `dtc/` from the board
+crate's `build.rs` into the same named consts the crate always
+exported. A typo'd tree fails the build, never the boot; the crate
+keeps only the behavioral layer (`take_*` ownership). Remaining boards
+still declare consts by hand and can migrate the same way.
+
+- `hal::dt` is the vendor-neutral vocabulary: `UartNode`, `PinRef`
+  (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with
+  `const` builders (`led(..)`, `button(..).active_low()`).
+- Vendor pin dialects live with the vendor drivers:
+  `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)`: the
+  names the datasheet uses. A future SoC adds its own dialect (e.g. flat
+  `gpio(17)` for the RTD1619B); all produce the same neutral `PinRef`.
+- `bsp/<name>/board` is the board: device-tree consts (`CONSOLE`,
+  `SHARED_SRAM` + layout offsets) and device tables named by
+  **silkscreen label** (`LED_NAMES = ["LD6", "LD7"]`), never by colour
+  (which no one can verify from code), plus **owned device singletons**:
+  `take_led(i) -> Option<Led>` enforces single ownership, and the
+  returned types are behavioral (`Led::toggle()` knows its polarity,
+  `Button::wait_press()` hides the whole EXTI → NVIC → semaphore chain).
+- On Cortex-A targets the plan is to parse the bootloader's flattened
+  device tree (`BootInfo::dtb`) into the *same* nodes at runtime, so
+  drivers never know where a node came from.
+
+### Which board is used, and adding a new one
+
+**The image crate is the board choice.** Each image's `Cargo.toml`
+(e.g. `bsp/stm32h745i-disco/cm7/`) selects its board on the
+`bsp/current` facade:
+
+```toml
+board-current = { path = "../../current", features = ["stm32h745i-disco"] }
+```
+
+Examples and libraries write `use board_current as board;` and never name
+a concrete board; cargo feature unification carries the platform's
+selection through the whole graph. To bring up a new board:
+
+1. Write `bsp/my-board/board/` (device tree + `take_*` singletons; the
+   board contract is documented in `bsp/current/src/lib.rs`).
+2. Register it in `bsp/current` (an optional dependency + feature).
+3. Write its image crate under `bsp/my-board/` (linker script, clocks,
+   console glue) and point its `board-current` feature at your board.
+
+The examples are untouched, not even their `Cargo.toml`.
+
+## AMP core control (all cores under the RTOS)
+
+On AMP parts every core runs its own kernel instance from one source
+tree, and the console core can do to a peer what it can do to itself:
+
+- **Boot gate**: the secondary image holds in its startup until the
+  primary writes a magic word into shared SRAM (offsets declared in the
+  board's dts). `core stop` closes the gate and soft-restarts the peer
+  into it; `core start` reopens it; `core restart` cycles a fresh
+  kernel. The soft restart undoes everything a hardware reset would
+  (MPU regions, NVIC enables and pendings, PendSV/SysTick pendings,
+  CONTROL/PRIMASK); each item on that list was a silicon-found bug.
+- **Control channel**: a versioned request/reply protocol in shared
+  memory (restart, kill, spawn). Version mismatches are refused;
+  servers drain stale requests at boot; senders are bounded so a dead
+  peer can never wedge the console.
+- **Remote spawn**: `spawn /mnt/<vol>/<app>` streams a `.tapp` over the
+  channel into the peer's own loader (the peer picks the address; the
+  sender never knows its memory map). `rkill <id>` kills by `psall` row.
+
+## Porting notes (what a new vendor actually costs)
+
+The XMC4700 port needed **zero kernel changes**: a driver family
+(`drivers/src/xmc4`: SCU, GPIO/IOCR, USIC-UART), a board crate, a
+platform crate, plus one NVIC-table size bump. What it *did* teach, all
+now encoded in the tree:
+
+- **Never trust remembered register maps.** The first attempt had the SCU
+  clock-gate register at the wrong offset and the USIC block uniformly 8
+  bytes off, so every field landed in its neighbour. Pull the vendor's
+  CMSIS header and verify.
+- **Establish CPU policy, don't inherit it.** Infineon's boot ROM leaves
+  `CCR.UNALIGN_TRP` set, so the unaligned accesses LLVM emits fault
+  instantly (ST's ROM leaves it clear). `arch/armv7em` now clears it for
+  every board.
+- **Measure the clock, don't assume it.** The ROM leaves ~36.6 MHz, not
+  the 24 MHz `OFI_FREQUENCY` implies, found by counting kernel ticks
+  over 60 s and by scanning host baud rates against a 0x55 stream.
+- **Interrupt-driven RX is not optional** on a UART without a receive
+  FIFO: the console masks interrupts while printing, and a 1-byte
+  receive register drops everything typed during that window.
+
+And from the eMMC (a lesson that took an hours-long soak to appear,
+then poisoned every later transfer): **pad configuration is part of the
+protocol.** A 25 MHz SDMMC clock through reset-default (low-slew) pads
+with no pull on the released DAT/CMD lines worked all morning, then
+started desyncing mid-block; and starting a transfer before the
+previous one's state machine went fully idle wedges the IP in a state
+only an RCC block reset clears. Slew + pulls per the vendor BSP, a
+DPSM/CPSM idle wait before every transfer, hardware flow control for
+polled drains, and an IP reset in init are all now in the driver.
+
+## Flashing mechanics (DISCO)
+
+`cargo xtask run disco` builds both AMP images, verifies the CM7 image's
+task-registration section is non-empty, combines them (bank 1 + 0xFF pad +
+bank 2), remounts the `DIS_H745XI` mass-storage drive fresh (a stale mount
+silently swallows the copy, the "phantom flash"), copies, and confirms
+the programmer **consumed** the file before tailing the console. The
+ST-LINK resets the target on programming, which also serves as a remote
+reset (reflash the same image). Hardware reset: the black B2 button.
+
+## XpressReal T3 (the Cortex-A future)
+
+- Serial console: 40-pin header pin 8 = UART0 TX, pin 10 = RX, 3.3 V,
+  **460800 baud**. No USB-TTL dongle? `tools/disco-uart-bridge/` turns the
+  DISCO into one (flash `disco-bridge.bin` by drag-and-drop; swap back to
+  ThyraOS with `cargo xtask run disco`).
+- Boot chain: mask ROM → SPI NOR → bootloader on eMMC. Plan: keep the
+  stock chain, chainload from U-Boot (TFTP/SD). Recovery: hold ctrl-q on
+  the serial console at power-on (Y-modem, see the wiki's unbrick guide).
+- RTD1619B has no public TRM; peripheral facts (16550-family UART with
+  `reg_shift = 2`, GIC, timers) come from the vendor device tree in the
+  [XpressReal GitHub org](https://github.com/XpressReal).
+
+## STM32H7 driver matrix
+
+**Hardware-verified**: GPIO, EXTI, USART, RNG, ADC (die temp + VDDA via
+factory calibration, now any instance: ADC3 internal channels or
+ADC1/2 pads), TIM (µs timebase + periodic IRQs), PWM (TIM1, duty
+self-measured by sampling the pad), DAC (proven by an on-chip
+DAC → ADC pad loopback, no wiring), I2C master (the on-board WM8994
+answers its ID register: 0x8994), CRC (cross-checked against a soft
+implementation), DMA mem-to-mem (with the D-cache clean/invalidate
+contract inside the driver), RTC (LSE crystal, time survives reflashes
+and watchdog resets), IWDG (starve it and `resetcause` names it),
+HSEM (cross-core proof over the remote shell), SDMMC against the
+on-board 4 GB eMMC (CID/EXT_CSD/block reads), and QUADSPI reading the
+MT25TL01G NOR's JEDEC id: SPI-class comms against real silicon.
+**Implemented, awaiting a device**: SPI master (the SPI IP proper).
+**Planned**: FDCAN, ETH, USB, SAI, 8-bit eMMC width. Copy the pattern
+of any `drivers/src/stm32h7` module (plain MMIO, RCC helper,
+`thyra_hal` traits, `kernel::irq` for interrupts). The shell doubles as
+the driver test bench: `temp`, `now`, `i2cscan`, `crc`, `dmatest`,
+`pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`,
+`flashid`, and the path tree: `ls`/`cat`/`fsum` walk one namespace
+where `/dev` is the device registry (what came up), `/dt` the device
+tree (what exists), and `/mnt` the mounted volumes
+(`mount`/`umount`/`mkfs`), with `cd`/`pwd` and relative paths to walk
+it all. On the DISCO, `/dt` walks the FDT compiled
+from its own `board.dts`, the very tree its consts were generated
+from; on QEMU it walks the firmware-passed one. Same view, both
+sources.

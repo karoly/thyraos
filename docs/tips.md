@@ -1,0 +1,83 @@
+# Tips and tricks: what the silicon taught us
+
+Lessons paid for in debugging hours, distilled. Per-board gotcha lists
+live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
+
+## Facts and evidence
+
+- **Never trust remembered register maps.** Every register offset, pin
+  function, and clock-tree fact comes from a vendor CMSIS header, a
+  vendor device tree, or a reference manual fetched at the moment of
+  writing. Two ports have burned us on "known" offsets that were
+  uniformly wrong by a constant.
+- **Measure, don't assume.** The XMC's boot ROM left 36.6 MHz where
+  documentation implied 24. U-Boot handed the i.MX7 over with the
+  D-cache off, quietly costing 4x on everything. The DISCO's LSE and
+  every board's core clock are *measured* against an independent
+  reference (`lscore` shows measured MHz, not the constant). When a
+  number matters, build the measurement.
+- **Report evidence, not table entries.** `lscore` probes peer cores
+  live rather than echoing the board table; a stopped core says
+  "silent", not what the config wishes.
+
+## Hardware protocols
+
+- **Pad configuration is part of the protocol.** The DISCO's eMMC ran
+  for hours on reset-default pads, then desynced mid-block until slew
+  rate and pull-ups matched the vendor BSP. If a bus works "mostly",
+  suspect the pads, not the protocol engine.
+- **Wait states and readiness bits differ per vendor.** The i.MX UART's
+  actual TX-ready bit is not the obvious one; the XMC's status bits only
+  latch if their enable register is set first. Bound every readiness
+  poll so a wrong bit costs a dropped byte, never a wedged system.
+- **A soft restart must undo everything a hard reset undoes.** Reviving
+  a core by jumping to its reset vector fails five separate ways until
+  MPU regions, NVIC enables and pendings, system-exception pendings,
+  CONTROL, and PRIMASK are all returned to reset state. The list in
+  `armv7em::restart` was assembled one silicon failure at a time.
+- **Ask the silicon how much hardware there is.** MPU region counts
+  (8 vs 16), GIC line counts: read the ID register instead of assuming
+  the smallest family member. A hardcoded 8 left threads unguarded.
+
+## Debugging method
+
+- **When something worked and now doesn't, ask "what changed in the
+  path" first.** Bisect by bypassing the changed link, not by reading
+  every layer's logs. A working state from minutes ago is data.
+- **Byte markers beat debuggers at bring-up.** On a silent new board,
+  write a byte straight to the UART data register with no readiness
+  poll, at three points in boot. The marker that does not appear names
+  the failing stage.
+- **Make the failure path fast.** An identification loop that retries
+  for minutes against absent hardware looks exactly like a hang. Fail
+  in seconds, print what happened, let the caller retry.
+- **Background work distorts measurements.** A priority-1 calibration
+  task made timing tests fail only when the suite ran early. Real-time
+  claims need a controlled system state, and the test harness now waits
+  for boot-time work to finish.
+
+## Serial consoles (host side)
+
+- **macOS reverts termios when the last fd closes.** Run `stty` while
+  holding the port open, or the settings are gone before the first
+  read. This cost a silent half-hour wedge once.
+- **Give reads a timeout at the termios level** (`min 0 time 5`), or
+  every "wait for X" loop is a potential infinite block.
+- **Design output for lossy consoles.** The DISCO's onboard ST-LINK VCP
+  drops bytes under load. Machine-readable lines with stable ids merge
+  across repeated runs, and a compact summary line (the suite's hex
+  fail mask) survives where sixty verbose lines do not.
+- **Two readers on one tty each get half the bytes.** Check `lsof`
+  before blaming the target.
+
+## Kernel design rules that earned their keep
+
+- Every wait bounded; every fallback loud. A boot that cannot reach its
+  clock target says so and continues on the safe clock.
+- Every vector has a real handler; unhandled interrupts are reported
+  and masked, once, instead of livelocking silently.
+- Blocking primitives follow one contract (mark, block, retry outside
+  the critical section) so two context-switch models behave identically.
+- Facts the kernel cannot know stay behind registered hooks (LED,
+  peer probe, peer tables, command fallback): the kernel never grows
+  board knowledge.

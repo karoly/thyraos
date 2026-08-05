@@ -1,0 +1,161 @@
+# Test methodology and results
+
+## Where the method comes from
+
+Certification test suites for safety RTOSes (IEC 61508, DO-178C
+artifacts) are proprietary, but their categories are not, and several
+public projects encode the same discipline: Zephyr's kernel tests
+(written for its IEC 61508 auditable branch), the ESA-funded RTEMS SMP
+qualification (open requirements with linked test cases), FreeRTOS's
+CBMC proofs, and the Open POSIX Test Suite. ThyraOS's validation suite
+implements those categories natively: API contract per primitive
+including every error path, robustness under exhaustion, scheduling
+determinism, wakeup ordering, priority inheritance, timing with hard
+bounds, and soak.
+
+## The harness
+
+`examples/src/suite.rs` (`--example suite`) runs 64 cases at boot and
+again on the `suite` shell command, emitting machine-readable lines:
+
+```
+SUITE START stm32h745i-disco/cm7
+TEST 032 mutex-priority-inheritance PASS
+SUITE END pass=64 fail=0 total=64
+SUITE FAILS 00000000.00000000.00000000.00000000
+```
+
+The final line is a compact hex mask of failing test ids: one short
+line survives a lossy console far better than sixty long ones (the
+DISCO's onboard ST-LINK VCP drops bytes; results merge across repeated
+runs keyed by stable test id).
+
+`cargo xtask test [target|all]` runs the whole matrix in one command:
+QEMU targets boot headless, probe-flashed boards are flashed and
+driven over their console, and U-Boot boards are chainloaded over
+Y-modem after the harness reaches a `=>` prompt from WHEREVER the
+board is (a running ThyraOS gets rebooted into the bootloader, a Linux
+getty gets a root login and a reboot, a countdown is caught by CR
+spam, a half-open Y-modem receives eight CANs). Absent boards report
+SKIP; the exit code reflects the matrix.
+
+## Test categories
+
+| ids | category |
+| --- | --- |
+| 001..017 | scheduler: spawn/join/kill lifecycle, strict priority, preemption on readying, sleep accuracy, yield sharing, notifications, thread-table exhaustion and recovery |
+| 020..026 | semaphores: counts, blocking wakeup, priority-ordered wakeup, token conservation, timed acquire |
+| 030..032 | mutex: contention, and the Mars-Pathfinder priority-inversion scenario with inheritance measured |
+| 040..044 | event flags: any/all, consume-on-wait, timeout, wake-all |
+| 050..055 | queues: FIFO, capacity, both-direction blocking, MPSC conservation |
+| 060..063 | byte rings: order, overflow drop policy, timeout |
+| 070..072 | pools: exact exhaustion, refill on drop |
+| 080..083 | software timers: one-shot, periodic + cancel, monotonicity |
+| 090..098 | ABI table: version/size, handle-pool recycling, bad handles, out-of-range indices, core table |
+| 100..104 | timing (below) |
+| 110 | soak: mixed workload with post-run leak/invariant checks; `suite soak` runs a 60 s version |
+
+The suite found real kernel bugs in its first days: spawn of a
+higher-priority thread did not preempt (fixed: spawns reschedule like
+unblocks), the semaphore had no bounded blocking (fixed:
+`acquire_timeout`), MPU stack-guard coverage silently ended at slot 7
+(fixed: sized from MPU_TYPE), and on the i.MX7 the D-cache was off
+entirely (fixed: 4.2x). That last one was found by `memlat`, the
+suite's dependent-pointer-chase memory probe.
+
+## Measured real-time metrics
+
+The validation suite (`cargo xtask test all`, tests 100 to 110) measures
+these with cycle counters (DWT on Cortex-M, the PMU on Cortex-A,
+calibrated against the kernel tick) on every run. The numbers below are
+from silicon on 2026-08-05, repeatable run to run to within a few
+cycles. Each metric has a hard per-target bound in the suite, set at
+roughly 3x the worst observed value: not a promise of the number below,
+but a fence that trips the suite if a change regresses the behavior.
+QEMU targets run the same tests but their timing reflects the host, so
+they get measurement-only fences and no row here.
+
+| Metric | DISCO CM7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz |
+|---|---|---|---|
+| Context switch | 11 µs (4478 cyc) | 34 µs (4921 cyc) | 4 µs (3294 cyc) |
+| Interrupt latency (worst) | 1.7 µs (690 cyc, NVIC) | 4.4 µs (634 cyc, NVIC) | 1 µs (824 cyc, GIC SGI) |
+| Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs |
+| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ |
+| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations |
+
+What these mean in practice:
+
+- **Context switch** is the cost of moving the CPU from one thread to
+  another: measured here as a full round trip (notify a higher-priority
+  thread, it wakes, runs, and hands control back), divided by two. It is
+  the tax on every blocking operation and every wakeup. If a sensor
+  thread hands data to a processing thread a thousand times a second,
+  this number times two thousand is the scheduling overhead per second.
+  It also sets how fine-grained a design can afford to be: at 11 µs you
+  can split work into many small cooperating threads; at 1 ms you could
+  not.
+- **Interrupt latency** is the time from a hardware event (measured by
+  software-pending an interrupt line) to the first instruction of the
+  registered handler, through the kernel's real dispatch path, worst
+  case over 64 tries. This is the floor for how fast the system can
+  react to anything external: a byte arriving, a limit switch, a motor
+  fault. Nothing the RTOS offers can respond faster than this.
+- **Jitter under load** is how much a periodic thread's wakeup time
+  wobbles while the CPU is deliberately kept busy (a spinning
+  lower-priority hog plus timer churn). A control loop that must run
+  every 10 ms actually runs every 10 ms plus or minus this number. For
+  motor control, audio, or sampling, jitter matters more than raw
+  speed: a fast but wobbly loop is worse than a slower exact one. The
+  sub-microsecond results say the scheduler's priority claim holds
+  under pressure.
+- **Tick-period deviation** is the stability of the kernel's 100 Hz
+  heartbeat, measured unloaded against the cycle counter. Every sleep,
+  timeout, and software timer is built on the tick, so deviation here
+  would silently skew all of them. Zero per-mille means the timer
+  hardware and the tick handler add no measurable drift.
+- **Soak throughput** is not a latency metric: it is how many rounds of
+  a mixed workload (spawn+join, queue traffic, semaphore churn, event
+  wait, pool alloc, notification) complete in five seconds, with every
+  resource checked for leaks afterwards. Its value is the trend: a
+  future change that makes primitives slower or leaks a slot shows up
+  as this number falling before anything visibly breaks.
+
+## STM32H7 driver matrix
+
+**Hardware-verified**: GPIO, EXTI, USART, RNG, ADC (die temp + VDDA via
+factory calibration, now any instance: ADC3 internal channels or
+ADC1/2 pads), TIM (µs timebase + periodic IRQs), PWM (TIM1, duty
+self-measured by sampling the pad), DAC (proven by an on-chip
+DAC → ADC pad loopback, no wiring), I2C master (the on-board WM8994
+answers its ID register: 0x8994), CRC (cross-checked against a soft
+implementation), DMA mem-to-mem (with the D-cache clean/invalidate
+contract inside the driver), RTC (LSE crystal, time survives reflashes
+and watchdog resets), IWDG (starve it and `resetcause` names it),
+HSEM (cross-core proof over the remote shell), SDMMC against the
+on-board 4 GB eMMC (CID/EXT_CSD/block reads), and QUADSPI reading the
+MT25TL01G NOR's JEDEC id: SPI-class comms against real silicon.
+**Implemented, awaiting a device**: SPI master (the SPI IP proper).
+**Planned**: FDCAN, ETH, USB, SAI, 8-bit eMMC width. Copy the pattern
+of any `drivers/src/stm32h7` module (plain MMIO, RCC helper,
+`thyra_hal` traits, `kernel::irq` for interrupts). The shell doubles as
+the driver test bench: `temp`, `now`, `i2cscan`, `crc`, `dmatest`,
+`pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`,
+`flashid`, and the path tree: `ls`/`cat`/`fsum` walk one namespace
+where `/dev` is the device registry (what came up), `/dt` the device
+tree (what exists), and `/mnt` the mounted volumes
+(`mount`/`umount`/`mkfs`), with `cd`/`pwd` and relative paths to walk
+it all. On the DISCO, `/dt` walks the FDT compiled
+from its own `board.dts`, the very tree its consts were generated
+from; on QEMU it walks the firmware-passed one. Same view, both
+sources.
+
+## Current matrix
+
+| target | result |
+| --- | --- |
+| QEMU aarch64 | PASS 64/64 |
+| QEMU riscv64 | PASS 64/64 |
+| STM32H745I-DISCO (CM7) | PASS 64/64 |
+| XMC4700 Relax Kit | PASS 64/64 |
+| PICO-PI-IMX7 (A7) | PASS 64/64 |
+| Milk-V Duo S, XpressReal T3 | not yet in the automated matrix |

@@ -95,7 +95,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         core_id: 0,
         cluster_id: 0,
         shared_ipc: 0,
-        irq_register: no_irq_register,
+        irq_register: thyra_arch_armv7a::irq_register,
         ipc_notify: no_notify,
         app_tasks: spawn_all,
         platform_tasks,

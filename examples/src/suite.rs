@@ -930,12 +930,12 @@ mod cyc {
     /// A free-running cycle-ish counter, best resolution the arch has.
     /// The `arm` arch covers two very different profiles: M-class has
     /// the DWT at fixed addresses, A-class has the PMU behind CP15.
-    #[cfg(all(target_arch = "arm", target_feature = "mclass"))]
+    #[cfg(all(target_arch = "arm", not(arm_aclass)))]
     pub fn now() -> u32 {
         unsafe { core::ptr::read_volatile(0xE000_1004 as *const u32) } // DWT_CYCCNT
     }
 
-    #[cfg(all(target_arch = "arm", target_feature = "mclass"))]
+    #[cfg(all(target_arch = "arm", not(arm_aclass)))]
     pub fn enable() {
         unsafe {
             let demcr = 0xE000_EDFC as *mut u32;
@@ -947,7 +947,7 @@ mod cyc {
         }
     }
 
-    #[cfg(all(target_arch = "arm", not(target_feature = "mclass")))]
+    #[cfg(all(target_arch = "arm", arm_aclass))]
     pub fn now() -> u32 {
         let v: u32;
         unsafe {
@@ -956,7 +956,7 @@ mod cyc {
         v // PMCCNTR
     }
 
-    #[cfg(all(target_arch = "arm", not(target_feature = "mclass")))]
+    #[cfg(all(target_arch = "arm", arm_aclass))]
     pub fn enable() {
         unsafe {
             // PMCR: enable + reset the cycle counter, no /64 divider.
@@ -994,7 +994,7 @@ mod cyc {
 /// fence, in per-mille of nominal period).
 struct Bounds {
     ctx_us: u32,
-    #[cfg_attr(not(all(target_arch = "arm", target_feature = "mclass")), allow(dead_code))]
+    #[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
     irq_us: u32,
     jitter_us: u32,
     tick_permille: u32,
@@ -1007,9 +1007,9 @@ fn bounds() -> Bounds {
         "stm32h745i-disco/cm7" => Bounds { ctx_us: 35, irq_us: 6, jitter_us: 50, tick_permille: 20 },
         // XMC @144 MHz: ctx 34 us, irq worst 4.4 us, jitter < 1 us.
         "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 15, jitter_us: 100, tick_permille: 20 },
-        // i.MX7D A7 @792 MHz with caches on: ctx 4 us (3294 cyc);
-        // jitter < 1 us. IRQ latency untested (no sw-pend path yet).
-        "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 50, jitter_us: 100, tick_permille: 20 },
+        // i.MX7D A7 @792 MHz with caches on: ctx 4 us (3294 cyc),
+        // irq worst 1 us (824 cyc via GIC SGI), jitter < 1 us.
+        "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 5, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
@@ -1033,7 +1033,7 @@ fn to_us(cycles: u32, cpt: u32) -> u32 {
 }
 
 static PING_ROUNDS: AtomicU32 = AtomicU32::new(0);
-#[cfg_attr(not(all(target_arch = "arm", target_feature = "mclass")), allow(dead_code))]
+#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
 static IRQ_STAMP: AtomicU32 = AtomicU32::new(0);
 
 fn timing_tests() {
@@ -1078,7 +1078,7 @@ fn timing_tests() {
 
     // 102 interrupt latency: pend a free NVIC line, timestamp in the
     // handler, measure trigger-to-handler through the kernel dispatch.
-    #[cfg(all(target_arch = "arm", target_feature = "mclass"))]
+    #[cfg(all(target_arch = "arm", not(arm_aclass)))]
     {
         const TEST_IRQ: usize = 100; // unused on both Cortex-M boards
         fn irq_probe() {
@@ -1116,7 +1116,47 @@ fn timing_tests() {
         );
         kprintln!("MEASURE irq-latency avg {avg} worst {worst} cyc {us} us");
     }
-    #[cfg(not(all(target_arch = "arm", target_feature = "mclass")))]
+    // A-class ARM: the same measurement through a GIC software-generated
+    // interrupt aimed at this core (SGIR lives in the board's GICD).
+    #[cfg(all(target_arch = "arm", arm_aclass))]
+    {
+        use board_current as board;
+        const SGI: usize = 15;
+        fn irq_probe() {
+            IRQ_STAMP.store(cyc::now(), Ordering::Release);
+        }
+        thyra_kernel::irq::register(SGI, irq_probe);
+        let sgir = (board::GICD.base + 0xF00) as *mut u32;
+        let mut worst = 0u32;
+        let mut sum = 0u64;
+        const N: u32 = 64;
+        for _ in 0..N {
+            IRQ_STAMP.store(0, Ordering::Release);
+            let t0 = cyc::now();
+            unsafe { core::ptr::write_volatile(sgir, (2 << 24) | SGI as u32) };
+            let mut stamp = 0;
+            for _ in 0..1_000_000 {
+                stamp = IRQ_STAMP.load(Ordering::Acquire);
+                if stamp != 0 {
+                    break;
+                }
+            }
+            let d = stamp.wrapping_sub(t0);
+            worst = worst.max(d);
+            sum += d as u64;
+        }
+        let avg = (sum / N as u64) as u32;
+        let us = to_us(worst, cpt);
+        check!(
+            102,
+            "timing-irq-latency",
+            IRQ_STAMP.load(Ordering::Acquire) != 0 && us <= b.irq_us,
+            "worst {worst} cyc = {us} us (bound {} us)",
+            b.irq_us
+        );
+        kprintln!("MEASURE irq-latency avg {avg} worst {worst} cyc {us} us");
+    }
+    #[cfg(not(target_arch = "arm"))]
     check!(102, "timing-irq-latency", true, "(skipped: no sw-triggerable irq here)");
 
     // 103 tick period stability, unloaded

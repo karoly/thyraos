@@ -1,12 +1,12 @@
-# ThyraOS Roadmap — platforms and peripherals
+# ThyraOS Roadmap: platforms and peripherals
 
 Peripheral inventory for all targets: [doc/peripherals.md](doc/peripherals.md).
 
 Principles, learned the hard way on the H745:
-1. **Verifiability drives order** — a port isn't done until its board
+1. **Verifiability drives order**: a port isn't done until its board
    answers over its own console; prefer boards whose proof needs no
    external hardware.
-2. **Documentation quality is a hard gate** — public TRMs before
+2. **Documentation quality is a hard gate**: public TRMs before
    folklore (the RTD1619B's absence of one is why the T3 waits).
 3. **Each phase must unlock a kernel capability**, not just add a board.
 4. Pin-level facts get verified at bring-up, never assumed (UM2488
@@ -21,7 +21,7 @@ Principles, learned the hard way on the H745:
   reference, `lsmem` the memory map, `reboot` a per-platform SoC reset.
 - Architectures: armv8-a (aarch64, QEMU), armv7e-m (STM32H745,
   hardware-verified end to end at 400 MHz dual-core), armv7-a (i.MX7D
-  Cortex-A7, hardware-verified), riscv64 (QEMU virt *and* SG2000 C906 —
+  Cortex-A7, hardware-verified), riscv64 (QEMU virt *and* SG2000 C906 ;
   one crate, hardware-verified), armv8-a on silicon (RTD1619B Cortex-A55:
   EL2→EL1, own MMU; awaiting a GICv3 driver for interrupts).
 - Drivers (stm32h7), all silicon-verified: GPIO, EXTI, USART, RNG, ADC
@@ -84,7 +84,7 @@ Principles, learned the hard way on the H745:
   compiled from its board.dts, so the view matches firmware-passed
   trees), `/mnt` (mounted volumes, `mount`/`umount`).
 
-## Phase P1 — Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
+## Phase P1: Infineon XMC4700 Relax Kit: the second vendor ✅ DONE
 
 Shell running on silicon over the on-board J-Link VCP (115200 8N1), zero
 kernel changes. Parity with the STM32H745 port reached: explicit 144 MHz
@@ -95,24 +95,24 @@ GPDMA, then CAN/Ethernet.
 
 ### Original plan
 
-Cortex-M4F @ 144 MHz — our existing `armv7em` arch runs as-is. The point
+Cortex-M4F @ 144 MHz: our existing `armv7em` arch runs as-is. The point
 is **proving the portability claims**: a new vendor pin dialect
 (`P5_9()`-style), `drivers/xmc4/` family (USIC-based UART, CCU4 timers,
-VADC), `boards/xmc4700-relax`, a platform crate — with zero kernel
+VADC), `boards/xmc4700-relax`, a platform crate: with zero kernel
 changes expected. Also exercises the single-core degradation contract on
 hardware, and forces a second flashing story in xtask (J-Link OB /
 probe-rs instead of ST-LINK mass storage).
 
 Deliverable: shell prompt + `temp`-class driver bench on the Relax Kit.
 
-## Phase P2 — MilkV DuoS: RISC-V on silicon (the keystone) ✅ DONE
+## Phase P2: MilkV DuoS: RISC-V on silicon (the keystone) ✅ DONE
 
 Shell running on a T-Head C906 over UART0, preemptive 100 Hz scheduling,
-`arch/riscv64` **unchanged** from the QEMU port — the SoC boots OpenSBI →
+`arch/riscv64` **unchanged** from the QEMU port: the SoC boots OpenSBI →
 U-Boot → S-mode, exactly the QEMU `virt` contract, and the SBI/S-mode
 abstraction held on first contact with silicon.
 
-`lscore` measures the C906 at 1050 MHz against a declared 1000 — the kind
+`lscore` measures the C906 at 1050 MHz against a declared 1000: the kind
 of gap a hardcoded constant hides. Gotchas (U-Boot's `cv181x_c906#`
 prompt, `go` not passing a DTB, SBI SRST missing so `reboot` cannot reset
 this SoC, and USB recovery for a blank-eMMC board) are in
@@ -128,19 +128,19 @@ remaining A-class board reuses:
 - U-Boot chainload boot path + xtask flash/boot tooling (SD card).
 - **PLIC driver** + riscv irq_register (first RISC-V external interrupts).
 - **Runtime FDT parser** filling the same `hal::dt` nodes the compile-time
-  boards use — the second source the vocabulary was designed for.
+  boards use: the second source the vocabulary was designed for.
 - 16550 UART (`reg_shift` finally earns its keep on hardware).
 
 Deliverable: shell prompt on the C906; `hal::dt` nodes parsed from the
 DTB U-Boot hands us.
 
-## Phase P3 — TechNexion Pico-Pi i.MX7D: heterogeneous AMP, take two — A7 SIDE DONE
+## Phase P3: TechNexion Pico-Pi i.MX7D: heterogeneous AMP, take two: A7 SIDE DONE
 
 `arch/armv7a` is in and **hardware-verified**: the A7 boots over U-Boot
 Y-modem chainload to console, vectors, and preemptive 100 Hz scheduling,
 with the `application/` task running. Third ARM flavour, zero kernel
 changes. Every gotcha is written up in
-[bsp/pico-pi-imx7/README.md](bsp/pico-pi-imx7/README.md) — the two that
+[bsp/pico-pi-imx7/README.md](bsp/pico-pi-imx7/README.md): the two that
 cost the most were `dcache off` silently disabling the **MMU** (making
 `LDREX`/`STREX`, and so every kernel atomic, never succeed) and the
 secure-vs-non-secure physical-timer PPI (29, not 30).
@@ -149,31 +149,31 @@ Remaining for P3: the M4 side (`bootaux`) and the MU mailbox transport.
 
 ### Original plan
 
-2× Cortex-A7 (ARMv7-A, 32-bit — a NEW arch crate: aarch32 boot,
+2× Cortex-A7 (ARMv7-A, 32-bit: a NEW arch crate: aarch32 boot,
 vectors, context switch, GICv2 reuse) + 1× Cortex-M4 (existing arch,
 new i.MX peripheral family). Unlocks:
 
-- `arch/armv7a` — third ARM flavor, completing the A/R/M story short of
+- `arch/armv7a`: third ARM flavor, completing the A/R/M story short of
   aarch32-vs-aarch64 unification questions.
-- **MU hardware mailbox as a channel transport** — the deferred
+- **MU hardware mailbox as a channel transport**: the deferred
   "multicore without relying on shared SRAM" scenario, implemented
   behind the same send/recv surface.
 - Cross-ISA AMP: placement/channels between an A7 kernel and an M4
-  kernel — the strongest abstraction test yet.
+  kernel: the strongest abstraction test yet.
 
-## Phase P4 — Arrow Chameleon96: SMP (and the FPGA frontier)
+## Phase P4: Arrow Chameleon96: SMP (and the FPGA frontier)
 
 Cyclone V SoC, 2× Cortex-A9. The SMP debut (public TRM, unlike the T3):
 
 - Spinlocks replacing irq-off-only critical sections; per-core state.
 - PSCI-less A9 secondary bring-up, SGIs for cross-core scheduling.
-- `Placement` graduating to a scheduler affinity mask — one kernel,
+- `Placement` graduating to a scheduler affinity mask: one kernel,
   `ps` showing all cores natively.
 
-Stretch frontier: FPGA-defined peripherals — synthesize a device, then
+Stretch frontier: FPGA-defined peripherals: synthesize a device, then
 write its ThyraOS driver against a device-tree node we also author.
 
-## Phase P5 — XpressReal T3: aarch64 on silicon ✅ DONE (single-core)
+## Phase P5: XpressReal T3: aarch64 on silicon ✅ DONE (single-core)
 
 `kernel::main` runs to completion on a Cortex-A55: console over UART0 at
 460800, U-Boot 2024.01 chainload, EL2→EL1 handoff, and ThyraOS's **own
@@ -182,7 +182,7 @@ MMU**. Fourth architecture on silicon.
 Two things generalised out of this board and now benefit every aarch64
 target: `boot.s` detects `CurrentEL` and drops from EL2, and
 `arch/aarch64::init_mmu` builds a flat Normal/Device map instead of
-inheriting the bootloader's — without it `LDXR`/`STXR` abort with
+inheriting the bootloader's: without it `LDXR`/`STXR` abort with
 "unsupported exclusive access", which is the same class of failure as the
 Pico-Pi's `dcache off`.
 
@@ -192,7 +192,7 @@ Preemptive shell on a Cortex-A55 at 100 Hz, with `drivers/gicv3.rs`
 The hard-won lesson: **the exception level decides which arch timer the OS
 gets.** U-Boot hands off at EL2 (`boot_jump_linux` →
 `armv8_switch_to_el2`), so Linux reports hyp mode and uses
-`ARCH_TIMER_HYP_PPI` (INTID 26) — the only timer PPI firmware configures
+`ARCH_TIMER_HYP_PPI` (INTID 26): the only timer PPI firmware configures
 for the normal world. Dropping to EL1 left us asking for PPIs 27/30, which
 sit in GIC Group 0 and are unreachable. `boot.s` now stays at EL2 with VHE,
 where every `*_EL1` register the kernel writes redirects to its EL2
@@ -211,10 +211,48 @@ built. Ends with SMP ThyraOS on the board that started this project.
 
 - **Near**: RTC, IWDG, HSEM (H745); SPI against a real device; PWM.
 - **With P1/P2 boards**: SD/MMC (DuoS boot medium, XMC + C96 have
-  slots), Ethernet MAC (XMC4700, C96, DuoS) — opens the (far) network
+  slots), Ethernet MAC (XMC4700, C96, DuoS): opens the (far) network
   stack question.
 - **Far**: USB device, WiFi/BT over SDIO (DuoS), CAN/EtherCAT (XMC),
   audio (SAI + the already-verified WM8994).
 
 Every driver lands with a shell command or demo that proves it on
 silicon, same as the first nine.
+
+## Completed milestones (history)
+
+- [x] M0 to M1: workspace; UART hello on QEMU aarch64 + riscv64
+- [x] M2: exceptions/traps, GICv2 + SBI timers, 100 Hz tick;
+      M2.5 ARMv7E-M port on DISCO hardware
+- [x] M3: preemptive scheduler, context switch both models; M3.5 mutex
+      with priority inheritance + semaphore + join; M3.6 placement + AMP
+      dual-kernel; M3.7 typed cross-core channels; M3.8 NVIC + EXTI
+      doorbells (zero-polling IPC); M3.9 stdin + shell; M3.10 cross-core ps
+- [x] M4: 400 MHz clocks + caches + coherent IPC (M4.1); drift-free
+      timers (M4.2); shell diagnostics (M4.3); MPU stack guards + fault
+      recovery (M4.4); HAL + device tree + driver wave (M4.5); board
+      facade + rusty board API (M4.6)
+- [x] M5.1: second driver wave, all shell-verified on silicon: ADC
+      internal channels with factory cal, TIM2 µs timebase + TIM3 periodic
+      IRQs, DMA1 M2M with in-driver cache maintenance, CRC, and I2C proven
+      against the on-board WM8994 (including the BUSY-gate fix for the H7
+      I2C ghost-ACK trap)
+- [x] M5.2: third driver wave, all silicon-verified with self-proving
+      shell commands: PWM (pad-sampled duty), DAC (on-chip ADC
+      loopback), RTC (LSE, survives resets), IWDG + `resetcause`,
+      cross-core HSEM, eMMC over SDMMC (CID/EXT_CSD/block reads), and
+      the QUADSPI NOR answering its JEDEC id (SPI-class comms against
+      a real device). Remaining for later waves: SPI IP against a bus
+      device, 8-bit eMMC width, FDCAN/ETH/USB/SAI
+- [x] M5.3: `thyra-fs`, a dependency-free read-only FAT16/32 (LFN, MBR +
+      superfloppy) over the new `BlockDevice` trait, with eMMC block
+      writes and a demo mkfs so the blank eMMC has something to prove
+      the reader against. Validated three ways: host tests, macOS's FAT
+      driver reading our volume AND our reader walking a newfs_msdos
+      volume, and on silicon (`mkfs`/`mount`/`ls`/`cat`/`fsum`, contents
+      surviving reboots, a 10 kB multi-cluster file checksummed on
+      target matching the host)
+- [ ] M6: XpressReal T3: `rtd1619b` platform, U-Boot chainload, runtime
+      FDT → `hal::dt` nodes
+- [ ] M7: SMP on the T3's 4× A55: PSCI bring-up, spinlocks, placement as
+      affinity masks, MMU protection
