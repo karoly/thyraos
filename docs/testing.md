@@ -117,12 +117,12 @@ they get measurement-only fences and no row here.
 
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
 |---|---|---|---|---|
-| Context switch | 14.6 µs | 34 µs | 4 µs | 8.2 µs (cross-core) |
-| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 0.7 µs (GICv3 SGI) |
-| Critical section (empty) | 1.28 µs | not yet measured | not yet measured | 370 ns |
+| Context switch | 14.6 µs | 34 µs | 4 µs | 8.5 µs (cross-core) |
+| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) |
+| Critical section (empty) | 1.28 µs | not yet measured | not yet measured | 407 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 29 800 iterations | 11 210 iterations | 92 499 iterations | 129 462 iterations |
+| Soak throughput (5 s) | 29 800 iterations | 11 210 iterations | 92 499 iterations | 124 960 iterations |
 
 The DISCO column was re-measured on 2026-08-05, after SMP. **The XMC
 and i.MX7 columns still predate it** and should be re-measured when
@@ -162,6 +162,24 @@ optimization. The rest is the SMP-shaped scheduler itself: per-core
 current/prev state reached through an index, affinity checked per
 candidate, `on_core` bookkeeping.
 
+**What the gate costs the four-core board.** Nothing is free, and the
+T3 pays for the DISCO's win: an empty critical section went from 370
+to 407 ns and soak from 129 462 to 124 960, about 3.5 %. That is one
+extra relaxed load per section, and it is exactly one system-counter
+tick at the T3's 27 MHz counter (10 cycles to 11), reproducible to the
+cycle across three runs. The first cut cost more, 481 ns, because
+`with_irqs_off` tested the flag and then called lock helpers that each
+tested it again; splitting the gate from the raw lock operations, so a
+section tests once rather than four times, recovered most of it.
+
+The trade is lopsided in the right direction: the DISCO gains 7 µs per
+context switch and 25 % of its soak throughput, the T3 loses 37 ns per
+critical section. A build-time feature would cost neither, but a
+multi-core board that forgot to set it would race silently, and a
+runtime load is a cheap price for making that class of bug
+unrepresentable. Case 108 would catch it either way, which is the
+argument for keeping the check honest rather than clever.
+
 Two attempted optimizations measured as noise on the M7 and are worth
 recording as negative results: passing `ArchApi` by reference instead
 of copying its nine pointers in `schedule_locked` (which had been a
@@ -186,12 +204,13 @@ ping-pong partner now runs on another core: it measures a cross-core
 handoff, not a local switch.
 
 Cycle counts behind these: DISCO 5821, XMC 4921, i.MX7 3294 CPU
-cycles for a context switch; the T3's 115 is system-counter ticks
+cycles for a context switch; the T3's 229 is system-counter ticks
 (aarch64 measures against CNTVCT rather than a CPU cycle counter), so
 compare the microseconds, not the counts. Sub-microsecond paths are
 also reported in nanoseconds, which is how the T3's numbers read
-exactly: context switch 4259 ns, interrupt latency 1111 ns worst of
-64 tries.
+exactly: interrupt latency 592 ns worst of 64 tries, an empty critical
+section 407 ns. At 27 MHz that counter's resolution is 37 ns, so the
+T3's sub-microsecond figures are quantized: 11 ticks, not 11.0.
 
 Every ARM target now measures interrupt latency through its own
 controller: the NVIC on Cortex-M, GICD_SGIR on ARMv7-A, and
@@ -274,21 +293,17 @@ and the rest still run. Last full sweep 2026-08-05:
 | --- | --- | --- |
 | QEMU aarch64 | PASS 70/70 | 2026-08-05 |
 | QEMU riscv64 | PASS 70/70 | 2026-08-05 |
-| STM32H745I-DISCO (M7) | PASS 70/70 | 2026-08-05, on hardware |
-| XpressReal T3 (A55) | PASS 69/69 | 2026-08-05, four cores live, but see below |
+| XpressReal T3 (A55) | PASS 70/70 | 2026-08-06, four cores live |
+| STM32H745I-DISCO (M7) | PASS 70/70 | 2026-08-05 on hardware, at commit 0aea4bf |
 | XMC4700 Relax Kit | PASS 66/66 | before SMP and cases 105..108; re-run on next connect |
 | PICO-PI-IMX7 (A7) | PASS 66/66 | before SMP and cases 105..108; re-run on next connect |
 | Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once connected |
 
-**The T3 row is the one to re-run first.** It passed 69/69 earlier the
-same day, but the tree has changed underneath it since: the big kernel
-lock is now skipped on single-core images, and the T3 is the only
-target that exercises the other side of that branch. The logic is
-sound by inspection (`CORES` is written once, before `INITED`, so a
-multi-core image holds the lock from its first critical section), and
-case 108 exists precisely to check it, but "sound by inspection" is
-not a result. Until the board is plugged back in, SMP is verified as
-of commit ba613a1, not as of HEAD.
+The DISCO's row is one commit behind HEAD: the board was swapped out
+for the T3 before the last refactor, which only reorganized where the
+single-core flag is tested. That path is shared with both QEMU
+targets, which pass on the current tree, so the risk is low, but low
+is not zero and the row says the commit it was actually run at.
 
 A row says what was actually observed and when, never what is assumed
 to still hold: the three Cortex-M/A7 boards last ran before the SMP

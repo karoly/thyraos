@@ -296,10 +296,17 @@ fn smp_live() -> bool {
     CORES.load(Ordering::Relaxed) > 1
 }
 
+/// The gate. Callers that have already established `smp_live()` for
+/// the whole section call the `_raw` forms directly, so a critical
+/// section tests the flag once rather than once per lock operation
+/// (three redundant tests cost the T3 111 ns per section).
 fn lock_acquire(me: usize) {
-    if !smp_live() {
-        return;
+    if smp_live() {
+        lock_acquire_raw(me);
     }
+}
+
+fn lock_acquire_raw(me: usize) {
     if LOCK_OWNER.load(Ordering::Relaxed) == me {
         LOCK_DEPTH.fetch_add(1, Ordering::Relaxed);
         return;
@@ -320,9 +327,12 @@ fn lock_acquire(me: usize) {
 }
 
 fn lock_release() {
-    if !smp_live() {
-        return;
+    if smp_live() {
+        lock_release_raw();
     }
+}
+
+fn lock_release_raw() {
     if LOCK_DEPTH.load(Ordering::Relaxed) > 1 {
         LOCK_DEPTH.fetch_sub(1, Ordering::Relaxed);
     } else {
@@ -355,6 +365,11 @@ fn hot_core_id() -> usize {
     if !smp_live() {
         return 0;
     }
+    hot_core_id_raw()
+}
+
+#[inline(always)]
+fn hot_core_id_raw() -> usize {
     match HOT_CORE_ID.load(Ordering::Relaxed) {
         0 => 0,
         raw => {
@@ -425,12 +440,14 @@ pub fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R {
     let restore: fn(usize) =
         unsafe { core::mem::transmute(HOT_IRQ_RESTORE.load(Ordering::Relaxed)) };
     let flags = save();
-    // `hot_core_id` is an indirect call; a single-core image has no
-    // use for the answer, so it does not pay for it either.
+    // One flag test for the whole section. A single-core image takes
+    // no lock and does not even pay for the indirect call that would
+    // tell it which core it is on; a multi-core one goes straight to
+    // the unchecked lock.
     if smp_live() {
-        lock_acquire(hot_core_id());
+        lock_acquire_raw(hot_core_id_raw());
         let r = f();
-        lock_release();
+        lock_release_raw();
         restore(flags);
         return r;
     }

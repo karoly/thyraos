@@ -292,9 +292,10 @@ Remaining M7 items, each with the evidence that decided it
 - **Re-measure the XMC and i.MX7.** Their metric columns predate SMP,
   and they share the Cortex-M/single-core path that the DISCO showed
   was regressed. The DISCO's numbers are current; theirs are not.
-- **Re-run the T3.** It passed 69/69 earlier on 2026-08-05, before the
-  single-core lock gate landed. It is the only target that exercises
-  the multi-core side of that branch.
+- **T3 re-run: DONE.** 70/70 on 2026-08-06 with four cores live, case
+  108 confirming the lock is engaged on the multi-core side. The gate
+  costs the T3 one relaxed load per critical section (370 to 407 ns,
+  soak down 3.5 %), which buys the DISCO 7 µs per context switch.
 
 ## Parked: mechanism registry for secondary-core images
 
