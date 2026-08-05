@@ -248,48 +248,21 @@ Remaining M7 items, each with the evidence that decided it
   spinners landed on three different cores with no balancing code
   (`spread` on the T3). Explicit balancing only becomes interesting
   once per-core queues exist, i.e. never, per the point above.
-- **MMU memory protection: DONE for the guard half.** aarch64 splits
-  the image's 1 GiB block into 2 MiB blocks and those into 4 KiB pages
-  on demand, and arms an unmapped guard page at each task stack's base
-  (stacks are page-aligned on this arch for exactly that reason). A
-  stack overflow now faults instead of corrupting the neighbour, the
-  MMU counterpart of the Cortex-M MPU guards. Verified in QEMU: the
-  suite's overflow case reaches the guard.
-  REMAINING: a guard hit that REPORTS. The guard pages are armed
-  (verified: 26 of them at page-aligned VAs, and stacks shorter than
-  two pages are correctly left unguarded so a guard never covers live
-  stack). A dedicated per-core fault stack and `sched::fault_exit_current`
-  are in place, and the sync-fault vector switches SP to that stack
-  before saving anything (AArch64 exception entry touches no stack, so
-  this is legal and is the same trick armv7em uses). Yet an overflow
-  into a guard page still hangs with no report. Two candidates, one
-  probe away from being separated: either the unmapping is not taking
-  effect (TLB maintenance for the guard page under VHE) or the fault
-  path loops before printing. NEXT PROBE: a shell command that reads a
-  known-guarded address deliberately: a fault report means unmapping
-  works and the suite case's path is at fault; no fault means the
-  unmapping is the problem. Superseded earlier note: An EL1 exception runs on the stack that
-  just overflowed, so the handler cannot kill just the offending
-  thread the way armv7em does. The fix is the standard split: threads
-  on SP_EL0, exceptions on SP_EL1 (context switch saves/restores
-  SP_EL0, SPSel set accordingly), after which suite case 018 can run
-  on A-class too.
-  Earlier attempt, for the record: Page
-  guards need the image's 1 GiB L1 block split into 2 MiB L2 blocks and
-  those into 4 KiB L3 pages. The split alone faults the boot with a
-  LEVEL-1 translation fault (esr 0x96000045) once the MMU comes on, so
-  the L1 table descriptor is not being accepted as written; the guard
-  arming itself never got a fair test. Task stacks also need 4 KiB
-  alignment on MMU arches (done in the attempt, cheap on A-class,
-  costly on Cortex-M so it must stay arch-conditional). Next session:
-  dump the live L1/L2 descriptors from the shell before enabling the
-  MMU, rather than reasoning about them.
-
-Superseded scope note (what slice 2 was planned to be): per-core CURRENT and run
-state, a cross-core lock (the current `with_irqs_off` assumes one core
-touches the scheduler), per-core timer ticks driving preemption, and
-`Placement` becoming an affinity mask. That is where "four cores under
-one kernel" actually happens.
+- **MMU memory protection: DONE.** aarch64 arms an unmapped guard page
+  at each task stack's base, an overflow faults on it, the offending
+  thread is reported by name and killed, and the system runs on. Suite
+  case 018 now runs on A-class as well as Cortex-M (QEMU aarch64
+  66/66 with the case live). The rules that made it work, all learned
+  the hard way and all documented in arch/aarch64:
+  granularity changes happen ONLY with the MMU off (splitting a live
+  block needs FEAT_BBM level 2, which the A53/A55 lack; Linux refuses
+  to do it without that, and doing it anyway leaves the old block in
+  the TLB so the "unmapped" guard still resolves); the fault vector
+  switches SP to a per-core fault stack before saving anything, which
+  AArch64 permits because exception entry touches no stack; and a
+  guard is only armed on stacks with room to spare, since a 4 KiB
+  guard out of an 8 KiB stack fires on healthy code (it did, on the
+  suite's own thread).
 
 ## Parked: mechanism registry for secondary-core images
 

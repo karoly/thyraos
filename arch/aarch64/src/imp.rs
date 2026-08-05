@@ -280,6 +280,42 @@ pub fn init_mmu(dram_base: usize, dram_len: usize) {
                 | 0b01;          // level-1 block descriptor
         }
 
+        // Everything below happens with the MMU still OFF, which is the
+        // only safe time to change mapping GRANULARITY: turning a live
+        // block into a table needs FEAT_BBM level 2, which the A53/A55
+        // lack, and Linux refuses to split live mappings without it
+        // (arch/arm64/mm/mmu.c). So the gigabyte holding the image is
+        // split into 2 MiB blocks, and the regions that will hold task
+        // stacks are page-mapped, once, up front. Arming a guard later
+        // then only flips a leaf descriptor.
+        extern "C" {
+            fn _start();
+            static __bss_start: u8;
+            static __bss_end: u8;
+        }
+        let image_gib = (_start as usize) / GIB;
+        let l2 = &mut *core::ptr::addr_of_mut!(L2);
+        for (j, e) in l2.0.iter_mut().enumerate() {
+            let pa = image_gib * GIB + j * TWO_MIB;
+            let normal = pa >= dram_base && pa + TWO_MIB <= dram_base + dram_len;
+            *e = if normal {
+                (pa as u64) | NORMAL_ATTRS | 0b01
+            } else {
+                (pa as u64) | (1 << 10) | (ATTR_DEVICE << 2) | 0b01
+            };
+        }
+        table.0[image_gib] = (l2.0.as_ptr() as u64) | 0b11;
+
+        let bss_start = core::ptr::addr_of!(__bss_start) as usize & !(TWO_MIB - 1);
+        let bss_end = core::ptr::addr_of!(__bss_end) as usize;
+        let mut region = bss_start;
+        let mut slot = 0;
+        while region < bss_end && slot < L3_COUNT {
+            page_map_region(region, slot);
+            region += TWO_MIB;
+            slot += 1;
+        }
+
         // attr0 = Device-nGnRnE, attr1 = Normal WB RW-allocate.
         let mair: u64 = 0x00 | (0xFF << 8);
         asm!("msr mair_el1, {}", in(reg) mair);
@@ -336,24 +372,25 @@ const PAGE: usize = 4096;
 /// into pages on first use. `None` once the tables run out.
 unsafe fn l3_for(va: usize) -> Option<&'static mut PageTable> {
     let region = va & !(TWO_MIB - 1);
-    let mut free = None;
-    for i in 0..L3_COUNT {
-        match L3_VA[i].load(Ordering::Relaxed) {
-            v if v == region => return Some(&mut (*core::ptr::addr_of_mut!(L3))[i]),
-            v if v == usize::MAX && free.is_none() => free = Some(i),
-            _ => {}
-        }
-    }
-    let i = free?;
-    let t = &mut (*core::ptr::addr_of_mut!(L3))[i];
+    (0..L3_COUNT)
+        .find(|&i| L3_VA[i].load(Ordering::Relaxed) == region)
+        .map(|i| &mut (*core::ptr::addr_of_mut!(L3))[i])
+}
+
+/// Page-map one 2 MiB region. Called only while the MMU is OFF: turning
+/// a live block into a table needs FEAT_BBM level 2, which the A53/A55
+/// lack, and Linux refuses to split live mappings without it
+/// (arch/arm64/mm/mmu.c). Doing it anyway leaves the old 2 MiB entry in
+/// the TLB, so an "unmapped" guard page still resolves and an overflow
+/// corrupts its neighbour in silence.
+unsafe fn page_map_region(region: usize, slot: usize) {
+    let t = &mut (*core::ptr::addr_of_mut!(L3))[slot];
     for (j, e) in t.0.iter_mut().enumerate() {
         *e = ((region + j * PAGE) as u64) | NORMAL_ATTRS | 0b11; // page
     }
-    L3_VA[i].store(region, Ordering::Relaxed);
+    L3_VA[slot].store(region, Ordering::Relaxed);
     let l2 = &mut *core::ptr::addr_of_mut!(L2);
     l2.0[(region / TWO_MIB) % 512] = (t.0.as_ptr() as u64) | 0b11; // table
-    asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb");
-    Some(t)
 }
 
 unsafe fn set_page(va: usize, mapped: bool) -> bool {
@@ -374,7 +411,12 @@ pub fn protect_stack(slot: usize, base: *mut u8, len: usize) {
     let va = base as usize;
     // A guard must sit BELOW live stack, never over it: a stack of one
     // page or less would be entirely inside its own guard.
-    if slot == 0 || slot >= GUARD_VA.len() || va % PAGE != 0 || len < 2 * PAGE {
+    // The guard consumes the stack's lowest page, so only guard stacks
+    // with room to spare: at 8 KiB a 4 KiB guard would leave 4 KiB
+    // usable and the guard would fire on healthy code (it did, on the
+    // suite's own thread). Cortex-M's 256-byte MPU guard has no such
+    // problem, which is why the threshold lives in the arch.
+    if slot == 0 || slot >= GUARD_VA.len() || va % PAGE != 0 || len < 4 * PAGE {
         return;
     }
     unsafe {

@@ -43,7 +43,7 @@ SKIP; the exit code reflects the matrix.
 
 | ids | category |
 | --- | --- |
-| 001..018 | scheduler: spawn/join/kill lifecycle, strict priority, preemption on readying, sleep accuracy, yield sharing, notifications, thread-table exhaustion, MPU guard recovery |
+| 001..018 | scheduler (018 stack-guard recovery runs on Cortex-M and aarch64): spawn/join/kill lifecycle, strict priority, preemption on readying, sleep accuracy, yield sharing, notifications, thread-table exhaustion, MPU guard recovery |
 | 020..026 | semaphores: counts, blocking wakeup, priority-ordered wakeup, token conservation, timed acquire |
 | 030..032 | mutex: contention, and the Mars-Pathfinder priority-inversion scenario with inheritance measured |
 | 040..044 | event flags: any/all, consume-on-wait, timeout, wake-all |

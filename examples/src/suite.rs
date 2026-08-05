@@ -293,7 +293,7 @@ fn sched_tests() {
     // 018 MPU stack-guard recovery (formerly the `overflow` command):
     // a sacrificial thread recurses into its guard; the fault handler
     // kills it, join returns, the slot recycles, nothing else notices.
-    #[cfg(all(target_arch = "arm", not(arm_aclass)))]
+    #[cfg(any(all(target_arch = "arm", not(arm_aclass)), target_arch = "aarch64"))]
     {
         fn deep(n: u32) -> u32 {
             let pad = core::hint::black_box([n; 24]);
@@ -309,7 +309,7 @@ fn sched_tests() {
         // The victim's stack must be at least two guard units, or the
         // guard would cover live stack and be skipped: 256 bytes on
         // Cortex-M's MPU, a 4 KiB page where an MMU does the guarding.
-        static VICTIM: Task<8192> = Task::new();
+        static VICTIM: Task<16384> = Task::new();
         let id = VICTIM.spawn("h-overflow", PRIO_MID, victim).unwrap();
         sched::join(id);
         VICTIM.release();
@@ -320,13 +320,8 @@ fn sched_tests() {
             HELPER_C.release();
         }
     }
-    // aarch64 arms real guard pages (see arch/aarch64), but an
-    // overflow into one does not yet produce a REPORTED fault: the
-    // run either corrupts on (unmapping not taking effect) or the
-    // fault path loops before it can print. Isolating those two is the
-    // next step; until then this case would hang rather than report.
-    #[cfg(not(all(target_arch = "arm", not(arm_aclass))))]
-    check!(18, "sched-guard-recovery", true, "(skipped: guards armed, recovery unproven)");
+    #[cfg(not(any(all(target_arch = "arm", not(arm_aclass)), target_arch = "aarch64")))]
+    check!(18, "sched-guard-recovery", true, "(skipped: no stack guards on this arch)");
 
     // 017 the suite itself is visible and running in the thread table
     // The suite runs as its boot task OR inside the shell's `suite`
