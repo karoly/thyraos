@@ -203,10 +203,25 @@ const fn idle_of(core: usize) -> usize {
 /// Every write goes through [`set_state`], [`set_state_in`] or
 /// [`free_slot`], because a bit that drifts from the table is not a
 /// slowdown but a fault: a missing bit strands a runnable thread
-/// forever, a stale one dispatches a dead slot. [`ready_mask_sane`]
-/// recomputes it from the table and suite case 109 checks it after
-/// heavy churn.
+/// forever, a stale one dispatches a dead slot. [`masks_sane`]
+/// recomputes both masks from the table and suite case 109 checks
+/// them after heavy churn.
 static READY_MASK: AtomicUsize = AtomicUsize::new(0);
+
+/// Every slot bit that can hold a bit.
+const SLOT_BITS: usize = (1 << MAX_THREADS) - 1;
+
+/// Slots in [`State::Free`], one bit each: `spawn` takes the lowest
+/// set bit instead of scanning for one. Kept separate from
+/// [`READY_MASK`] on purpose. A slot enters Free only through
+/// [`free_slot`] and leaves it only through `spawn`, so this mask is
+/// touched on those two paths alone and NOT on the context-switch
+/// path, which changes state twice per switch and must not pay for a
+/// second mask it never reads.
+///
+/// Starts all-set: every slot is Free until `init` claims the first
+/// `cores` of them for the per-core idle threads.
+static FREE_MASK: AtomicUsize = AtomicUsize::new(SLOT_BITS);
 
 #[inline]
 fn mask_set(i: usize, ready: bool) {
@@ -219,10 +234,14 @@ fn mask_set(i: usize, ready: bool) {
 
 /// Change a slot's state, keeping [`READY_MASK`] in step.
 ///
+/// Never call this with [`State::Free`]: retiring a slot goes through
+/// [`free_slot`], which is also what maintains [`FREE_MASK`].
+///
 /// # Safety
 /// Caller holds the irq-off critical section.
 #[inline]
 unsafe fn set_state(i: usize, s: State) {
+    debug_assert!(!matches!(s, State::Free), "retire slots via free_slot");
     (*POOL.0.get())[i].state = s;
     mask_set(i, matches!(s, State::Ready));
 }
@@ -230,33 +249,57 @@ unsafe fn set_state(i: usize, s: State) {
 /// As [`set_state`], for callers that already hold the pool borrow.
 #[inline]
 fn set_state_in(pool: &mut [Tcb; MAX_THREADS], i: usize, s: State) {
+    debug_assert!(!matches!(s, State::Free), "retire slots via free_slot");
     pool[i].state = s;
     mask_set(i, matches!(s, State::Ready));
 }
 
-/// Retire a slot back to [`FREE_TCB`], keeping the mask in step.
+/// Retire a slot back to [`FREE_TCB`], keeping both masks in step.
+#[inline]
+fn free_slot_in(pool: &mut [Tcb; MAX_THREADS], i: usize) {
+    pool[i] = FREE_TCB;
+    mask_set(i, false);
+    FREE_MASK.fetch_or(1 << i, Ordering::Relaxed);
+}
+
+/// As [`free_slot_in`], for callers without the pool borrow.
 ///
 /// # Safety
 /// Caller holds the irq-off critical section.
 #[inline]
 unsafe fn free_slot(i: usize) {
-    (*POOL.0.get())[i] = FREE_TCB;
-    mask_set(i, false);
+    free_slot_in(&mut *POOL.0.get(), i);
 }
 
-/// Recompute the ready set from the table and compare: the mask is an
-/// optimization, and an optimization that can silently disagree with
+/// Claim a free slot at or above `first`, or `None` if the table is
+/// full. The counterpart to [`free_slot`]: the only path out of Free.
+#[inline]
+fn claim_slot(first: usize) -> Option<usize> {
+    let free = FREE_MASK.load(Ordering::Relaxed) & !((1 << first) - 1);
+    if free == 0 {
+        return None;
+    }
+    let slot = free.trailing_zeros() as usize;
+    FREE_MASK.fetch_and(!(1 << slot), Ordering::Relaxed);
+    Some(slot)
+}
+
+/// Recompute both masks from the table and compare. They are
+/// optimizations, and an optimization that can silently disagree with
 /// the thing it summarizes needs a way to be caught disagreeing.
-pub fn ready_mask_sane() -> bool {
+pub fn masks_sane() -> bool {
     with_irqs_off(|| unsafe {
         let pool = &*POOL.0.get();
-        let mut want = 0usize;
+        let (mut ready, mut free) = (0usize, 0usize);
         for (i, t) in pool.iter().enumerate() {
-            if matches!(t.state, State::Ready) {
-                want |= 1 << i;
+            match t.state {
+                State::Ready => ready |= 1 << i,
+                State::Free => free |= 1 << i,
+                _ => {}
             }
         }
-        want == READY_MASK.load(Ordering::Relaxed)
+        ready == READY_MASK.load(Ordering::Relaxed)
+            && free == FREE_MASK.load(Ordering::Relaxed)
     })
 }
 
@@ -472,6 +515,7 @@ pub fn init_smp(api: ArchApi, cores: usize) {
         for c in 0..cores {
             let i = idle_of(c);
             pool[i].name = "idle";
+            FREE_MASK.fetch_and(!(1 << i), Ordering::Relaxed);
             set_state_in(pool, i, if c == 0 { State::Running } else { State::Ready });
             pool[i].prio = IDLE_PRIO;
             pool[i].base_prio = IDLE_PRIO;
@@ -607,9 +651,7 @@ pub unsafe fn spawn_raw(
         let pool = &mut *POOL.0.get();
         // Slots below `cores` are the per-core idle threads.
         let first = core_count();
-        let slot = (first..MAX_THREADS)
-            .find(|&i| pool[i].state == State::Free)
-            .ok_or(SpawnError::NoFreeSlot)?;
+        let slot = claim_slot(first).ok_or(SpawnError::NoFreeSlot)?;
         let top = ((stack as usize + stack_len) & !15) as *mut u8;
         (api.protect_stack)(slot, stack, stack_len);
         pool[slot] = Tcb {
@@ -703,8 +745,7 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
             State::Ready | State::Sleeping => {
                 debug_assert!(pool[i].held_locks == 0 || pool[i].state == State::Ready);
                 let joiners = pool[i].join_waiters;
-                pool[i] = FREE_TCB;
-                mask_set(i, false);
+                free_slot_in(pool, i);
                 for j in 0..MAX_THREADS {
                     if joiners & (1 << j) != 0 {
                         set_state_in(pool, j, State::Ready);
@@ -1140,8 +1181,7 @@ unsafe fn pick(pool: &[Tcb; MAX_THREADS], cur: usize, core: usize) -> usize {
     // from `cur + 1`; iterating set bits ascending would instead always
     // favour low slot numbers and starve the others.
     let start = (cur + 1) % MAX_THREADS;
-    const SLOTS: usize = (1 << MAX_THREADS) - 1;
-    let mut rot = ((cand >> start) | (cand << (MAX_THREADS - start))) & SLOTS;
+    let mut rot = ((cand >> start) | (cand << (MAX_THREADS - start))) & SLOT_BITS;
 
     while rot != 0 {
         let bit = rot.trailing_zeros() as usize;
