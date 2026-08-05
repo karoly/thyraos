@@ -969,8 +969,10 @@ struct Bounds {
 fn bounds() -> Bounds {
     match thyra_kernel::platform_name() {
         // Measured on silicon 2026-08-05; fences ~3x worst observed.
-        "stm32h745i-disco/cm7" => Bounds { ctx_us: 50, irq_us: 10, jitter_us: 150, tick_permille: 20 },
-        "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 20, jitter_us: 300, tick_permille: 20 },
+        // DISCO @400 MHz: ctx 11 us, irq worst 1.7 us, jitter 1 us.
+        "stm32h745i-disco/cm7" => Bounds { ctx_us: 35, irq_us: 6, jitter_us: 50, tick_permille: 20 },
+        // XMC @144 MHz: ctx 34 us, irq worst 4.4 us, jitter < 1 us.
+        "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 15, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }

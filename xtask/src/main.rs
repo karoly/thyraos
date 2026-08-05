@@ -256,6 +256,14 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
 /// flash: its attach sequence breakpoints the reset vector, which reads
 /// 0xFFFFFFFF on a blank device and is rejected as out of range.
 fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load_addr: &str) {
+    if !try_flash_probe(p, release, chip, jlink_device, load_addr) {
+        exit(1);
+    }
+}
+
+/// Like [`flash_probe`], but reports failure instead of exiting: the
+/// test matrix records an absent board as SKIP and moves on.
+fn try_flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load_addr: &str) -> bool {
     let elf = elf_path(p, release);
     let bin = format!("{elf}.bin");
     exec(&mut objcopy_cmd(
@@ -280,7 +288,7 @@ fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load
     match c.output() {
         Ok(o) if String::from_utf8_lossy(&o.stdout).matches("O.K.").count() >= 2 => {
             println!("+ flashed and running; console: picocom -b 115200 /dev/ttyACM<n> (J-Link CDC)");
-            return;
+            return true;
         }
         _ => eprintln!("J-Link flashing unavailable; trying probe-rs..."),
     }
@@ -296,9 +304,10 @@ fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load
         _ => {
             eprintln!("no working flasher. Install SEGGER J-Link tools or probe-rs-tools.");
             eprintln!("image: {elf} (raw: {bin})");
-            exit(1);
+            return false;
         }
     }
+    true
 }
 
 /// Build the raw image and, if a serial console is attached, push it
@@ -640,7 +649,9 @@ fn test_platform(p: &Platform, release: bool) -> String {
         }
         Run::Probe { chip, jlink_device, load_addr } => {
             build(p, release, &example);
-            flash_probe(p, release, chip, jlink_device, load_addr);
+            if !try_flash_probe(p, release, chip, jlink_device, load_addr) {
+                return "SKIP (no flasher reached the board; connected?)".into();
+            }
             // Boot-time background work must finish before timing tests
             // run: the XMC's cpuclk calibration busy-polls RTC edges at
             // priority 1 for up to ~10 s and distorts jitter numbers
