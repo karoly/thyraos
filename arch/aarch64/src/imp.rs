@@ -82,6 +82,25 @@ static SAVED_SCTLR: AtomicUsize = AtomicUsize::new(0);
 /// setup: evidence, not intent (bit N = core N).
 static ONLINE: AtomicUsize = AtomicUsize::new(1);
 
+/// Which core is executing, as the scheduler's index: matched from
+/// MPIDR against the table the primary published (0 for the boot core,
+/// whose MPIDR the platform registers at init).
+pub fn core_id() -> usize {
+    let mpidr: u64;
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack)) };
+    let me = mpidr as usize & 0xff_ffff;
+    (0..CORE_MPIDR.len())
+        .find(|&i| CORE_MPIDR[i].load(Ordering::Relaxed) == me)
+        .unwrap_or(0)
+}
+
+/// Record the boot core's MPIDR so [`core_id`] can name it 0.
+pub fn register_boot_core() {
+    let mpidr: u64;
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack)) };
+    CORE_MPIDR[0].store(mpidr as usize & 0xff_ffff, Ordering::Release);
+}
+
 /// Which cores have reported themselves online.
 pub fn online_mask() -> usize {
     ONLINE.load(Ordering::Acquire)
@@ -188,9 +207,20 @@ extern "C" fn _thyra_secondary_main(_x0: u64) -> ! {
         gicv3_cpu_interface_on();
     }
     ONLINE.fetch_or(1 << core, Ordering::AcqRel);
-    // A secondary never returns: it has no caller to go back to (the
-    // stub's x30 is whatever firmware left). Park until the scheduler
-    // learns to place work here.
+
+    // Join the scheduler: adopt this core's idle thread, arm this
+    // core's own timer (the generic timer is per-core, and only core 0
+    // advances the global tick), then idle. From here the timer IRQ
+    // preempts this core into whatever affinity allows.
+    unsafe { thyra_kernel::sched::secondary_start(core as usize) };
+    if GIC_GEN.load(Ordering::Relaxed) == 3 {
+        gicv3().enable(timer_intid());
+    }
+    timer_rearm();
+    unsafe {
+        asm!("msr cntp_ctl_el0, {}", in(reg) 1u64);
+        asm!("msr daifclr, #3");
+    }
     loop {
         unsafe { asm!("wfi") };
     }
@@ -304,8 +334,21 @@ pub fn init_cpu() {
 static GIC_GEN: AtomicUsize = AtomicUsize::new(0);
 static GICR: AtomicUsize = AtomicUsize::new(0);
 
+/// Size of one core's redistributor frame pair (RD_base + SGI_base).
+const GICR_STRIDE: usize = 0x2_0000;
+
+/// The GIC as seen by the CALLING core: private interrupts (SGIs, PPIs,
+/// the timer) live in that core's own redistributor frame, so a
+/// secondary enabling its timer through core 0's frame would arm
+/// nothing and then sleep forever waiting for it.
 fn gicv3() -> GicV3 {
-    unsafe { GicV3::new(GICD.load(Ordering::Relaxed), GICR.load(Ordering::Relaxed)) }
+    let core = thyra_kernel::sched::core_id();
+    unsafe {
+        GicV3::new(
+            GICD.load(Ordering::Relaxed),
+            GICR.load(Ordering::Relaxed) + core * GICR_STRIDE,
+        )
+    }
 }
 
 /// Enable the system-register CPU interface and open the priority mask.
@@ -334,7 +377,12 @@ extern "C" fn aarch64_fiq_handler() {
     let intid = iar & 0x3ff;
     if intid == timer_intid() {
         timer_rearm();
-        timer::tick();
+        // The generic timer is per-core, but the kernel's tick is one
+        // clock: only core 0 advances it, while every core reschedules
+        // (that is what makes a secondary preempt into work).
+        if thyra_kernel::sched::core_id() == 0 {
+            timer::tick();
+        }
     } else if intid < SPURIOUS {
         kprintln!("\nspurious FIQ, intid {intid} with no handler: masking it");
         gicv3().disable(intid);
@@ -480,7 +528,10 @@ extern "C" fn aarch64_irq_handler() {
     let intid = iar & 0x3ff;
     if intid == timer_intid() {
         timer_rearm();
-        timer::tick();
+        // See the FIQ path: one kernel tick, driven by core 0 only.
+        if thyra_kernel::sched::core_id() == 0 {
+            timer::tick();
+        }
     } else if intid < SPURIOUS {
         // No owner: report and mask, otherwise the source keeps
         // re-asserting and the CPU never leaves the handler.

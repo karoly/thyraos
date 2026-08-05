@@ -52,6 +52,7 @@ pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi
     protect_stack,
     unprotect_stack,
     unprotect_range,
+    core_id: || 0,
     deferred_switch: false,
 };
 

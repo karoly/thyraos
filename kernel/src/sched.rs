@@ -26,7 +26,10 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::sync::RawMutex;
 use crate::timer;
 
-pub const MAX_THREADS: usize = 12;
+/// Thread slots. The first `core_count()` are the per-core idle
+/// threads, so an SMP image starts with fewer free than a single-core
+/// one; 16 keeps room on a four-core board.
+pub const MAX_THREADS: usize = 16;
 const IDLE: usize = 0;
 pub const IDLE_PRIO: u8 = u8::MAX;
 
@@ -72,6 +75,9 @@ pub struct ArchApi {
     pub init_stack: unsafe fn(*mut u8, Entry, usize) -> *mut u8,
     pub context_switch: unsafe fn(*mut *mut u8, *mut u8),
     pub deferred_switch: bool,
+    /// Which core is executing (0 on single-core arches). SMP dispatch
+    /// keys every per-core decision on this.
+    pub core_id: fn() -> usize,
     /// Arm a hardware no-access guard at a task stack's base (MPU on
     /// Cortex-M; no-op until MMU support on the A-class/RISC-V ports).
     pub protect_stack: fn(slot: usize, base: *mut u8),
@@ -124,7 +130,20 @@ pub(crate) struct Tcb {
     /// Stack bounds, for diagnostics (watermark scans).
     pub(crate) stack_base: *mut u8,
     pub(crate) stack_len: usize,
+    /// Cores this thread may run on (bit per core). Placement becomes
+    /// affinity here; 0 means "no restriction" for older callers.
+    pub(crate) affinity: u8,
+    /// Core currently executing it while `Running`, else `NO_CORE`.
+    pub(crate) on_core: u8,
+    /// The thread's real entry and argument. Threads start inside the
+    /// kernel trampoline, which hands the critical section over before
+    /// calling this (see `thread_trampoline`).
+    pub(crate) entry: Option<Entry>,
+    pub(crate) arg: usize,
 }
+
+/// `Tcb::on_core` when the thread is not running anywhere.
+pub(crate) const NO_CORE: u8 = 0xff;
 
 const FREE_TCB: Tcb = Tcb {
     name: "",
@@ -141,6 +160,10 @@ const FREE_TCB: Tcb = Tcb {
     run_ticks: 0,
     stack_base: null_mut(),
     stack_len: 0,
+    affinity: 0,
+    on_core: NO_CORE,
+    entry: None,
+    arg: 0,
 };
 
 struct Shared<T>(UnsafeCell<T>);
@@ -150,11 +173,72 @@ unsafe impl<T> Sync for Shared<T> {}
 static POOL: Shared<[Tcb; MAX_THREADS]> = Shared(UnsafeCell::new([FREE_TCB; MAX_THREADS]));
 static ARCH: Shared<Option<ArchApi>> = Shared(UnsafeCell::new(None));
 
+/// Cores one kernel image can schedule on. Single-core boards use
+/// exactly index 0 and pay nothing for the rest.
+pub const MAX_CORES: usize = 4;
+
+/// Thread slot `c` is core `c`'s idle thread: a core always has
+/// something runnable, and idle threads never migrate.
+const fn idle_of(core: usize) -> usize {
+    core
+}
+
 static INITED: AtomicBool = AtomicBool::new(false);
-static CURRENT: AtomicUsize = AtomicUsize::new(IDLE);
-static PREV: AtomicUsize = AtomicUsize::new(IDLE);
-static SWITCH_PENDING: AtomicBool = AtomicBool::new(false);
-static NEED_RESCHED: AtomicBool = AtomicBool::new(false);
+static CORES: AtomicUsize = AtomicUsize::new(1);
+static CURRENT: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
+static PREV: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
+static SWITCH_PENDING: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+static NEED_RESCHED: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+
+// ---- the big kernel lock ---------------------------------------------------
+// One lock guards all scheduler and primitive state. It is RECURSIVE
+// (the same critical section nests: unblock inside a queue operation
+// inside a syscall) and it is HELD ACROSS CONTEXT SWITCHES: a thread
+// that blocks hands the section to whoever runs next, and the depth
+// belongs to the lock, not to a core, so a thread may release on a
+// different core than it acquired. Uncontended on single-core boards,
+// where it costs one atomic swap per critical section.
+
+const NO_OWNER: usize = usize::MAX;
+static LOCK_OWNER: AtomicUsize = AtomicUsize::new(NO_OWNER);
+static LOCK_DEPTH: AtomicUsize = AtomicUsize::new(0);
+
+/// Which core is executing this code.
+pub fn core_id() -> usize {
+    match arch() {
+        Some(a) => (a.core_id)().min(MAX_CORES - 1),
+        None => 0,
+    }
+}
+
+fn lock_acquire(me: usize) {
+    if LOCK_OWNER.load(Ordering::Relaxed) == me {
+        LOCK_DEPTH.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    while LOCK_OWNER
+        .compare_exchange_weak(NO_OWNER, me, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    LOCK_DEPTH.store(1, Ordering::Relaxed);
+}
+
+fn lock_release() {
+    if LOCK_DEPTH.load(Ordering::Relaxed) > 1 {
+        LOCK_DEPTH.fetch_sub(1, Ordering::Relaxed);
+    } else {
+        LOCK_DEPTH.store(0, Ordering::Relaxed);
+        LOCK_OWNER.store(NO_OWNER, Ordering::Release);
+    }
+}
+
+/// After a context switch the section continues on THIS core, so the
+/// lock's owner follows the execution, not the thread.
+fn lock_reown(me: usize) {
+    LOCK_OWNER.store(me, Ordering::Relaxed);
+}
 
 fn arch() -> Option<ArchApi> {
     if INITED.load(Ordering::Acquire) {
@@ -167,23 +251,50 @@ fn arch() -> Option<ArchApi> {
 /// Adopt the boot context as the idle thread and capture the arch API.
 /// Must run before interrupts are enabled.
 pub fn init(api: ArchApi) {
+    init_smp(api, 1)
+}
+
+/// Like [`init`], declaring how many cores this image will schedule on.
+/// Slots `0..cores` become the per-core idle threads; core 0's is the
+/// boot context, the others are adopted by [`secondary_start`].
+pub fn init_smp(api: ArchApi, cores: usize) {
+    let cores = cores.clamp(1, MAX_CORES);
     unsafe {
         *ARCH.0.get() = Some(api);
         let pool = &mut *POOL.0.get();
-        pool[IDLE].name = "idle";
-        pool[IDLE].state = State::Running;
-        pool[IDLE].prio = IDLE_PRIO;
-        pool[IDLE].base_prio = IDLE_PRIO;
+        for c in 0..cores {
+            let i = idle_of(c);
+            pool[i].name = "idle";
+            pool[i].state = if c == 0 { State::Running } else { State::Ready };
+            pool[i].prio = IDLE_PRIO;
+            pool[i].base_prio = IDLE_PRIO;
+            pool[i].affinity = 1 << c; // an idle thread never migrates
+            pool[i].on_core = if c == 0 { 0 } else { NO_CORE };
+            CURRENT[c].store(i, Ordering::Relaxed);
+            PREV[c].store(i, Ordering::Relaxed);
+        }
+        pool[IDLE].on_core = 0;
     }
+    CORES.store(cores, Ordering::Release);
     INITED.store(true, Ordering::Release);
 }
 
-/// Run `f` with interrupts disabled (no-op wrapper before [`init`]).
+/// How many cores this image schedules on.
+pub fn core_count() -> usize {
+    CORES.load(Ordering::Acquire)
+}
+
+/// Run `f` as a kernel critical section: interrupts masked on this
+/// core AND the big kernel lock held, so the section is exclusive
+/// against every other core too. No-op wrapper before [`init`].
 pub fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R {
     match arch() {
         Some(a) => {
             let flags = (a.irq_save)();
+            let me = (a.core_id)().min(MAX_CORES - 1);
+            lock_acquire(me);
             let r = f();
+            lock_release();
             (a.irq_restore)(flags);
             r
         }
@@ -200,7 +311,13 @@ pub(crate) unsafe fn tcb(i: usize) -> &'static mut Tcb {
 }
 
 pub(crate) fn current_idx() -> usize {
-    CURRENT.load(Ordering::Relaxed)
+    CURRENT[core_id()].load(Ordering::Relaxed)
+}
+
+/// The thread index running on `core` (its idle thread when nothing
+/// else is).
+pub(crate) fn current_idx_on(core: usize) -> usize {
+    CURRENT[core.min(MAX_CORES - 1)].load(Ordering::Relaxed)
 }
 
 /// Mark the current thread Blocked and pick a successor. Deferred-switch
@@ -241,7 +358,7 @@ pub fn current_name() -> &'static str {
 
 /// True if the caller is the idle thread (which must never be killed).
 pub fn current_is_idle() -> bool {
-    current_idx() == 0
+    current_idx() < core_count()
 }
 
 /// Effective priority of the calling thread (shows inheritance boosts).
@@ -266,17 +383,23 @@ pub unsafe fn spawn_raw(
     let api = arch().expect("sched::init before spawn");
     with_irqs_off(|| {
         let pool = &mut *POOL.0.get();
-        let slot = (1..MAX_THREADS)
+        // Slots below `cores` are the per-core idle threads.
+        let first = core_count();
+        let slot = (first..MAX_THREADS)
             .find(|&i| pool[i].state == State::Free)
             .ok_or(SpawnError::NoFreeSlot)?;
         let top = ((stack as usize + stack_len) & !15) as *mut u8;
         (api.protect_stack)(slot, stack);
         pool[slot] = Tcb {
             name,
-            sp: (api.init_stack)(top, entry, arg),
+            sp: (api.init_stack)(top, thread_trampoline, slot),
             state: State::Ready,
             prio,
             base_prio: prio,
+            affinity: 0, // any core, until a placement says otherwise
+            on_core: NO_CORE,
+            entry: Some(entry),
+            arg,
             stack_base: stack,
             stack_len,
             ..FREE_TCB
@@ -342,7 +465,7 @@ pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
 pub fn kill(id: ThreadId) -> Result<(), &'static str> {
     with_irqs_off(|| unsafe {
         let i = id.0;
-        if i == IDLE {
+        if i < core_count() {
             return Err("cannot kill the idle thread");
         }
         if i == current_idx() {
@@ -362,7 +485,9 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
                         pool[j].state = State::Ready;
                     }
                 }
-                NEED_RESCHED.store(true, Ordering::Relaxed);
+                for c in 0..core_count() {
+                    NEED_RESCHED[c].store(true, Ordering::Relaxed);
+                }
                 Ok(())
             }
         }
@@ -394,7 +519,7 @@ pub fn threads(mut f: impl FnMut(ThreadId, &'static str, &'static str, u8, u8)) 
 pub fn exit() -> ! {
     with_irqs_off(|| unsafe {
         let cur = current_idx();
-        debug_assert!(cur != IDLE, "the idle thread cannot exit");
+        debug_assert!(cur >= core_count(), "an idle thread cannot exit");
         debug_assert!(tcb(cur).held_locks == 0, "thread exited holding a mutex");
         let joiners = tcb(cur).join_waiters;
         tcb(cur).join_waiters = 0;
@@ -422,7 +547,7 @@ pub extern "C" fn _thyra_task_exit() -> ! {
 /// Wait until thread `id` exits, then recycle its slot.
 pub fn join(id: ThreadId) {
     let id = id.0;
-    assert!(id != IDLE && id < MAX_THREADS);
+    assert!(id >= core_count() && id < MAX_THREADS);
     loop {
         let done = with_irqs_off(|| unsafe {
             match tcb(id).state {
@@ -612,6 +737,59 @@ pub fn yield_now() {
     with_irqs_off(|| unsafe { schedule_locked() });
 }
 
+/// Every thread starts here. A fresh thread inherits the kernel
+/// critical section from the core that switched to it (the lock is
+/// held across context switches), so the FIRST thing it must do is
+/// hand that section back: otherwise the lock is never released and
+/// every other core spins forever, which is exactly what a pinned
+/// thread never being picked up looks like.
+extern "C" fn thread_trampoline(slot: usize) {
+    let (entry, arg) = unsafe {
+        let t = tcb(slot);
+        (t.entry, t.arg)
+    };
+    lock_reown(core_id());
+    lock_release();
+    if let Some(e) = entry {
+        e(arg);
+    }
+    exit()
+}
+
+/// Which core thread `id` is running on, or `None` when it is not
+/// running right now. Evidence for `ps` on SMP images.
+pub fn thread_core(id: ThreadId) -> Option<usize> {
+    with_irqs_off(|| unsafe {
+        let t = tcb(id.0);
+        (t.state == State::Running && t.on_core != NO_CORE).then_some(t.on_core as usize)
+    })
+}
+
+/// Restrict a thread to a set of cores (bit per core; 0 = anywhere).
+pub fn set_affinity(id: ThreadId, mask: u8) {
+    with_irqs_off(|| unsafe { tcb(id.0).affinity = mask });
+}
+
+/// A secondary core joins the scheduler: it adopts its own idle thread
+/// as the running context, after which the caller enables interrupts
+/// and idles. Its timer IRQ then preempts it into whatever work
+/// affinity allows.
+///
+/// # Safety
+/// Call once per core, from that core, after its MMU/vectors/IRQ
+/// controller are up and before it enables interrupts.
+pub unsafe fn secondary_start(core: usize) {
+    let core = core.min(MAX_CORES - 1);
+    let i = idle_of(core);
+    lock_acquire(core);
+    let pool = &mut *POOL.0.get();
+    pool[i].state = State::Running;
+    pool[i].on_core = core as u8;
+    CURRENT[core].store(i, Ordering::Relaxed);
+    PREV[core].store(i, Ordering::Relaxed);
+    lock_release();
+}
+
 /// Timer-tick hook (IRQ context): wake due sleepers, request time slicing.
 pub fn on_tick(now: u32) {
     if !INITED.load(Ordering::Acquire) {
@@ -622,50 +800,75 @@ pub fn on_tick(now: u32) {
         // CPU accounting by sampling: whoever the tick interrupted was
         // running. Coarse (tick-resolution) and exactly what `top`
         // needs for percentages.
-        pool[current_idx()].run_ticks = pool[current_idx()].run_ticks.wrapping_add(1);
+        for c in 0..core_count() {
+            let i = current_idx_on(c);
+            pool[i].run_ticks = pool[i].run_ticks.wrapping_add(1);
+        }
         for t in pool.iter_mut() {
             if t.state == State::Sleeping && now.wrapping_sub(t.wake_at) as i32 >= 0 {
                 t.state = State::Ready;
             }
         }
     }
-    NEED_RESCHED.store(true, Ordering::Relaxed);
+    for c in 0..core_count() {
+        NEED_RESCHED[c].store(true, Ordering::Relaxed);
+    }
 }
 
 /// Called by the arch at the tail of every IRQ (after EOI/re-arm), with
 /// interrupts still masked: perform any reschedule the tick requested.
 pub fn maybe_preempt() {
-    if INITED.load(Ordering::Acquire) && NEED_RESCHED.swap(false, Ordering::Relaxed) {
-        unsafe { schedule_locked() }
+    if !INITED.load(Ordering::Acquire) {
+        return;
+    }
+    let me = core_id();
+    // An idle core always looks for work: its own timer IRQ is the only
+    // thing that wakes it, and the flag may have been consumed by the
+    // core that set it.
+    let idle_here = current_idx_on(me) < core_count();
+    if NEED_RESCHED[me].swap(false, Ordering::Relaxed) || idle_here {
+        // The switch itself must be exclusive against the other cores,
+        // and IRQs are already masked in this context.
+        lock_acquire(me);
+        unsafe { schedule_locked() };
+        lock_release();
     }
 }
 
 /// Deferred-switch (PendSV) callback: the exception hands in the live
 /// stack pointer and receives the one to resume. Runs with IRQs masked.
 pub fn pendsv_swap(cur_sp: *mut u8) -> *mut u8 {
+    let me = core_id();
     unsafe {
         let pool = &mut *POOL.0.get();
-        pool[PREV.load(Ordering::Relaxed)].sp = cur_sp;
-        SWITCH_PENDING.store(false, Ordering::Relaxed);
-        pool[CURRENT.load(Ordering::Relaxed)].sp
+        pool[PREV[me].load(Ordering::Relaxed)].sp = cur_sp;
+        SWITCH_PENDING[me].store(false, Ordering::Relaxed);
+        pool[CURRENT[me].load(Ordering::Relaxed)].sp
     }
 }
 
 /// Pick the highest-priority runnable thread, scanning from CURRENT+1 so
 /// priority ties rotate round-robin. The idle thread is always runnable.
-unsafe fn pick(pool: &[Tcb; MAX_THREADS], cur: usize) -> usize {
-    let mut best = IDLE;
+unsafe fn pick(pool: &[Tcb; MAX_THREADS], cur: usize, core: usize) -> usize {
+    let mut best = idle_of(core);
     let mut best_prio = u16::MAX;
     for off in 1..=MAX_THREADS {
         let i = (cur + off) % MAX_THREADS;
-        let runnable = match pool[i].state {
+        let t = &pool[i];
+        // Affinity: 0 means "anywhere". A thread Running elsewhere is
+        // not available to this core, which is what makes the same
+        // ready list safe for every core to scan.
+        if t.affinity != 0 && t.affinity & (1 << core) == 0 {
+            continue;
+        }
+        let runnable = match t.state {
             State::Ready => true,
             State::Running => i == cur,
             _ => false,
         };
-        if runnable && (pool[i].prio as u16) < best_prio {
+        if runnable && (t.prio as u16) < best_prio {
             best = i;
-            best_prio = pool[i].prio as u16;
+            best_prio = t.prio as u16;
         }
     }
     best
@@ -674,30 +877,36 @@ unsafe fn pick(pool: &[Tcb; MAX_THREADS], cur: usize) -> usize {
 /// Core dispatch; IRQs must be masked.
 pub(crate) unsafe fn schedule_locked() {
     let api = (*ARCH.0.get()).unwrap();
+    let me = (api.core_id)().min(MAX_CORES - 1);
     let pool = &mut *POOL.0.get();
-    let cur = CURRENT.load(Ordering::Relaxed);
-    let next = pick(pool, cur);
+    let cur = CURRENT[me].load(Ordering::Relaxed);
+    let next = pick(pool, cur, me);
     if next == cur {
         return;
     }
     if pool[cur].state == State::Running {
         pool[cur].state = State::Ready;
+        pool[cur].on_core = NO_CORE;
     }
     pool[next].state = State::Running;
+    pool[next].on_core = me as u8;
 
     if api.deferred_switch {
         // PREV must keep naming the thread whose registers are still live
         // if a second reschedule lands before PendSV runs.
-        if !SWITCH_PENDING.swap(true, Ordering::Relaxed) {
-            PREV.store(cur, Ordering::Relaxed);
+        if !SWITCH_PENDING[me].swap(true, Ordering::Relaxed) {
+            PREV[me].store(cur, Ordering::Relaxed);
         }
-        CURRENT.store(next, Ordering::Relaxed);
+        CURRENT[me].store(next, Ordering::Relaxed);
         (api.context_switch)(null_mut(), null_mut()); // just pends
     } else {
-        PREV.store(cur, Ordering::Relaxed);
-        CURRENT.store(next, Ordering::Relaxed);
+        PREV[me].store(cur, Ordering::Relaxed);
+        CURRENT[me].store(next, Ordering::Relaxed);
         let save = &mut pool[cur].sp as *mut *mut u8;
         (api.context_switch)(save, pool[next].sp);
+        // Resumed (possibly on another core): the critical section
+        // travels with execution, so the lock's owner follows.
+        lock_reown((api.core_id)().min(MAX_CORES - 1));
         // ...much later, this thread is switched back to and resumes here.
     }
 }

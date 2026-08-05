@@ -194,6 +194,7 @@ extern "C" fn kmain() -> ! {
         ipc_notify: ring_m4,
         app_tasks: spawn_all,
         platform_tasks,
+        cores: 1,
         sched_api: thyra_arch_armv7em::SCHED_API,
     })
 }

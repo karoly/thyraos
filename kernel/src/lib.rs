@@ -187,7 +187,7 @@ pub fn main(boot_info: &BootInfo) -> ! {
     ipc::set_notify(boot_info.ipc_notify);
     irq::set_registrar(boot_info.irq_register);
     console::stdin_init();
-    sched::init(boot_info.sched_api);
+    sched::init_smp(boot_info.sched_api, boot_info.cores.max(1));
     (boot_info.app_tasks)(
         task::CoreId(boot_info.core_id),
         task::ClusterId(boot_info.cluster_id),
@@ -279,4 +279,8 @@ pub struct BootInfo {
     /// The architecture's scheduler hooks, bundled by the arch crate
     /// (e.g. `thyra_arch_armv7em::SCHED_API`).
     pub sched_api: sched::ArchApi,
+    /// How many cores THIS kernel image schedules on: 1 for the AMP
+    /// model (one image per core) and the single-core boards, more
+    /// when the image drives secondaries itself (SMP).
+    pub cores: usize,
 }

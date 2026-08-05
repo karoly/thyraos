@@ -92,12 +92,22 @@ command!("ps", "thread table (all reachable cores)", |_| {
             return f();
         }
     }
-    kprintln!("  id name                 state     prio");
+    let smp = sched::core_count() > 1;
+    kprintln!("  id name                 state     prio{}", if smp { "  core" } else { "" });
     sched::threads(|id, name, state, prio, base| {
+        let core = match (smp, sched::thread_core(id)) {
+            (false, _) => cell(format_args!("")),
+            (true, Some(c)) => cell(format_args!("  c{c}")),
+            (true, None) => cell(format_args!("  -")),
+        };
         if prio == base {
-            kprintln!("  {:>2} {name:<20} {state:<9} {prio}", id.index());
+            kprintln!("  {:>2} {name:<20} {state:<9} {prio}{}", id.index(), core.as_str());
         } else {
-            kprintln!("  {:>2} {name:<20} {state:<9} {prio} (base {base})", id.index());
+            kprintln!(
+                "  {:>2} {name:<20} {state:<9} {prio} (base {base}){}",
+                id.index(),
+                core.as_str()
+            );
         }
     });
 });

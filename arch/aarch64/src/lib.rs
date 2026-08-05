@@ -27,6 +27,10 @@ mod stub {
     pub fn online_mask() -> usize {
         1
     }
+    pub fn core_id() -> usize {
+        0
+    }
+    pub fn register_boot_core() {}
     pub fn init_mmu(_dram_base: usize, _dram_len: usize) {}
     pub fn init_irqs_and_timer_gicv3(_gicd: usize, _gicr: usize) {
         unimplemented!("aarch64 only")
@@ -64,6 +68,7 @@ pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi
     protect_stack,
     unprotect_stack,
     unprotect_range,
+    core_id: core_id,
     deferred_switch: false,
 };
 

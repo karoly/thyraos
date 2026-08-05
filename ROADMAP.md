@@ -226,7 +226,18 @@ verified on silicon (`core start`, `core`). Each secondary replays the
 primary's MMU, installs vectors, wakes its GIC interface and parks.
 See the board README for the four silent-hang lessons.
 
-Slice 2 (the kernel half, not started): per-core CURRENT and run
+Slice 2 DONE (2026-08-05): the kernel half. Big kernel lock (recursive,
+handed across context switches), per-core current/prev/resched/idle
+state, affinity-aware picking, core-0-only tick with per-core
+preemption, and the thread-entry trampoline that hands the lock over.
+Verified on silicon: threads pinned to each of the four A55s run there
+(`pin`), primitives pass under SMP, and every single-core target is
+unchanged at 66/66.
+
+Remaining for M7: per-core run queues instead of one lock, load
+balancing for unpinned threads, and MMU-based memory protection.
+
+Superseded scope note (what slice 2 was planned to be): per-core CURRENT and run
 state, a cross-core lock (the current `with_irqs_off` assumes one core
 touches the scheduler), per-core timer ticks driving preemption, and
 `Placement` becoming an affinity mask. That is where "four cores under

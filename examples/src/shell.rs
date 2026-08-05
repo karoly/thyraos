@@ -355,6 +355,23 @@ fn peer_table_hook(core: u32, slot: u32, out: &mut thyra_api::AbiThreadInfo) -> 
 
 /// The every-core thread table, plugged into the kernel's `ps`.
 fn ps_all() {
+    // On an SMP image the interesting column is which core each thread
+    // is on, not which kernel instance is answering.
+    if thyra_kernel::sched::core_count() > 1 {
+        kprintln!("  id name                 state     prio  core");
+        sched::threads(|id, name, state, prio, base| {
+            let core = match thyra_kernel::sched::thread_core(id) {
+                Some(c) => c as i32,
+                None => -1,
+            };
+            if core >= 0 {
+                kprintln!("  {:>2} {name:<20} {state:<9} {prio} (base {base})  c{core}", id.index());
+            } else {
+                kprintln!("  {:>2} {name:<20} {state:<9} {prio} (base {base})  -", id.index());
+            }
+        });
+        return;
+    }
     kprintln!("  core id name                 state     prio");
     let here = task::current_core();
     sched::threads(|id, name, state, prio, base| {

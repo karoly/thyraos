@@ -93,7 +93,53 @@ register the kernel writes redirects to its EL2 equivalent.
 - The USB-serial adapter's device node changes across a board power cycle;
   address it by `/dev/serial/by-id/...`.
 
-## SMP bring-up (roadmap M7, first slice)
+## SMP (roadmap M7): one kernel, four cores
+
+`core start <1..3>` brings a core up and it JOINS THE SCHEDULER: it
+adopts its own idle thread, arms its own timer, and from then on its
+timer interrupt preempts it into whatever work affinity allows.
+Verified on silicon with `pin <core>`, which pins a spinner and asks
+the scheduler where it ran:
+
+```
+thyra> core start 1
+core 1: PSCI ON, reported online
+thyra> pin 1
+spinner is running on c1
+```
+
+All four A55s were exercised this way, and `ptest` (16 primitive
+checks) passes with the secondaries running. `ps` gains a core column
+on SMP images.
+
+How the kernel does it:
+
+- **One big kernel lock**, recursive and held across context switches:
+  a thread that blocks hands the critical section to whoever runs next,
+  so the lock's depth belongs to the lock, not to a core. Single-core
+  boards pay one uncontended atomic swap per critical section, which is
+  why every other target still passes 66/66 unchanged.
+- **Per-core scheduler state**: current thread, previous, reschedule
+  flag and idle thread are per core (slots `0..cores` are the idle
+  threads). `pick()` skips threads whose affinity excludes this core or
+  that are running on another one.
+- **One clock, many timers**: the generic timer is per core, but only
+  core 0 advances the kernel tick; every core reschedules on its own
+  timer interrupt.
+- **The trampoline that makes it work**: a freshly started thread
+  inherits the lock from the core that switched to it, so it MUST hand
+  it back before running user code. Without that the lock is never
+  released, every other core spins forever, and the symptom is a pinned
+  thread that is simply never picked up.
+- **Per-core GIC frames**: private interrupts (the timer PPI) live in
+  each core's own redistributor. A secondary enabling its timer through
+  core 0's frame arms nothing and then sleeps forever waiting for it.
+
+Still to come: work stealing / load balancing (threads without affinity
+are placed where they first fit), and per-core run queues instead of
+one lock.
+
+## SMP bring-up: the PSCI half
 
 All four A55s now run ThyraOS code. `core start <1..3>` asks firmware
 (PSCI `CPU_ON`, SMC, per `enable-method = "psci"` in the vendor tree)

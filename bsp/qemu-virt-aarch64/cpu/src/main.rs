@@ -56,6 +56,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         ipc_notify: no_notify,
         app_tasks: spawn_all,
         platform_tasks,
+        cores: 1,
         sched_api: thyra_arch_aarch64::SCHED_API,
     })
 }

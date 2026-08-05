@@ -61,7 +61,7 @@ thyra_kernel::command!("core", "core [start N|status]: secondary A55 bring-up", 
                     if n == 0 {
                         "running ThyraOS (primary)"
                     } else if mask & (1 << n) != 0 {
-                        "online, parked (no scheduler yet)"
+                        "online, scheduling (idle when no work fits)"
                     } else {
                         "held by firmware"
                     }
@@ -95,6 +95,42 @@ thyra_kernel::command!("core", "core [start N|status]: secondary A55 bring-up", 
     }
 });
 
+/// Proof that a secondary core actually EXECUTES kernel threads: spawn
+/// a spinner pinned to one core and report which core the scheduler
+/// says it ran on, plus the CPU ticks it accumulated there.
+static SPIN: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn spinner() {
+    let t0 = thyra_kernel::timer::ticks();
+    while thyra_kernel::timer::ticks().wrapping_sub(t0) < 200 {
+        core::hint::spin_loop();
+    }
+}
+
+thyra_kernel::command!("pin", "pin <core>: run a spinner pinned to that core", |args| {
+    let Ok(n) = args.trim().parse::<usize>() else {
+        return thyra_kernel::kprintln!("usage: pin <0..3>");
+    };
+    if n >= thyra_kernel::sched::core_count() {
+        return thyra_kernel::kprintln!("core {n} is not scheduled by this image");
+    }
+    match SPIN.spawn("spinner", 2, spinner) {
+        Err(e) => thyra_kernel::kprintln!("spawn failed: {e:?}"),
+        Ok(id) => {
+            thyra_kernel::sched::set_affinity(id, 1 << n);
+            // Let it get picked up, then look at where it actually is.
+            thyra_kernel::sched::sleep_ms(50);
+            match thyra_kernel::sched::thread_core(id) {
+                Some(c) => thyra_kernel::kprintln!("spinner is running on c{c}"),
+                None => thyra_kernel::kprintln!("spinner has not been picked up yet"),
+            }
+            thyra_kernel::sched::join(id);
+            SPIN.release();
+            thyra_kernel::kprintln!("spinner finished");
+        }
+    }
+});
+
 fn platform_tasks() {
     // SAFETY: once, before any LED or button is bound.
     unsafe { thyra_drivers::rtd16xx::board_devices::init(board::GPIO.base) };
@@ -116,6 +152,8 @@ compile_error!("build through `cargo xtask` (or enable the `application` feature
 /// tree to inherit; `dtb` is reported as 0.
 #[no_mangle]
 extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
+    // Name the boot core so `core_id()` can tell the cores apart.
+    thyra_arch_aarch64::register_boot_core();
     // DRAM bank 0 is 0x0004_0000..0x7fff_ffff; map the low 2 GiB Normal
     // so LDXR/STXR work, the rest Device. Must precede any atomic.
     thyra_arch_aarch64::init_mmu(0, 0x8000_0000);
@@ -142,6 +180,7 @@ extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
         ipc_notify: no_notify,
         app_tasks: spawn_all,
         platform_tasks,
+        cores: 4,
         sched_api: thyra_arch_aarch64::SCHED_API,
     })
 }
