@@ -289,9 +289,13 @@ Remaining M7 items, each with the evidence that decided it
   baseline of 3294, since the table was scanned in full before SMP
   too. Soak 70 820 to 80 776, recovering from -23 % to -13 % against
   pre-SMP. Case 109 guards the mask against drifting from the table.
-  Still to do: the other three boards have not run with it yet, and
-  spawn still scans linearly for a free slot, which is the likeliest
-  home of the remaining soak gap.
+  Still to do: the other three boards have not run with it yet.
+- **Free-slot bitmask for spawn: TRIED, REVERTED.** The remaining soak
+  gap is NOT spawn's linear scan. A free-slot mask bought +1.2 % soak
+  and cost 0.8 % on context switch (i.MX7, reproducible both ways),
+  and reverting restored both numbers exactly. Where the remaining
+  11 % soak gap against pre-SMP lives is still unknown; measure before
+  guessing again.
 - ~~**`pick` should scan a runnable bitmask, not the whole table.**~~
   Growing `MAX_THREADS` from 12 to 16 for four cores costs the DISCO
   about 500 cycles per context switch and 12 % of soak throughput,

@@ -214,10 +214,16 @@ attribution confirming itself, since the table was being scanned in
 full before SMP too, just twelve slots deep instead of sixteen.
 
 Soak recovered less, from -23 % to -13 % against the pre-SMP figure,
-which says the remaining cost is not in dispatch. The likely candidate
-is spawn, which still scans linearly for a free slot and which soak
-exercises every iteration; that is a second bitmask, not a mystery.
-Recording it here rather than rounding the result up to "fixed".
+which says the remaining cost is not in dispatch. The obvious suspect
+was spawn, which scans linearly for a free slot and which soak
+exercises every iteration, so that got a bitmask too. **It was the
+wrong suspect.** A free-slot mask moved soak by +1.2 % (80 776 to
+81 741) and cost 0.8 % on context switch (2593 to 2613 cycles),
+reproducible both ways across two runs each, and reverting it restored
+both numbers exactly. Nothing in it touches dispatch, so the context
+-switch cost was almost certainly code layout moving in the I-cache:
+not a cost that can be reasoned about or defended. It was reverted,
+and where the remaining soak gap lives is still an open question.
 
 Two attempted optimizations measured as noise on the M7 and are worth
 recording as negative results: passing `ArchApi` by reference instead

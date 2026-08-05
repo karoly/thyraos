@@ -1391,15 +1391,14 @@ fn timing_tests() {
         );
     }
 
-    // 109 the scheduler's slot bitmasks still agree with the thread
-    // table after heavy churn. `pick` walks the ready mask and `spawn`
-    // claims from the free mask, which is what makes table size free,
-    // but it means those masks ARE the ready and free sets as far as
-    // the scheduler is concerned: a drifted bit strands a runnable
-    // thread forever, dispatches a dead slot, or hands the same slot
-    // to two spawns, and none of that announces itself. So churn hard
-    // through every path that moves a thread between states, then
-    // recompute both sets from the table and compare.
+    // 109 the scheduler's ready bitmask still agrees with the thread
+    // table after heavy churn. `pick` walks the mask instead of the
+    // table, which is what makes table size free, but it means the
+    // mask IS the ready set as far as dispatch is concerned: a bit
+    // that drifts strands a runnable thread forever or dispatches a
+    // dead slot, and neither announces itself. So churn hard through
+    // every path that moves a thread between states, then recompute
+    // the set from the table and compare.
     {
         let mut churned = true;
         for _ in 0..50 {
@@ -1407,8 +1406,8 @@ fn timing_tests() {
         }
         check!(
             109,
-            "sched-slot-masks-consistent",
-            churned && sched::masks_sane(),
+            "sched-ready-mask-consistent",
+            churned && sched::ready_mask_sane(),
             "churn ok {churned}"
         );
     }
@@ -1522,12 +1521,12 @@ fn soak_invariants() -> bool {
         }
         a && b && !c
     };
-    // The slot bitmasks are scheduler bookkeeping, and five seconds of
-    // mixed workload is the best chance we get to catch one drifting.
+    // The ready bitmask is scheduler bookkeeping, and five seconds of
+    // mixed workload is the best chance we get to catch it drifting.
     tokens
         && Q.try_recv().is_none()
         && POOL.free_count() == 4
-        && sched::masks_sane()
+        && sched::ready_mask_sane()
 }
 
 fn soak_run(seconds: u32, report_id: u32) {
