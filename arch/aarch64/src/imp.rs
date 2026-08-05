@@ -215,6 +215,7 @@ extern "C" fn _thyra_secondary_main(_x0: u64) -> ! {
     unsafe { thyra_kernel::sched::secondary_start(core as usize) };
     if GIC_GEN.load(Ordering::Relaxed) == 3 {
         gicv3().enable(timer_intid());
+        gicv3().enable(RESCHED_SGI); // this core's reschedule IPI
     }
     timer_rearm();
     unsafe {
@@ -481,6 +482,33 @@ fn run_handler(intid: u32) -> bool {
 /// through the real dispatch path. GICv2 pends it through the
 /// distributor's SGIR; GICv3 through ICC_SGI1R_EL1, whose target is an
 /// affinity plus a bitmask of Aff0 within it.
+/// Send a software-generated interrupt to core `target` (its index in
+/// the scheduler's numbering, matched through the MPIDR table the
+/// primary published). This is the kernel's IPI: without it a core
+/// idling in `wfi` only notices new work at its next timer tick.
+pub fn sgi_to(target: usize, intid: u32) {
+    if GIC_GEN.load(Ordering::Relaxed) == 3 {
+        let mpidr = CORE_MPIDR
+            .get(target)
+            .map(|m| m.load(Ordering::Relaxed))
+            .filter(|&m| m != usize::MAX)
+            .unwrap_or(0) as u64;
+        let val = (1u64 << (mpidr & 0xf))
+            | (((mpidr >> 8) & 0xff) << 16)
+            | ((intid as u64 & 0xf) << 24)
+            | (((mpidr >> 16) & 0xff) << 32)
+            | (((mpidr >> 32) & 0xff) << 48);
+        unsafe { asm!("msr s3_0_c12_c11_5, {}", "isb", in(reg) val) }; // ICC_SGI1R_EL1
+    } else {
+        let gicd = GICD.load(Ordering::Relaxed);
+        if gicd != 0 {
+            // Target-list filter 0b00 with an explicit CPU bitmask.
+            let v = ((1u32 << (target & 7)) << 16) | intid;
+            unsafe { core::ptr::write_volatile((gicd + 0xF00) as *mut u32, v) };
+        }
+    }
+}
+
 pub fn sgi_self(intid: u32) {
     if GIC_GEN.load(Ordering::Relaxed) == 3 {
         let mpidr: u64;
@@ -502,6 +530,19 @@ pub fn sgi_self(intid: u32) {
             unsafe { core::ptr::write_volatile((gicd + 0xF00) as *mut u32, (2 << 24) | intid) };
         }
     }
+}
+
+/// SGI used to tell another core "you have work": its handler does
+/// nothing, because the dispatch tail calls `maybe_preempt` anyway.
+pub const RESCHED_SGI: u32 = 15;
+
+fn resched_ipi() {}
+
+/// Wire the reschedule IPI on the calling core and publish the kernel's
+/// cross-core kick.
+pub fn init_ipi() {
+    irq_register(RESCHED_SGI as usize, resched_ipi);
+    thyra_kernel::sched::set_ipi(|core| sgi_to(core, RESCHED_SGI));
 }
 
 /// Install the exception vectors. Separate from the interrupt controller

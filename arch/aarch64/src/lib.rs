@@ -23,6 +23,8 @@ mod stub {
     pub fn init_cpu() {}
     pub fn irq_register(_intid: usize, _handler: fn()) {}
     pub fn sgi_self(_intid: u32) {}
+    pub fn sgi_to(_target: usize, _intid: u32) {}
+    pub fn init_ipi() {}
     pub fn psci_cpu_on(_target_mpidr: u64, _core: u64) -> i64 {
         unimplemented!("aarch64 only")
     }

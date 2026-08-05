@@ -18,6 +18,7 @@ fn putc(b: u8) {
 
 fn irq_init() {
     thyra_arch_aarch64::init_irqs_and_timer(board::GICD.base, board::GICC.base);
+    thyra_arch_aarch64::init_ipi();
 }
 
 // Which application provides the tasks (see [features] in Cargo.toml).

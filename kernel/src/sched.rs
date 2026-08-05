@@ -225,6 +225,54 @@ pub fn lock_stats() -> (usize, usize) {
     )
 }
 
+/// Cross-core kick, registered by the arch that has one. Without it a
+/// core idling in `wfi` only learns about new work at its next timer
+/// tick, which on a 100 Hz kernel is up to 10 ms after the fact.
+static IPI: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_ipi(f: fn(usize)) {
+    IPI.store(f as usize, Ordering::Release);
+}
+
+fn kick(core: usize) {
+    match IPI.load(Ordering::Acquire) {
+        0 => {}
+        raw => {
+            // SAFETY: stored from a valid fn in `set_ipi`.
+            let f: fn(usize) = unsafe { core::mem::transmute(raw) };
+            f(core);
+        }
+    }
+}
+
+/// A thread just became runnable: if another core should take it (this
+/// one is busy with something at least as urgent, or affinity forbids
+/// it here), poke that core so it reschedules now rather than at its
+/// next tick. Cheap and best-effort: a spurious kick costs one IPI.
+///
+/// # Safety
+/// Caller holds the critical section.
+pub(crate) unsafe fn kick_for(thread: usize) {
+    let cores = core_count();
+    if cores < 2 {
+        return;
+    }
+    let pool = &*POOL.0.get();
+    let t = &pool[thread];
+    let me = core_id();
+    for c in 0..cores {
+        if c == me || (t.affinity != 0 && t.affinity & (1 << c) == 0) {
+            continue;
+        }
+        // Kick a core that is idle, or running something less urgent.
+        let cur = CURRENT[c].load(Ordering::Relaxed);
+        if cur < cores || pool[cur].prio > t.prio {
+            kick(c);
+            return;
+        }
+    }
+}
+
 fn lock_acquire(me: usize) {
     if LOCK_OWNER.load(Ordering::Relaxed) == me {
         LOCK_DEPTH.fetch_add(1, Ordering::Relaxed);
@@ -366,6 +414,7 @@ pub(crate) fn set_live() {
 
 pub(crate) unsafe fn unblock(i: usize) {
     tcb(i).state = State::Ready;
+    kick_for(i);
     schedule_locked();
 }
 
@@ -416,7 +465,7 @@ pub unsafe fn spawn_raw(
             state: State::Ready,
             prio,
             base_prio: prio,
-            affinity: 0, // any core, until a placement says otherwise
+            affinity: PIN_NEXT.load(Ordering::Acquire) as u8,
             on_core: NO_CORE,
             entry: Some(entry),
             arg,
@@ -430,6 +479,7 @@ pub unsafe fn spawn_raw(
         // every target). Boot-time spawns stay lazy: the first switch
         // belongs to the tick after the boot context becomes idle.
         if LIVE.load(Ordering::Acquire) {
+            kick_for(slot);
             schedule_locked();
         }
         Ok(ThreadId(slot))
@@ -813,6 +863,17 @@ pub fn thread_core(id: ThreadId) -> Option<usize> {
 }
 
 /// Restrict a thread to a set of cores (bit per core; 0 = anywhere).
+/// Affinity the next `spawn_raw` on this core should apply. Set and
+/// cleared around a spawn (both under the same critical section as the
+/// spawn itself), so a pinned thread is never briefly runnable
+/// anywhere: without this, another core can pick it up in the window
+/// before `set_affinity` lands.
+static PIN_NEXT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn pin_next_spawn(mask: u8) {
+    PIN_NEXT.store(mask as usize, Ordering::Release);
+}
+
 pub fn set_affinity(id: ThreadId, mask: u8) {
     with_irqs_off(|| unsafe { tcb(id.0).affinity = mask });
 }
@@ -851,10 +912,18 @@ pub fn on_tick(now: u32) {
             let i = current_idx_on(c);
             pool[i].run_ticks = pool[i].run_ticks.wrapping_add(1);
         }
-        for t in pool.iter_mut() {
+        let mut woke = None;
+        for (i, t) in pool.iter_mut().enumerate() {
             if t.state == State::Sleeping && now.wrapping_sub(t.wake_at) as i32 >= 0 {
                 t.state = State::Ready;
+                woke = Some(i);
             }
+        }
+        // Sleepers wake on core 0's tick; the core that should run one
+        // may be idle right now, and its own tick is up to a period
+        // away.
+        if let Some(i) = woke {
+            kick_for(i);
         }
     }
     for c in 0..core_count() {

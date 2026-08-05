@@ -209,6 +209,23 @@ impl<const N: usize> Task<N> {
 
     /// Spawn a plain `fn()` on this slot's stack. Safe: the slot owns the
     /// stack and refuses double-use.
+    /// Like [`Task::spawn`] but pinned from the start: the thread is
+    /// created with `cores` as its affinity mask, so it can never be
+    /// picked up elsewhere in the window between spawning and a later
+    /// `set_affinity` (a race the SMP suite case found immediately).
+    pub fn spawn_on(
+        &'static self,
+        name: &'static str,
+        prio: u8,
+        cores: u8,
+        entry: fn(),
+    ) -> Result<ThreadId, SpawnError> {
+        sched::pin_next_spawn(cores);
+        let r = self.spawn_inner(name, prio, tramp_no_arg, entry as usize, 0);
+        sched::pin_next_spawn(0);
+        r
+    }
+
     pub fn spawn(&'static self, name: &'static str, prio: u8, entry: fn()) -> Result<ThreadId, SpawnError> {
         self.spawn_inner(name, prio, tramp_no_arg, entry as usize, 0)
     }

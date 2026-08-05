@@ -23,6 +23,7 @@ fn putc(b: u8) {
 
 fn irq_init() {
     thyra_arch_aarch64::init_irqs_and_timer_gicv3(board::GICD.base, board::GICR.base);
+    thyra_arch_aarch64::init_ipi();
 }
 
 static INPUT_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
@@ -166,7 +167,34 @@ thyra_kernel::command!("pin", "pin <core>: run a spinner pinned to that core", |
     }
 });
 
+/// An SMP image brings its cores up itself. Runs as a task, so the GIC
+/// and timer are live by then (a secondary touches both immediately);
+/// `core` is left for stopping and restarting them by hand.
+static SMP_UP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn smp_bring_up() {
+    for n in 1..thyra_kernel::sched::core_count() as u64 {
+        match thyra_arch_aarch64::psci_cpu_on(mpidr_of(n), n) {
+            0 | -4 => {
+                for _ in 0..20 {
+                    if thyra_arch_aarch64::online_mask() & (1 << n) != 0 {
+                        break;
+                    }
+                    thyra_kernel::sched::sleep_ms(5);
+                }
+            }
+            e => thyra_kernel::kprintln!("smp: core {n} refused ({e})"),
+        }
+    }
+    let mask = thyra_arch_aarch64::online_mask();
+    let online = (0..thyra_kernel::sched::core_count())
+        .filter(|c| mask & (1 << c) != 0)
+        .count();
+    thyra_kernel::kprintln!("smp: {online} of {} cores scheduling", thyra_kernel::sched::core_count());
+}
+
 fn platform_tasks() {
+    SMP_UP.spawn("smp-up", 1, smp_bring_up).unwrap();
     // SAFETY: once, before any LED or button is bound.
     unsafe { thyra_drivers::rtd16xx::board_devices::init(board::GPIO.base) };
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();

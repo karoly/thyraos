@@ -158,7 +158,18 @@ fn sched_tests() {
         }
     }
     F1.store(0, Ordering::Relaxed);
-    let id = HELPER_C.spawn("h-starved", PRIO_MID, count_forever).unwrap();
+    // Strict priority is a per-core property: on an SMP image a lower
+    // priority thread legitimately runs on ANOTHER core while this one
+    // is busy, so pin both sides to this core to test what the rule
+    // actually claims.
+    let here = sched::core_id() as u8;
+    let me = sched::current();
+    if sched::core_count() > 1 {
+        sched::set_affinity(me, 1 << here);
+    }
+    let id = HELPER_C
+        .spawn_on("h-starved", PRIO_MID, 1 << here, count_forever)
+        .unwrap();
     busy_ticks(3);
     let while_busy = F1.load(Ordering::Relaxed);
     sched::sleep(2);
@@ -166,6 +177,9 @@ fn sched_tests() {
     let _ = sched::kill(id);
     sched::join(id);
     HELPER_C.release();
+    if sched::core_count() > 1 {
+        sched::set_affinity(me, 0); // unpin the suite again
+    }
     check!(
         7,
         "sched-strict-priority",
@@ -322,6 +336,76 @@ fn sched_tests() {
     }
     #[cfg(not(any(all(target_arch = "arm", not(arm_aclass)), target_arch = "aarch64")))]
     check!(18, "sched-guard-recovery", true, "(skipped: no stack guards on this arch)");
+
+    // 105 cross-core wakeup latency: ready a thread that only ANOTHER
+    // core may run and see how long it waits. Without an IPI the
+    // target core sleeps until its own next tick, so this measures
+    // exactly what the kick was built for. Single-core images skip it.
+    if sched::core_count() > 1 {
+        fn stamp_when_run() {
+            F1.store(timer::ticks(), Ordering::Release);
+        }
+        let other = 1usize; // any secondary; core 0 is the caller
+        F1.store(u32::MAX, Ordering::Relaxed);
+        let id = HELPER_C
+            .spawn_on("h-wake", PRIO_HI, 1 << other, stamp_when_run)
+            .unwrap();
+        let t0 = timer::ticks();
+        // The spawn readied it; a kick should have gone out. Poll
+        // briefly rather than sleeping, so the measurement is of the
+        // wakeup, not of our own sleep.
+        let mut waited = 0;
+        while F1.load(Ordering::Acquire) == u32::MAX && waited < 50 {
+            sched::yield_now();
+            waited = timer::ticks().wrapping_sub(t0);
+        }
+        let ran_at = F1.load(Ordering::Acquire);
+        sched::join(id);
+        HELPER_C.release();
+        let delay = ran_at.wrapping_sub(t0);
+        check!(
+            105,
+            "smp-cross-core-wakeup",
+            ran_at != u32::MAX && delay <= 1,
+            "took {delay} ticks (a tick or more means no IPI)"
+        );
+    } else {
+        check!(105, "smp-cross-core-wakeup", true, "(single-core image)");
+    }
+
+    // 106 affinity is actually honoured: a thread pinned to a
+    // secondary must never be observed on this one.
+    if sched::core_count() > 1 {
+        fn spin_briefly() {
+            let t0 = timer::ticks();
+            while timer::ticks().wrapping_sub(t0) < 3 {
+                core::hint::spin_loop();
+            }
+        }
+        let id = HELPER_D
+            .spawn_on("h-affine", PRIO_MID, 1 << 1, spin_briefly)
+            .unwrap();
+        let mut seen_elsewhere = false;
+        let mut seen_on_1 = false;
+        for _ in 0..200 {
+            match sched::thread_core(id) {
+                Some(1) => seen_on_1 = true,
+                Some(_) => seen_elsewhere = true,
+                None => {}
+            }
+            sched::yield_now();
+        }
+        sched::join(id);
+        HELPER_D.release();
+        check!(
+            106,
+            "smp-affinity-honoured",
+            !seen_elsewhere && seen_on_1,
+            "on c1 {seen_on_1}, elsewhere {seen_elsewhere}"
+        );
+    } else {
+        check!(106, "smp-affinity-honoured", true, "(single-core image)");
+    }
 
     // 017 the suite itself is visible and running in the thread table
     // The suite runs as its boot task OR inside the shell's `suite`
@@ -1500,12 +1584,22 @@ thyra_kernel::command!("memlat", "memlat <hex-addr> <hex-len>: dependent-read cy
 /// otherwise overlap (seen on the XMC: a shell-triggered run reset the
 /// counters out from under the boot run's soak, and both churned the
 /// same statics).
-static RUNNING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Thread id + 1 of the run in progress, 0 when idle. Storing the
+/// owner (rather than a bare flag) means a run that died mid-way, say
+/// on a fault, does not lock the command out forever.
+static RUNNING: AtomicU32 = AtomicU32::new(0);
 
 fn run_all() {
-    if RUNNING.swap(true, Ordering::AcqRel) {
-        kprintln!("suite: a run is already in progress");
-        return;
+    let me = sched::current().index() as u32 + 1;
+    let prev = RUNNING.swap(me, Ordering::AcqRel);
+    if prev != 0 && prev != me {
+        let owner = sched::ThreadId::from_index(prev as usize - 1);
+        if sched::thread_core(owner).is_some() {
+            kprintln!("suite: a run is already in progress");
+            RUNNING.store(prev, Ordering::Release);
+            return;
+        }
+        kprintln!("suite: previous run died (thread {}); starting fresh", prev - 1);
     }
     PASS.store(0, Ordering::Relaxed);
     FAIL.store(0, Ordering::Relaxed);
@@ -1538,7 +1632,7 @@ fn run_all() {
         FAILED_MASK[1].load(Ordering::Relaxed),
         FAILED_MASK[0].load(Ordering::Relaxed)
     );
-    RUNNING.store(false, Ordering::Release);
+    RUNNING.store(0, Ordering::Release);
 }
 
 #[task(name = "suite", prio = 2, stack = 8192, on = Placement::core(0))]

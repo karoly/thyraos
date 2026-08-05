@@ -15,7 +15,7 @@ bounds, and soak.
 
 ## The harness
 
-`examples/src/suite.rs` (`--example suite`) runs 66 cases at boot and
+`examples/src/suite.rs` (`--example suite`) runs 68 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
@@ -54,6 +54,7 @@ SKIP; the exit code reflects the matrix.
 | 019 | app loader: load, run, kill, reap, reload (block recycling proven) |
 | 090..098 | ABI table: version/size, handle-pool recycling, bad handles, out-of-range indices, core table |
 | 100..104 | timing (below) |
+| 105..106 | SMP: cross-core wakeup latency (an IPI, not a tick), affinity honoured; skipped on single-core images |
 | 110 | soak: mixed workload with post-run leak/invariant checks; `suite soak` runs a 60 s version |
 
 The suite found real kernel bugs in its first days: spawn of a
@@ -171,12 +172,12 @@ and the rest still run. Last full sweep 2026-08-05:
 
 | target | result | notes |
 | --- | --- | --- |
-| QEMU aarch64 | PASS 66/66 | includes case 018 (MMU stack-guard recovery) |
-| QEMU riscv64 | PASS 66/66 | |
-| XpressReal T3 (A55) | PASS 66/66 | first automated run; SMP verified separately (`core start`, `pin`) |
-| STM32H745I-DISCO (M7) | PASS 66/66 | verified earlier this session; board not connected in the last sweep |
-| XMC4700 Relax Kit | PASS 66/66 | verified earlier this session; board not connected in the last sweep |
-| PICO-PI-IMX7 (A7) | PASS 66/66 | verified earlier this session; board not connected in the last sweep |
+| QEMU aarch64 | PASS 68/68 | includes case 018 (MMU stack-guard recovery) |
+| QEMU riscv64 | PASS 68/68 | |
+| XpressReal T3 (A55) | PASS 68/68 | four cores live, including the two SMP cases |
+| STM32H745I-DISCO (M7) | PASS 66/66 | before cases 105/106 existed; board not connected since |
+| XMC4700 Relax Kit | PASS 66/66 | before cases 105/106 existed; board not connected since |
+| PICO-PI-IMX7 (A7) | PASS 66/66 | before cases 105/106 existed; board not connected since |
 | Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once the board is connected |
 
 One harness limitation worth knowing: the U-Boot targets pick the first

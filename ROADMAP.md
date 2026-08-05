@@ -234,6 +234,19 @@ Verified on silicon: threads pinned to each of the four A55s run there
 (`pin`), primitives pass under SMP, and every single-core target is
 unchanged at 66/66.
 
+Cross-core wakeups DONE (2026-08-05): readying a thread now kicks a
+core that should take it (GICv3 ICC_SGI1R_EL1 or GICv2 SGIR), instead
+of leaving it to notice at its next tick, which on a 100 Hz kernel was
+up to 10 ms. Suite case 105 measures exactly that and would fail
+without the IPI; case 106 checks affinity is honoured. The T3 also
+brings its own cores up at boot now, as an SMP image should.
+
+Still open from the SMP review: `#[task(on = core(N))]` does not
+become an affinity mask in SMP images (only the new `Task::spawn_on`
+and `set_affinity` pin threads today); cores can start but not stop
+(PSCI CPU_OFF plus migrating whatever runs there); and `core_id()`
+rescans MPIDR on every critical section where it could read TPIDR_EL1.
+
 Remaining M7 items, each with the evidence that decided it
 (measured on the T3, four cores online, 2026-08-05):
 
