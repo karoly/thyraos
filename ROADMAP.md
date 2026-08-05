@@ -292,7 +292,11 @@ Remaining M7 items, each with the evidence that decided it
   The T3 gains as much (-42 % context switch, +18 % soak) despite
   being the board the table was grown FOR: four cores dispatching
   against one shared ready set meant four cores each walking sixteen
-  slots. Still to do: the DISCO and XMC have not run with it yet.
+  slots. The DISCO lands the same way (-34 % context switch, +9 %
+  soak). Two of the three now beat their own PRE-SMP context switch
+  outright, which says the full-table scan was always the dominant
+  cost of a dispatch and SMP merely made it visible. Still to do: the
+  XMC has not run with it yet.
 - **Free-slot bitmask for spawn: TRIED, REVERTED.** The remaining soak
   gap is NOT spawn's linear scan. A free-slot mask bought +1.2 % soak
   and cost 0.8 % on context switch (i.MX7, reproducible both ways),
