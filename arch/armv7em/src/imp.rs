@@ -332,12 +332,25 @@ const MPU_CTRL: usize = 0xE000_ED94;
 const SCB_SHCSR: usize = 0xE000_ED24;
 const SCB_MMFAR: usize = 0xE000_ED34;
 
-/// Arm a 32-byte no-access MPU region at a task stack's base: overflow
-/// faults at the boundary instead of silently corrupting the neighbor.
-/// Region number = TCB slot (1..=7); region 0 stays with the platform
-/// (the CM7 uses it to un-cache the shared IPC SRAM).
+const MPU_TYPE: usize = 0xE000_ED90;
+
+/// Arm a no-access MPU region at a task stack's base: overflow faults
+/// at the boundary instead of silently corrupting the neighbor.
+/// Region number = TCB slot; region 0 stays with the platform (the CM7
+/// uses it to un-cache the shared IPC SRAM). How many regions exist is
+/// the silicon's word, not an assumption: MPU_TYPE.DREGION is 16 on
+/// the Cortex-M7, 8 on the M4. An earlier hardcoded 8 left every
+/// thread past slot 7 unguarded, and the overflow test found it the
+/// hard way once the boards grew that many threads: the victim ran
+/// through its whole stack into the shell's.
 pub fn protect_stack(slot: usize, base: *mut u8) {
-    if slot == 0 || slot > 7 {
+    let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
+    if slot == 0 {
+        return;
+    }
+    if slot >= dregion {
+        // Unguarded is a fact worth hearing about, not a silent hole.
+        thyra_kernel::kprintln!("stack guard: out of MPU regions ({dregion}) for slot {slot}");
         return;
     }
     unsafe {
