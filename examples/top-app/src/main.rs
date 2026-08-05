@@ -51,6 +51,18 @@ fn bar(f: &mut Frame, permille: u32) {
     }
 }
 
+/// Uptime in the two most significant units: "42 s", "5 m 42 s",
+/// "3 h 05 m", "2 d 03 h".
+fn write_uptime(f: &mut Frame, secs: u32) {
+    let (d, h, m, s) = (secs / 86_400, (secs / 3_600) % 24, (secs / 60) % 60, secs % 60);
+    let _ = match (d, h, m) {
+        (0, 0, 0) => write!(f, "{s} s"),
+        (0, 0, _) => write!(f, "{m} m {s:02} s"),
+        (0, _, _) => write!(f, "{h} h {m:02} m"),
+        _ => write!(f, "{d} d {h:02} h"),
+    };
+}
+
 fn state_str(s: u32) -> &'static str {
     match s {
         0 => "rdy",
@@ -116,7 +128,9 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
         let f = unsafe { &mut *core::ptr::addr_of_mut!(FRAME) };
         f.len = 0;
         let _ = f.write_str("\x1b[H");
-        let _ = write!(f, "thyra-top   up {:>4} s   q quits\x1b[K\r\n", now / hz);
+        let _ = f.write_str("thyra-top   up ");
+        write_uptime(f, now / hz);
+        let _ = f.write_str("   q quits\x1b[K\r\n");
 
         for cslot in 0..MAX_CORES as u32 {
             let Some(core) = api.core_info(cslot) else { break };
