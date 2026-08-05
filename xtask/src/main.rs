@@ -468,7 +468,9 @@ fn ymodem_to_uboot(
     // spamming CR, which stops it without leaving junk on the line.
     port.write_all(b"\r").map_err(|e| e.to_string())?;
     let seen = read_for(&mut port, 2);
-    if seen.contains("thyra>") {
+    if is_uboot_prompt(&seen) {
+        // Already where we want to be: touch nothing.
+    } else if seen.contains("thyra>") {
         println!("+ board runs ThyraOS; rebooting it into U-Boot");
         port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
     } else if seen.contains("login:") {
@@ -477,8 +479,18 @@ fn ymodem_to_uboot(
         std::thread::sleep(std::time::Duration::from_secs(1));
         drain(&mut port);
         port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
-    } else if seen.contains("# ") || seen.contains("$ ") {
-        // Already at a Linux shell (someone logged in earlier).
+    } else if seen.contains("root@")
+        || seen.contains("# ")
+        || seen.contains("$ ")
+        || seen.trim_end().ends_with('#')
+        || seen.trim_end().ends_with('$')
+    {
+        // Already at a Linux shell (someone logged in earlier). The
+        // trailing-character test catches prompts with no space after
+        // them, like the Duo S's `[root@milkv-duo]~#`, which the two
+        // "X " patterns miss entirely. It is only safe because the
+        // U-Boot check above has already run: this board's U-Boot
+        // prompt also ends in '#'.
         println!("+ board runs Linux at a shell; rebooting into U-Boot");
         port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
     }
@@ -576,7 +588,13 @@ fn send_block(port: &mut std::fs::File, seq: u8, data: &[u8]) -> Result<(), Stri
 /// Bootloader prompts we know: plain U-Boot, and the vendor-renamed
 /// ones (the RTD1619B's U-Boot says `Realtek> `).
 fn is_uboot_prompt(text: &str) -> bool {
-    ["=> ", "Realtek> ", "U-Boot> ", "boot> "].iter().any(|p| text.contains(p))
+    // Vendor U-Boots rename the prompt freely. The Duo S ends its in
+    // '#', which is also a root shell's, so this must be consulted
+    // BEFORE the Linux heuristics or the board gets rebooted out of
+    // the very prompt the harness was looking for.
+    ["=> ", "Realtek> ", "U-Boot> ", "boot> ", "cv181x_c906#"]
+        .iter()
+        .any(|p| text.contains(p))
 }
 
 fn read_for(port: &mut std::fs::File, secs: u64) -> String {
@@ -870,6 +888,51 @@ fn serial_suite(baud: u32, rounds: u32) -> String {
     };
     stty(&tty, baud);
     let mut merged = String::new();
+
+    // The image runs the suite at boot. Asking for another one on top
+    // of a run that is still going collides with it: the helper Task
+    // slots are still spawned, so every case fails AlreadySpawned and
+    // the whole round is wasted. Found on the Duo S, which is slow
+    // enough for the boot run to still be in its soak when the
+    // harness attaches; the faster boards happened to be finished.
+    //
+    // So listen first, and take the boot run's verdict if it lands:
+    // it is a real run of the same suite, and using it saves a round.
+    {
+        let mut boot = String::new();
+        let mut buf = [0u8; 4096];
+        let hard = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut last = std::time::Instant::now();
+        while std::time::Instant::now() < hard {
+            match port.read(&mut buf) {
+                Ok(n) if n > 0 => {
+                    boot.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    last = std::time::Instant::now();
+                    if boot.contains("SUITE FAILS ")
+                        && boot.rfind('\n') > boot.rfind("SUITE FAILS ")
+                    {
+                        break;
+                    }
+                }
+                // Quiet for three seconds: either the boot run has
+                // finished and we are at a prompt, or we attached
+                // after it was over. Either way, stop waiting.
+                _ => {
+                    if last.elapsed() > std::time::Duration::from_secs(3) {
+                        break;
+                    }
+                }
+            }
+        }
+        if !boot.trim().is_empty() {
+            println!("+ boot-time run: {} bytes before asking for one", boot.len());
+        }
+        merged.push_str(&boot);
+        if let Some(v) = parse_suite(&merged) {
+            return v;
+        }
+    }
+
     for round in 0..rounds {
         let _ = port.write_all(b"suite\r");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(75);
@@ -890,6 +953,25 @@ fn serial_suite(baud: u32, rounds: u32) -> String {
             return v;
         }
         println!("+ round {} inconclusive (lossy console), retrying", round + 1);
+    }
+    // Show what DID arrive. "No verdict" has two very different
+    // causes: a lossy console that mangled a real run, and a board
+    // that printed nothing because the image never came up. Silence
+    // and garbage look identical in the summary line, so print the
+    // tail and let the reader tell them apart.
+    let tail: String = merged
+        .chars()
+        .rev()
+        .take(400)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|c| if c.is_ascii_graphic() || c == ' ' || c == '\n' { c } else { '.' })
+        .collect();
+    if merged.trim().is_empty() {
+        println!("+ console said NOTHING across {rounds} rounds");
+    } else {
+        println!("+ last {} bytes received:\n{tail}", tail.len());
     }
     "FAIL (no clean suite verdict; console too lossy?)".into()
 }

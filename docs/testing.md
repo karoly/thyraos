@@ -371,7 +371,7 @@ and the rest still run. Last full sweep 2026-08-05:
 | XpressReal T3 (A55) | PASS 71/71 | 2026-08-06, four cores live |
 | XMC4700 Relax Kit | PASS 71/71 | 2026-08-06, on hardware |
 | STM32H745I-DISCO (M7) | PASS 71/71 | 2026-08-06, on hardware |
-| Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once connected |
+| Milk-V Duo S | PASS 71/71 | 2026-08-06, on hardware, first automated run |
 
 Three rows carry the commit they were run at, because the ready
 bitmask landed after them and it changes dispatch on every target.
@@ -386,7 +386,33 @@ kernel changes landed, so their counts are lower and their timing
 numbers predate the big kernel lock. Re-running them is one
 `cargo xtask test <board>` each.
 
-Three harness limitations worth knowing:
+The Duo S's first automated run found three harness bugs and no
+kernel ones, which is roughly what a board that has never been in the
+matrix should be expected to find:
+
+- **Its U-Boot prompt is `cv181x_c906#`.** Ending in `#`, it matched
+  the Linux root-shell heuristic, so the harness answered a U-Boot
+  prompt with `reboot` and rebooted the board out of the exact place
+  it was trying to reach. U-Boot detection now runs before the Linux
+  heuristics.
+- **Its Linux prompt is `[root@milkv-duo]~#`, with no trailing
+  space**, so neither `"# "` nor `"$ "` matched and the harness sat
+  spamming CR at a shell that was waiting for a command.
+- **It is slow enough to still be running its boot-time suite when
+  the harness attaches.** Asking for a second run on top of the first
+  collides with it: the helper task slots are still spawned, so every
+  case fails `AlreadySpawned`. The harness now listens first and takes
+  the boot run's verdict if it arrives, which is both correct and one
+  round cheaper. The faster boards had simply finished in time to hide
+  this.
+
+The middle fault also explains why "no verdict" was uninformative:
+silence and mangled output looked identical in the summary line. The
+harness now prints what it actually received, or says the console said
+nothing at all, and that is what turned a suspected bring-up rot into
+a harness race in one run.
+
+Four harness limitations worth knowing:
 
 - U-Boot targets pick the first USB-serial port they find, so with
   several such boards attached the wrong one can be addressed
@@ -395,6 +421,10 @@ Three harness limitations worth knowing:
 - Probe-flashed boards are given a fixed settling delay before the
   suite is driven, because boot-time work (the XMC's clock
   calibration) otherwise perturbs the timing cases.
+- The Duo S goes silent after its boot-time suite completes, so a
+  second run needs a power cycle and its `MEASURE` lines could not be
+  collected. The 71/71 above is its own boot run's verdict, which is a
+  real result; why the console then stops answering is open.
 - The i.MX7 cannot be re-run back to back. Its FTDI's DTR/RTS are not
   wired to reset, so once ThyraOS is running there is no way back to
   U-Boot without a physical unplug and replug. A second run in the

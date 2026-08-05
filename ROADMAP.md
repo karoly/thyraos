@@ -327,6 +327,20 @@ Remaining M7 items, each with the evidence that decided it
   costs the T3 one relaxed load per critical section (370 to 407 ns,
   soak down 3.5 %), which buys the DISCO 7 µs per context switch.
 
+### Milk-V Duo S: in the matrix, with one open question
+
+First automated run on 2026-08-06: PASS 71/71, from the board's own
+boot-time suite. It found three harness bugs and no kernel ones (its
+U-Boot prompt ends in '#' and was read as a root shell, its Linux
+prompt has no trailing space, and it is slow enough that asking for a
+second suite run collides with the boot one). All three are fixed and
+benefit every U-Boot board.
+
+OPEN: the board goes silent once the boot-time suite finishes, so a
+second run needs a power cycle and no MEASURE lines could be
+collected. It has no metrics column yet for that reason. Worth
+chasing, since every other board leaves a usable shell.
+
 ## Parked: mechanism registry for secondary-core images
 
 The DISCO and pico m4 images share their boilerplate half (BootInfo,
