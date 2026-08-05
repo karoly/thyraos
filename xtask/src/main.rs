@@ -46,6 +46,9 @@ struct Platform {
     /// the `led`/`button` commands, which need devices the board actually
     /// declares. Listing them per board beats guessing from the run mode.
     example_features: &'static [&'static str],
+    /// Console rate for chainloading and driving the shell (the DISCO
+    /// and T3 run 460800; everything else 115200).
+    console_baud: u32,
 }
 
 const PLATFORMS: &[Platform] = &[
@@ -58,6 +61,7 @@ const PLATFORMS: &[Platform] = &[
             args: &["-machine", "virt", "-cpu", "cortex-a53", "-smp", "1", "-m", "512M"],
             raw: true,
         },
+        console_baud: 115200,
         example_features: &[],
     },
     Platform {
@@ -70,6 +74,7 @@ const PLATFORMS: &[Platform] = &[
             // OpenSBI passes the DTB in a1 regardless of image format.
             raw: false,
         },
+        console_baud: 115200,
         example_features: &[],
     },
     Platform {
@@ -77,6 +82,7 @@ const PLATFORMS: &[Platform] = &[
         package: "disco-h745",
         target: "thumbv7em-none-eabi",
         run: Run::DiscoFlash,
+        console_baud: 460800,
         example_features: &["stm32h7-bench", "board-devices"],
     },
     Platform {
@@ -85,6 +91,7 @@ const PLATFORMS: &[Platform] = &[
         target: "riscv64gc-unknown-none-elf",
         run: Run::UBoot { load_addr: "0x80200000" },
         // No user LEDs/buttons declared yet, and no SG2000 driver bench.
+        console_baud: 115200,
         example_features: &[],
     },
     Platform {
@@ -92,6 +99,7 @@ const PLATFORMS: &[Platform] = &[
         package: "pico-pi-imx7",
         target: "armv7a-none-eabi",
         run: Run::UBoot { load_addr: "0x80800000" },
+        console_baud: 115200,
         example_features: &[],
     },
     Platform {
@@ -99,6 +107,7 @@ const PLATFORMS: &[Platform] = &[
         package: "xpressreal-t3",
         target: "aarch64-unknown-none",
         run: Run::UBoot { load_addr: "0x10000000" },
+        console_baud: 460800,
         example_features: &["rtd16xx-bench", "board-devices"],
     },
     Platform {
@@ -111,6 +120,7 @@ const PLATFORMS: &[Platform] = &[
             // Uncached flash alias; the cached alias is not programmable.
             load_addr: "0x0C000000",
         },
+        console_baud: 115200,
         example_features: &["xmc4-bench", "board-devices"],
     },
 ];
@@ -360,14 +370,14 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
         println!("    go {load_addr}");
         return;
     };
-    println!("+ console {tty} @115200, interrupting U-Boot");
+    println!("+ console {tty} @{}, interrupting U-Boot", p.console_baud);
 
     let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
     let mut stty = Command::new("stty");
     // min 0 / time 5: reads return after 0.5 s of silence, so every
     // wait_for deadline actually fires instead of blocking forever on
     // a bootloader that is not answering.
-    stty.args([flag, &tty, "115200", "raw", "-echo", "min", "0", "time", "5"]);
+    stty.args([flag, &tty, &p.console_baud.to_string(), "raw", "-echo", "min", "0", "time", "5"]);
     exec(&mut stty);
 
     // `loady` leaves the image in the D-cache; it must reach DRAM before
@@ -380,7 +390,7 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
         &[]
     };
 
-    match ymodem_to_uboot(&tty, &image, load_addr, pre_go) {
+    match ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud) {
         Ok(()) => {
             println!("+ transferred; starting at {load_addr}");
             let mut tail = Command::new("sh");
@@ -433,6 +443,7 @@ fn ymodem_to_uboot(
     image: &[u8],
     load_addr: &str,
     pre_go: &[&str],
+    baud: u32,
 ) -> Result<(), String> {
     use std::io::Write;
 
@@ -444,7 +455,7 @@ fn ymodem_to_uboot(
     // Configure WHILE holding the port open: macOS reverts termios when
     // the last fd closes, so an stty that ran before this open is gone
     // by now (cost half an hour of silent wedge to learn).
-    stty(tty, 115_200);
+    stty(tty, baud);
 
     // A previous run may have left U-Boot mid-`loady`: eight CANs abort
     // any pending Y-modem receive before we talk (see the pico README).
@@ -466,8 +477,12 @@ fn ymodem_to_uboot(
         std::thread::sleep(std::time::Duration::from_secs(1));
         drain(&mut port);
         port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
+    } else if seen.contains("# ") || seen.contains("$ ") {
+        // Already at a Linux shell (someone logged in earlier).
+        println!("+ board runs Linux at a shell; rebooting into U-Boot");
+        port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
     }
-    if !seen.contains("=>") {
+    if !is_uboot_prompt(&seen) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut caught = String::new();
         loop {
@@ -476,7 +491,7 @@ fn ymodem_to_uboot(
             }
             port.write_all(b"\r").map_err(|e| e.to_string())?;
             caught.push_str(&read_for(&mut port, 1));
-            if caught.contains("=>") {
+            if is_uboot_prompt(&caught) {
                 break;
             }
         }
@@ -558,6 +573,12 @@ fn send_block(port: &mut std::fs::File, seq: u8, data: &[u8]) -> Result<(), Stri
 
 /// Read whatever arrives within `secs` (termios min 0/time 5 makes
 /// each read return after half a second of silence).
+/// Bootloader prompts we know: plain U-Boot, and the vendor-renamed
+/// ones (the RTD1619B's U-Boot says `Realtek> `).
+fn is_uboot_prompt(text: &str) -> bool {
+    ["=> ", "Realtek> ", "U-Boot> ", "boot> "].iter().any(|p| text.contains(p))
+}
+
 fn read_for(port: &mut std::fs::File, secs: u64) -> String {
     use std::io::Read;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
@@ -746,7 +767,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             build(p, release, &example);
             flash_disco(p, release);
             // The DISCO's onboard ST-LINK VCP drops bytes; merge runs.
-            serial_suite(460_800, 8)
+            serial_suite(p.console_baud, 8)
         }
         Run::Probe { chip, jlink_device, load_addr } => {
             build(p, release, &example);
@@ -760,7 +781,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             std::thread::sleep(std::time::Duration::from_secs(12));
             // Merge rounds generously: even "clean" debug probes have
             // turned lossy after a replug (seen on the XMC's J-Link).
-            serial_suite(115_200, 8)
+            serial_suite(p.console_baud, 8)
         }
         Run::UBoot { load_addr } => {
             let Some(tty) = console_port() else {
@@ -778,18 +799,18 @@ fn test_platform(p: &Platform, release: bool) -> String {
             };
             let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
             let mut c = Command::new("stty");
-            c.args([flag, &tty, "115200", "raw", "-echo", "min", "0", "time", "5"]);
+            c.args([flag, &tty, &p.console_baud.to_string(), "raw", "-echo", "min", "0", "time", "5"]);
             let _ = c.status();
             let pre_go: &[&str] = if p.target.starts_with("armv7a") {
                 &["dcache flush", "icache off"]
             } else {
                 &[]
             };
-            if let Err(e) = ymodem_to_uboot(&tty, &image, load_addr, pre_go) {
+            if let Err(e) = ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud) {
                 return format!("SKIP (U-Boot load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(4));
-            serial_suite(115_200, 3)
+            serial_suite(p.console_baud, 3)
         }
     }
 }

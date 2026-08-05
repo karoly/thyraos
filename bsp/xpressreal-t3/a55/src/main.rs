@@ -36,6 +36,65 @@ fn input_pump() {
     }
 }
 
+// ---- SMP bring-up (roadmap M7, first slice) --------------------------------
+// The A55s are started through PSCI (`enable-method = "psci"`,
+// `method = "smc"` in the vendor tree; MPIDRs 0x0/0x100/0x200/0x300, so
+// core N is affinity level 1). A started core replays the primary's MMU
+// on its own stack, wakes its GIC redistributor and reports itself
+// online; it parks there until the scheduler learns to place work on it.
+
+/// MPIDR of core `n` on this SoC (verified against rtd16xx.dtsi).
+fn mpidr_of(core: u64) -> u64 {
+    core << 8
+}
+
+thyra_kernel::command!("core", "core [start N|status]: secondary A55 bring-up", |args| {
+    let mut w = args.split_whitespace();
+    match (w.next(), w.next()) {
+        (None, _) | (Some("status"), _) => {
+            let mask = thyra_arch_aarch64::online_mask();
+            thyra_kernel::kprintln!("  core  state");
+            for n in 0..board::CPUS.len() {
+                thyra_kernel::kprintln!(
+                    "  {:<5} {}",
+                    board::CPUS[n].name,
+                    if n == 0 {
+                        "running ThyraOS (primary)"
+                    } else if mask & (1 << n) != 0 {
+                        "online, parked (no scheduler yet)"
+                    } else {
+                        "held by firmware"
+                    }
+                );
+            }
+        }
+        (Some("start"), Some(n)) => {
+            let Ok(n) = n.parse::<u64>() else {
+                return thyra_kernel::kprintln!("usage: core start <1..3>");
+            };
+            if n == 0 || n as usize >= board::CPUS.len() {
+                return thyra_kernel::kprintln!("core {n}: not a secondary on this SoC");
+            }
+            match thyra_arch_aarch64::psci_cpu_on(mpidr_of(n), n) {
+                0 => {
+                    thyra_kernel::sched::sleep_ms(50);
+                    let mask = thyra_arch_aarch64::online_mask();
+                    if mask & (1 << n) != 0 {
+                        thyra_kernel::kprintln!("core {n}: PSCI ON, reported online");
+                    } else {
+                        thyra_kernel::kprintln!(
+                            "core {n}: PSCI accepted but the core has not reported in"
+                        );
+                    }
+                }
+                -4 => thyra_kernel::kprintln!("core {n}: already on"),
+                e => thyra_kernel::kprintln!("core {n}: PSCI refused ({e})"),
+            }
+        }
+        _ => thyra_kernel::kprintln!("usage: core [start <1..3>|status]"),
+    }
+});
+
 fn platform_tasks() {
     // SAFETY: once, before any LED or button is bound.
     unsafe { thyra_drivers::rtd16xx::board_devices::init(board::GPIO.base) };

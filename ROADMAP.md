@@ -219,6 +219,19 @@ built. Ends with SMP ThyraOS on the board that started this project.
 Every driver lands with a shell command or demo that proves it on
 silicon, same as the first nine.
 
+## M7 progress: SMP on the T3
+
+Slice 1 DONE (2026-08-05): PSCI secondary bring-up on all four A55s,
+verified on silicon (`core start`, `core`). Each secondary replays the
+primary's MMU, installs vectors, wakes its GIC interface and parks.
+See the board README for the four silent-hang lessons.
+
+Slice 2 (the kernel half, not started): per-core CURRENT and run
+state, a cross-core lock (the current `with_irqs_off` assumes one core
+touches the scheduler), per-core timer ticks driving preemption, and
+`Placement` becoming an affinity mask. That is where "four cores under
+one kernel" actually happens.
+
 ## Parked: mechanism registry for secondary-core images
 
 The DISCO and pico m4 images share their boilerplate half (BootInfo,

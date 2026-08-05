@@ -21,6 +21,12 @@ mod stub {
         unimplemented!("aarch64 only")
     }
     pub fn init_cpu() {}
+    pub fn psci_cpu_on(_target_mpidr: u64, _core: u64) -> i64 {
+        unimplemented!("aarch64 only")
+    }
+    pub fn online_mask() -> usize {
+        1
+    }
     pub fn init_mmu(_dram_base: usize, _dram_len: usize) {}
     pub fn init_irqs_and_timer_gicv3(_gicd: usize, _gicr: usize) {
         unimplemented!("aarch64 only")

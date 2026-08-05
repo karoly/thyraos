@@ -19,7 +19,7 @@ extern "C" {
 // Arch-timer PPIs, per `arm,armv8-timer` (device-tree PPI numbers +16):
 // 29 secure physical, 30 non-secure physical, 27 virtual, 26 EL2 physical.
 const TIMER_INTID: u32 = 30; // non-secure EL1 physical
-const TIMER_INTID_HYP: u32 = 26; // EL2 physical — `GIC_PPI 10`
+const TIMER_INTID_HYP: u32 = 26; // EL2 physical: `GIC_PPI 10`
 
 /// The PPI this core's `CNTP_*` accesses raise: at EL2 under VHE they are
 /// the EL2 physical timer, below EL2 the non-secure EL1 one.
@@ -44,6 +44,158 @@ fn gic() -> GicV2 {
     unsafe { GicV2::new(GICD.load(Ordering::Relaxed), GICC.load(Ordering::Relaxed)) }
 }
 
+// ---- SMP: PSCI bring-up ----------------------------------------------------
+
+/// Per-core stacks for secondaries (slot 0 belongs to the primary,
+/// which uses the linker's stack; the asm entry indexes by core id).
+/// Sized to match `SECONDARY_STACK_SIZE` in boot.s.
+///
+/// The alignment is load-bearing: AArch64 faults on an unaligned SP
+/// (SCTLR.SA), and the fault lands on a core whose vectors are not
+/// installed yet, so it hangs with no report. A plain `[u8; N]` has
+/// alignment 1 and made exactly that happen on the T3.
+#[repr(align(16))]
+struct SecondaryStacks([[u8; 16384]; 4]);
+
+#[no_mangle]
+static mut _THYRA_SECONDARY_STACKS: SecondaryStacks = SecondaryStacks([[0; 16384]; 4]);
+
+/// MPIDR of each core we have started, indexed by core number: a
+/// secondary identifies ITSELF against this table once its MMU is on,
+/// rather than trusting a value handed to it (firmware may clobber the
+/// register, and a stale read would silently make it core 0).
+static CORE_MPIDR: [AtomicUsize; 8] = [const { AtomicUsize::new(usize::MAX) }; 8];
+
+/// Which core the primary is currently starting. The secondary entry
+/// reads its index from here (see boot.s); bring-up is serialized by
+/// the caller, which waits for the online bit before starting another.
+#[no_mangle]
+static mut _THYRA_PENDING_CORE: usize = 0;
+
+/// MMU/vector configuration the primary established, replayed verbatim
+/// by each secondary: deriving it twice invites the two to disagree.
+static SAVED_TTBR0: AtomicUsize = AtomicUsize::new(0);
+static SAVED_TCR: AtomicUsize = AtomicUsize::new(0);
+static SAVED_MAIR: AtomicUsize = AtomicUsize::new(0);
+static SAVED_SCTLR: AtomicUsize = AtomicUsize::new(0);
+/// Cores that reached Rust on their own stack and finished their own
+/// setup: evidence, not intent (bit N = core N).
+static ONLINE: AtomicUsize = AtomicUsize::new(1);
+
+/// Which cores have reported themselves online.
+pub fn online_mask() -> usize {
+    ONLINE.load(Ordering::Acquire)
+}
+
+/// PSCI CPU_ON (SMC64 0xC400_0003): ask firmware to start `target_mpidr`
+/// at our secondary entry, passing `core` as the context id (the entry
+/// receives it in x0). Returns the PSCI status: 0 = success,
+/// -4 = already on.
+pub fn psci_cpu_on(target_mpidr: u64, core: u64) -> i64 {
+    extern "C" {
+        fn _thyra_secondary_start();
+    }
+    // SAFETY: bring-up is serialized; the started core reads this once
+    // before any other core can be started.
+    unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(_THYRA_PENDING_CORE), core as usize) };
+    if (core as usize) < CORE_MPIDR.len() {
+        CORE_MPIDR[core as usize].store(target_mpidr as usize, Ordering::Release);
+    }
+    // The starting core runs with its MMU and caches OFF until it
+    // replays ours, so every byte it fetches or reads must be in DRAM,
+    // not dirty in THIS core's cache: our image arrived by chainload
+    // and our published values (stacks, pending slot, saved MMU config)
+    // were written with caches on. Clean the whole image to the point
+    // of coherency before releasing it. Same lesson as the i.MX7's
+    // "instruction fetch does not snoop L1D", one core further out.
+    clean_image_to_poc();
+    let entry = _thyra_secondary_start as usize as u64;
+    let ret: i64;
+    unsafe {
+        asm!(
+            "smc #0",
+            inlateout("x0") 0xC400_0003u64 => ret,
+            in("x1") target_mpidr,
+            in("x2") entry,
+            in("x3") core,
+            options(nostack),
+        );
+    }
+    ret
+}
+
+/// Clean this core's D-cache over the whole loaded image (text through
+/// bss) to the point of coherency, so a core running without caches
+/// sees exactly what we wrote.
+fn clean_image_to_poc() {
+    extern "C" {
+        static __bss_end: u8;
+        fn _start();
+    }
+    let start = _start as usize & !63;
+    let end = unsafe { core::ptr::addr_of!(__bss_end) } as usize;
+    let mut a = start;
+    while a < end {
+        unsafe { asm!("dc cvac, {}", in(reg) a) };
+        a += 64;
+    }
+    unsafe { asm!("dsb sy", "isb") };
+}
+
+/// Secondary-core Rust entry, called from the PSCI stub on that core's
+/// own stack. Replays the primary's MMU (atomics are UNPREDICTABLE with
+/// the MMU off, so nothing else may run first), installs vectors, wakes
+/// this core's GIC redistributor and CPU interface, then reports itself
+/// online and returns to the stub's park loop.
+#[no_mangle]
+extern "C" fn _thyra_secondary_main(_x0: u64) -> ! {
+    // SAFETY: written by the primary before the SMC that started us.
+    let core = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(_THYRA_PENDING_CORE)) } as u64;
+    unsafe {
+        let mair = SAVED_MAIR.load(Ordering::Acquire) as u64;
+        let tcr = SAVED_TCR.load(Ordering::Acquire) as u64;
+        let ttbr0 = SAVED_TTBR0.load(Ordering::Acquire) as u64;
+        let sctlr = SAVED_SCTLR.load(Ordering::Acquire) as u64;
+        if ttbr0 != 0 {
+            asm!(
+                "msr mair_el1, {mair}",
+                "msr tcr_el1, {tcr}",
+                "msr ttbr0_el1, {ttbr0}",
+                "isb",
+                "tlbi vmalle1",
+                "dsb nsh",
+                "isb",
+                "msr sctlr_el1, {sctlr}",
+                "isb",
+                mair = in(reg) mair,
+                tcr = in(reg) tcr,
+                ttbr0 = in(reg) ttbr0,
+                sctlr = in(reg) sctlr,
+            );
+        }
+    }
+    // Who am I? Match this core's MPIDR against what the primary asked
+    // firmware to start.
+    let mpidr: u64;
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr) };
+    let me = mpidr as usize & 0xff_ffff;
+    let core = (0..CORE_MPIDR.len())
+        .find(|&i| CORE_MPIDR[i].load(Ordering::Acquire) == me)
+        .unwrap_or(core as usize) as u64;
+    init_cpu();
+    if GIC_GEN.load(Ordering::Relaxed) == 3 {
+        gicv3().private_to_group1();
+        gicv3_cpu_interface_on();
+    }
+    ONLINE.fetch_or(1 << core, Ordering::AcqRel);
+    // A secondary never returns: it has no caller to go back to (the
+    // stub's x30 is whatever firmware left). Park until the scheduler
+    // learns to place work here.
+    loop {
+        unsafe { asm!("wfi") };
+    }
+}
+
 // ---- MMU ------------------------------------------------------------------
 // Flat identity map: one level-1 table of 512 × 1 GiB blocks covers a
 // 39-bit VA space in a single 4 KiB page.
@@ -63,8 +215,8 @@ static mut L1: PageTable = PageTable([0; 512]);
 const ATTR_DEVICE: u64 = 0; // nGnRnE
 const ATTR_NORMAL: u64 = 1; // Write-Back, Read/Write-Allocate
 
-/// Identity-map the address space — `[dram_base, dram_base + dram_len)`
-/// as Normal Inner-Shareable Write-Back, the rest as Device — then enable
+/// Identity-map the address space: `[dram_base, dram_base + dram_len)`
+/// as Normal Inner-Shareable Write-Back, the rest as Device: then enable
 /// the MMU, D-cache and I-cache.
 ///
 /// # Safety
@@ -119,6 +271,13 @@ pub fn init_mmu(dram_base: usize, dram_len: usize) {
         sctlr |= (1 << 0) | (1 << 2) | (1 << 12); // M | C | I
         asm!("msr sctlr_el1, {}", in(reg) sctlr);
         asm!("isb");
+
+        // Record what this core just established so secondaries can
+        // replay it exactly (see `_thyra_secondary_main`).
+        SAVED_MAIR.store(mair as usize, Ordering::Release);
+        SAVED_TCR.store(tcr as usize, Ordering::Release);
+        SAVED_TTBR0.store(table as *const _ as usize, Ordering::Release);
+        SAVED_SCTLR.store(sctlr as usize, Ordering::Release);
     }
 }
 
@@ -177,7 +336,7 @@ extern "C" fn aarch64_fiq_handler() {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
-        kprintln!("\nspurious FIQ, intid {intid} with no handler — masking it");
+        kprintln!("\nspurious FIQ, intid {intid} with no handler: masking it");
         gicv3().disable(intid);
     }
     if intid < SPURIOUS {
@@ -325,7 +484,7 @@ extern "C" fn aarch64_irq_handler() {
     } else if intid < SPURIOUS {
         // No owner: report and mask, otherwise the source keeps
         // re-asserting and the CPU never leaves the handler.
-        kprintln!("\nspurious IRQ, intid {intid} with no handler — masking it");
+        kprintln!("\nspurious IRQ, intid {intid} with no handler: masking it");
         if v3 {
             gicv3().disable(intid);
         } else {
