@@ -30,6 +30,12 @@ live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
   actual TX-ready bit is not the obvious one; the XMC's status bits only
   latch if their enable register is set first. Bound every readiness
   poll so a wrong bit costs a dropped byte, never a wedged system.
+- **Shared memory outlives a reboot, and so can a peer core.** A
+  restarted primary meets whatever the previous life left behind:
+  stale flags, a still-running companion core, ring indices from a
+  different image. Re-initialize the shared area and take the peer's
+  lifecycle in hand at boot, or the first pump you start will forward
+  garbage forever.
 - **A soft restart must undo everything a hard reset undoes.** Reviving
   a core by jumping to its reset vector fails five separate ways until
   MPU regions, NVIC enables and pendings, system-exception pendings,

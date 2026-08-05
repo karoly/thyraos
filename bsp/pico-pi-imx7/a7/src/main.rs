@@ -36,6 +36,16 @@ fn input_pump() {
 }
 
 fn platform_tasks() {
+    // DDR survives our reset, and so does a previously started M4: it
+    // would keep pushing into a ring whose indices this boot knows
+    // nothing about, and the pump would forward stale DDR forever (a
+    // console flood, seen on silicon). The A7 owns the M4's lifecycle,
+    // so a fresh A7 means a held M4 and a fresh ring; `core start`
+    // brings it up matched with THIS image. Same lesson as the DISCO's
+    // shared-SRAM flag zeroing.
+    m4_stop();
+    M4_RING.reset(thyra_arch_armv7a::dcache_clean);
+
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
     M4_PUMP.spawn("m4-pump", 3, m4_pump).unwrap();
 }

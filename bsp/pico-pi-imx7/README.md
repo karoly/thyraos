@@ -70,6 +70,14 @@ they are worth reading before porting the next A-profile board.
   single register puts it back to 4, and LLVM does emit `LDRD`/`STRD` in
   the handler. Push a pair.
 
+- **A previously started M4 outlives the A7's reboot.** DDR keeps its
+  contents and the SRC keeps the M4 enabled, so a chainloaded fresh A7
+  meets a core still pushing into a ring whose indices the new boot
+  knows nothing about: the pump then forwards stale DDR forever and
+  floods the console (which also wrecks the suite's timing cases). The
+  A7 now holds the M4 in reset and re-initializes the ring at boot;
+  `core start` brings it up matched with the running image. Same lesson
+  as the DISCO zeroing its shared-SRAM flags on every boot.
 - **U-Boot hands off with the D-cache OFF.** Every dependent memory
   access measured a flat 805 cycles regardless of footprint (even 1 KiB,
   which would live entirely in L1), the signature of `SCTLR.C` clear.
