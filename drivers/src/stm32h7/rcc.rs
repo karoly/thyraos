@@ -34,9 +34,32 @@ pub const CSR: usize = RCC + 0x74;
 /// Reset status: which reset brought the system up (IWDG, POR, pin, …).
 pub const RSR: usize = RCC + 0xD0;
 
+/// On the H745's second core, clock enables must go through the CPU2
+/// window (`RCC_C2_*`, a mirror of the common enable block at +0x190):
+/// both cores read-modify-writing the common registers would race.
+/// The CM4 platform calls this once at boot; drivers stay unaware.
+static CPU2_VIEW: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn use_cpu2_view() {
+    CPU2_VIEW.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn view(reg: usize) -> usize {
+    // C2 block layout mirrors the common RSR..APB4ENR run: common
+    // +0xD0 maps to C2 +0x00 (verified against stm32h745xx.h).
+    if CPU2_VIEW.load(core::sync::atomic::Ordering::Relaxed)
+        && (RCC + 0xD0..=RCC + 0xF4).contains(&reg)
+    {
+        RCC + 0x190 + (reg - (RCC + 0xD0))
+    } else {
+        reg
+    }
+}
+
 /// Set an enable bit and read it back (the readback orders the enable
 /// before the first peripheral register access).
 pub fn enable(reg: usize, bit: u32) {
+    let reg = view(reg);
     unsafe {
         write_volatile(reg as *mut u32, read_volatile(reg as *const u32) | (1 << bit));
         let _ = read_volatile(reg as *const u32);

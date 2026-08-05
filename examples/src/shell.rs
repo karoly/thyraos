@@ -292,6 +292,12 @@ fn ctl_main(_: usize) {
     let Some((ctlq, ctlr, ctld)) = ctl_channels() else {
         return;
     };
+    // Remotely spawned apps deserve working LEDs too: on the peer this
+    // is the counterpart of devreg's registration on the console core.
+    // Claims are per-image, so both cores can reach the same physical
+    // LED; arbitration across cores is future device-federation work.
+    #[cfg(feature = "board-devices")]
+    thyra_kernel::api::set_led_hook(crate::board_cmds::led_hook);
     // Requests queued while this kernel was dead are history, not
     // orders: acting on a stale RESTART would loop the core forever.
     while ctlq.try_recv().is_some() {}

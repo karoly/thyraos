@@ -104,6 +104,10 @@ extern "C" fn kmain() -> ! {
         core::hint::spin_loop();
     }
 
+    // Clock enables from this core go through the RCC_C2_* window so
+    // they never race the CM7's writes to the common registers.
+    thyra_drivers::stm32h7::rcc::use_cpu2_view();
+
     thyra_kernel::console::register(putc);
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",
