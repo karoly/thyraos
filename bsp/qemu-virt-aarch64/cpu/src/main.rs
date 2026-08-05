@@ -52,7 +52,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         core_id: 0,
         cluster_id: 0,
         shared_ipc: 0,
-        irq_register: no_irq_register,
+        irq_register: thyra_arch_aarch64::irq_register,
         ipc_notify: no_notify,
         app_tasks: spawn_all,
         platform_tasks,
@@ -80,7 +80,6 @@ fn platform_tasks() {
 
 fn no_notify() {}
 
-fn no_irq_register(_irq: usize, _handler: fn()) {}
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {

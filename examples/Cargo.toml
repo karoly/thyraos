@@ -10,6 +10,7 @@ thyra-drivers = { path = "../drivers" }
 thyra-fs = { path = "../fs" }
 thyra-fdt = { path = "../fdt" }
 thyra-api = { path = "../api" }
+
 board-current = { path = "../bsp/current" }
 
 [features]
@@ -34,3 +35,9 @@ rtd16xx-bench = []
 # `led`/`button` shell commands for boards following the LED/button
 # contract; requested by the platform alongside its silicon bench.
 board-devices = []
+
+# The suite's interrupt-latency probe raises a self-targeted SGI, which
+# only exists on this arch; the dependency is scoped so other targets
+# never compile aarch64 assembly.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+thyra-arch-aarch64 = { path = "../arch/aarch64" }

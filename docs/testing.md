@@ -79,17 +79,24 @@ they get measurement-only fences and no row here.
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
 |---|---|---|---|---|
 | Context switch | 11 µs | 34 µs | 4 µs | 4 µs |
-| Interrupt latency (worst) | 1.7 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GIC SGI) | not yet measured |
+| Interrupt latency (worst) | 1.7 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 1.1 µs (GICv3 SGI) |
 | Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
 | Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations | 116 983 iterations |
 
 Cycle counts behind these: DISCO 4478, XMC 4921, i.MX7 3294 CPU
-cycles for a context switch; the T3's 117 is system-counter ticks
+cycles for a context switch; the T3's 115 is system-counter ticks
 (aarch64 measures against CNTVCT rather than a CPU cycle counter), so
-compare the microseconds, not the counts. The T3's interrupt latency
-is blank because the probe currently covers the NVIC and the ARMv7-A
-GIC only; extending it to aarch64 SGIs is a small piece of work.
+compare the microseconds, not the counts. Sub-microsecond paths are
+also reported in nanoseconds, which is how the T3's numbers read
+exactly: context switch 4259 ns, interrupt latency 1111 ns worst of
+64 tries.
+
+Every ARM target now measures interrupt latency through its own
+controller: the NVIC on Cortex-M, GICD_SGIR on ARMv7-A, and
+ICC_SGI1R_EL1 on aarch64. All three time a software-generated
+interrupt from the write that raises it to the first instruction of a
+registered handler, through the kernel's real dispatch.
 
 What these mean in practice:
 

@@ -445,6 +445,65 @@ pub fn unprotect_range(addr: usize, len: usize) {
     }
 }
 
+// ---- interrupt registry ----------------------------------------------------
+
+/// Handlers by INTID (SGIs and PPIs live below 32, SPIs above). The
+/// dispatch below owns the timer; everything else comes from here.
+const MAX_INTID: usize = 256;
+static HANDLERS: [AtomicUsize; MAX_INTID] = [const { AtomicUsize::new(0) }; MAX_INTID];
+
+pub fn irq_register(intid: usize, handler: fn()) {
+    if intid >= MAX_INTID {
+        return;
+    }
+    HANDLERS[intid].store(handler as usize, Ordering::Release);
+    if GIC_GEN.load(Ordering::Relaxed) == 3 {
+        gicv3().enable(intid as u32);
+    } else {
+        gic().enable(intid as u32);
+    }
+}
+
+fn run_handler(intid: u32) -> bool {
+    match HANDLERS.get(intid as usize).map(|h| h.load(Ordering::Acquire)) {
+        Some(raw) if raw != 0 => {
+            // SAFETY: stored from a valid fn in `irq_register`.
+            let f: fn() = unsafe { core::mem::transmute(raw) };
+            f();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Send a software-generated interrupt to THIS core: the measurable
+/// stand-in for a hardware event, so interrupt latency is timed
+/// through the real dispatch path. GICv2 pends it through the
+/// distributor's SGIR; GICv3 through ICC_SGI1R_EL1, whose target is an
+/// affinity plus a bitmask of Aff0 within it.
+pub fn sgi_self(intid: u32) {
+    if GIC_GEN.load(Ordering::Relaxed) == 3 {
+        let mpidr: u64;
+        unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack)) };
+        let aff1 = (mpidr >> 8) & 0xff;
+        let aff2 = (mpidr >> 16) & 0xff;
+        let aff3 = (mpidr >> 32) & 0xff;
+        let target = 1u64 << (mpidr & 0xf); // this core's Aff0 bit
+        let val = target
+            | (aff1 << 16)
+            | ((intid as u64 & 0xf) << 24)
+            | (aff2 << 32)
+            | (aff3 << 48);
+        unsafe { asm!("msr s3_0_c12_c11_5, {}", "isb", in(reg) val) }; // ICC_SGI1R_EL1
+    } else {
+        let gicd = GICD.load(Ordering::Relaxed);
+        if gicd != 0 {
+            // Target-list filter 0b10 = "the requesting core only".
+            unsafe { core::ptr::write_volatile((gicd + 0xF00) as *mut u32, (2 << 24) | intid) };
+        }
+    }
+}
+
 /// Install the exception vectors. Separate from the interrupt controller
 /// on purpose: a board being brought up before its GIC driver exists
 /// still needs faults to report themselves, otherwise the first bug is a
@@ -518,6 +577,8 @@ extern "C" fn aarch64_fiq_handler() {
         if thyra_kernel::sched::core_id() == 0 {
             timer::tick();
         }
+    } else if intid < SPURIOUS && run_handler(intid) {
+        // Handled by a registered owner.
     } else if intid < SPURIOUS {
         kprintln!("\nspurious FIQ, intid {intid} with no handler: masking it");
         gicv3().disable(intid);
@@ -667,6 +728,8 @@ extern "C" fn aarch64_irq_handler() {
         if thyra_kernel::sched::core_id() == 0 {
             timer::tick();
         }
+    } else if intid < SPURIOUS && run_handler(intid) {
+        // Handled by a registered owner.
     } else if intid < SPURIOUS {
         // No owner: report and mask, otherwise the source keeps
         // re-asserting and the CPU never leaves the handler.

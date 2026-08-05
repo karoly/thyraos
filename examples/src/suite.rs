@@ -1042,10 +1042,9 @@ fn bounds() -> Bounds {
         "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 15, jitter_us: 100, tick_permille: 20 },
         // i.MX7D A7 @792 MHz with caches on: ctx 4 us (3294 cyc),
         // irq worst 1 us (824 cyc via GIC SGI), jitter < 1 us.
-        // XpressReal T3, A55 @1.5 GHz: ctx 4 us, jitter and tick
-        // deviation below measurement. IRQ latency not yet measured on
-        // aarch64 (the probe is NVIC/GIC-SGI only so far).
-        "xpressreal-t3" => Bounds { ctx_us: 15, irq_us: 50, jitter_us: 100, tick_permille: 20 },
+        // XpressReal T3, A55 @1.5 GHz: ctx 4.3 us, irq worst 1.1 us
+        // (GICv3 SGI), jitter and tick deviation below measurement.
+        "xpressreal-t3" => Bounds { ctx_us: 15, irq_us: 4, jitter_us: 100, tick_permille: 20 },
         "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 5, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
@@ -1064,13 +1063,20 @@ fn calibrate_cpt() -> Option<u32> {
     (cpt > 1000).then_some(cpt)
 }
 
+/// Nanoseconds, for paths too fast for whole microseconds (interrupt
+/// latency on a 1.5 GHz core is a fraction of one).
+fn to_ns(cycles: u32, cpt: u32) -> u32 {
+    let tick_ns = 1_000_000_000 / thyra_kernel::timer::TICK_HZ as u32;
+    ((cycles as u64 * tick_ns as u64) / cpt as u64) as u32
+}
+
 fn to_us(cycles: u32, cpt: u32) -> u32 {
     let tick_us = 1_000_000 / thyra_kernel::timer::TICK_HZ as u32;
     ((cycles as u64 * tick_us as u64) / cpt as u64) as u32
 }
 
 static PING_ROUNDS: AtomicU32 = AtomicU32::new(0);
-#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+#[cfg_attr(not(any(target_arch = "arm", target_arch = "aarch64")), allow(dead_code))]
 static IRQ_STAMP: AtomicU32 = AtomicU32::new(0);
 
 fn timing_tests() {
@@ -1111,7 +1117,10 @@ fn timing_tests() {
         "{per_switch} cyc = {us} us (bound {} us)",
         b.ctx_us
     );
-    kprintln!("MEASURE ctx-switch {per_switch} cyc {us} us");
+    kprintln!(
+        "MEASURE ctx-switch {per_switch} cyc {} ns ({us} us)",
+        to_ns(per_switch, cpt)
+    );
 
     // 102 interrupt latency: pend a free NVIC line, timestamp in the
     // handler, measure trigger-to-handler through the kernel dispatch.
@@ -1151,7 +1160,10 @@ fn timing_tests() {
             "worst {worst} cyc = {us} us (bound {} us)",
             b.irq_us
         );
-        kprintln!("MEASURE irq-latency avg {avg} worst {worst} cyc {us} us");
+        kprintln!(
+            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
+            to_ns(worst, cpt)
+        );
     }
     // A-class ARM: the same measurement through a GIC software-generated
     // interrupt aimed at this core (SGIR lives in the board's GICD).
@@ -1191,9 +1203,54 @@ fn timing_tests() {
             "worst {worst} cyc = {us} us (bound {} us)",
             b.irq_us
         );
-        kprintln!("MEASURE irq-latency avg {avg} worst {worst} cyc {us} us");
+        kprintln!(
+            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
+            to_ns(worst, cpt)
+        );
     }
-    #[cfg(not(target_arch = "arm"))]
+    // aarch64: the same measurement through a GIC software-generated
+    // interrupt aimed at this core (GICv2 distributor SGIR or GICv3
+    // ICC_SGI1R_EL1, whichever the board has).
+    #[cfg(target_arch = "aarch64")]
+    {
+        const SGI: usize = 14;
+        fn irq_probe() {
+            IRQ_STAMP.store(cyc::now(), Ordering::Release);
+        }
+        thyra_kernel::irq::register(SGI, irq_probe);
+        let mut worst = 0u32;
+        let mut sum = 0u64;
+        const N: u32 = 64;
+        for _ in 0..N {
+            IRQ_STAMP.store(0, Ordering::Release);
+            let t0 = cyc::now();
+            thyra_arch_aarch64::sgi_self(SGI as u32);
+            let mut stamp = 0;
+            for _ in 0..1_000_000 {
+                stamp = IRQ_STAMP.load(Ordering::Acquire);
+                if stamp != 0 {
+                    break;
+                }
+            }
+            let d = stamp.wrapping_sub(t0);
+            worst = worst.max(d);
+            sum += d as u64;
+        }
+        let avg = (sum / N as u64) as u32;
+        let us = to_us(worst, cpt);
+        check!(
+            102,
+            "timing-irq-latency",
+            IRQ_STAMP.load(Ordering::Acquire) != 0 && us <= b.irq_us,
+            "worst {worst} cyc = {us} us (bound {} us)",
+            b.irq_us
+        );
+        kprintln!(
+            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
+            to_ns(worst, cpt)
+        );
+    }
+    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
     check!(102, "timing-irq-latency", true, "(skipped: no sw-triggerable irq here)");
 
     // 103 tick period stability, unloaded

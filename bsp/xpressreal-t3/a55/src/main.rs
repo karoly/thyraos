@@ -174,7 +174,6 @@ fn platform_tasks() {
 
 fn no_notify() {}
 
-fn no_irq_register(_irq: usize, _handler: fn()) {}
 
 #[cfg(feature = "application")]
 use application::spawn_all;
@@ -211,7 +210,7 @@ extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
         core_id: 0,
         cluster_id: 0,
         shared_ipc: 0,
-        irq_register: no_irq_register,
+        irq_register: thyra_arch_aarch64::irq_register,
         ipc_notify: no_notify,
         app_tasks: spawn_all,
         platform_tasks,
