@@ -211,16 +211,36 @@ pub fn core_id() -> usize {
     }
 }
 
+/// Contention evidence: sections entered, and how many of those had to
+/// spin for the lock. Per-core queues are only worth their complexity
+/// if this ratio is meaningful, so measure before believing.
+static LOCK_ENTRIES: AtomicUsize = AtomicUsize::new(0);
+static LOCK_SPINS: AtomicUsize = AtomicUsize::new(0);
+
+/// `(critical sections entered, sections that had to wait)`.
+pub fn lock_stats() -> (usize, usize) {
+    (
+        LOCK_ENTRIES.load(Ordering::Relaxed),
+        LOCK_SPINS.load(Ordering::Relaxed),
+    )
+}
+
 fn lock_acquire(me: usize) {
     if LOCK_OWNER.load(Ordering::Relaxed) == me {
         LOCK_DEPTH.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    LOCK_ENTRIES.fetch_add(1, Ordering::Relaxed);
+    let mut waited = false;
     while LOCK_OWNER
         .compare_exchange_weak(NO_OWNER, me, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
+        waited = true;
         core::hint::spin_loop();
+    }
+    if waited {
+        LOCK_SPINS.fetch_add(1, Ordering::Relaxed);
     }
     LOCK_DEPTH.store(1, Ordering::Relaxed);
 }

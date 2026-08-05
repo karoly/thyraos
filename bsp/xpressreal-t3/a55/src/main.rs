@@ -107,6 +107,41 @@ fn spinner() {
     }
 }
 
+/// Four unpinned spinners at once: where does the scheduler put them?
+/// With one ready list and every idle core scanning it, spreading is
+/// supposed to be automatic; this is the evidence.
+static SPREAD: [thyra_kernel::task::Task<4096>; 4] =
+    [const { thyra_kernel::task::Task::new() }; 4];
+
+fn spread_worker() {
+    let t0 = thyra_kernel::timer::ticks();
+    while thyra_kernel::timer::ticks().wrapping_sub(t0) < 150 {
+        core::hint::spin_loop();
+    }
+}
+
+thyra_kernel::command!("spread", "run 4 unpinned spinners; report their cores", |_| {
+    let mut ids = [None; 4];
+    for (i, t) in SPREAD.iter().enumerate() {
+        ids[i] = t.spawn("spread", 2, spread_worker).ok();
+    }
+    thyra_kernel::sched::sleep_ms(100);
+    let (entries, spins) = thyra_kernel::sched::lock_stats();
+    for (i, id) in ids.iter().enumerate() {
+        match id.and_then(thyra_kernel::sched::thread_core) {
+            Some(c) => thyra_kernel::kprintln!("  spinner {i}: c{c}"),
+            None => thyra_kernel::kprintln!("  spinner {i}: not running"),
+        }
+    }
+    thyra_kernel::kprintln!("  kernel lock: {entries} sections, {spins} had to wait");
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(id) = id {
+            thyra_kernel::sched::join(*id);
+            SPREAD[i].release();
+        }
+    }
+});
+
 thyra_kernel::command!("pin", "pin <core>: run a spinner pinned to that core", |args| {
     let Ok(n) = args.trim().parse::<usize>() else {
         return thyra_kernel::kprintln!("usage: pin <0..3>");

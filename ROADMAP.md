@@ -234,8 +234,30 @@ Verified on silicon: threads pinned to each of the four A55s run there
 (`pin`), primitives pass under SMP, and every single-core target is
 unchanged at 66/66.
 
-Remaining for M7: per-core run queues instead of one lock, load
-balancing for unpinned threads, and MMU-based memory protection.
+Remaining M7 items, each with the evidence that decided it
+(measured on the T3, four cores online, 2026-08-05):
+
+- **Per-core run queues: NOT warranted.** The kernel lock counts its own
+  contention (`sched::lock_stats`): 15314 critical sections, 0 of which
+  had to wait. Per-core queues would buy nothing measurable and cost a
+  migration protocol. TRIGGER for revisiting: a workload where the
+  waited/entered ratio becomes material (say 1%), which is what
+  `spread` reports.
+- **Load balancing: already there.** With one ready list and every idle
+  core scanning it, unpinned threads spread by themselves: four
+  spinners landed on three different cores with no balancing code
+  (`spread` on the T3). Explicit balancing only becomes interesting
+  once per-core queues exist, i.e. never, per the point above.
+- **MMU memory protection: attempted, reverted, understood.** Page
+  guards need the image's 1 GiB L1 block split into 2 MiB L2 blocks and
+  those into 4 KiB L3 pages. The split alone faults the boot with a
+  LEVEL-1 translation fault (esr 0x96000045) once the MMU comes on, so
+  the L1 table descriptor is not being accepted as written; the guard
+  arming itself never got a fair test. Task stacks also need 4 KiB
+  alignment on MMU arches (done in the attempt, cheap on A-class,
+  costly on Cortex-M so it must stay arch-conditional). Next session:
+  dump the live L1/L2 descriptors from the shell before enabling the
+  MMU, rather than reasoning about them.
 
 Superseded scope note (what slice 2 was planned to be): per-core CURRENT and run
 state, a cross-core lock (the current `with_irqs_off` assumes one core
