@@ -909,9 +909,337 @@ fn api_tests() {
     check!(98, "api-key-empty", (t.key_read)() < 0 || (t.key_read)() >= 0);
 }
 
+// ---- timing ----------------------------------------------------------------
+// Cycle-resolution measurements against hard per-target bounds. The
+// bounds are regression fences calibrated from silicon measurements
+// (roughly 3x the observed worst case), not guarantees; emulated
+// targets get measurement-only fences because QEMU timing tracks the
+// host's mood, not the guest's determinism.
+
+mod cyc {
+    /// A free-running cycle-ish counter, best resolution the arch has.
+    #[cfg(target_arch = "arm")]
+    pub fn now() -> u32 {
+        unsafe { core::ptr::read_volatile(0xE000_1004 as *const u32) } // DWT_CYCCNT
+    }
+
+    #[cfg(target_arch = "arm")]
+    pub fn enable() {
+        unsafe {
+            let demcr = 0xE000_EDFC as *mut u32;
+            core::ptr::write_volatile(demcr, core::ptr::read_volatile(demcr) | (1 << 24));
+            // M7 gates DWT behind a lock register; M4 ignores the write.
+            core::ptr::write_volatile(0xE000_1FB0 as *mut u32, 0xC5AC_CE55);
+            let ctrl = 0xE000_1000 as *mut u32;
+            core::ptr::write_volatile(ctrl, core::ptr::read_volatile(ctrl) | 1);
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub fn now() -> u32 {
+        let v: u64;
+        unsafe { core::arch::asm!("mrs {v}, cntvct_el0", v = out(reg) v) };
+        v as u32
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub fn enable() {}
+
+    #[cfg(target_arch = "riscv64")]
+    pub fn now() -> u32 {
+        let v: u64;
+        unsafe { core::arch::asm!("rdtime {v}", v = out(reg) v) };
+        v as u32
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub fn enable() {}
+}
+
+/// Hard upper bounds per target, in microseconds (except the tick
+/// fence, in per-mille of nominal period).
+struct Bounds {
+    ctx_us: u32,
+    #[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+    irq_us: u32,
+    jitter_us: u32,
+    tick_permille: u32,
+}
+
+fn bounds() -> Bounds {
+    match thyra_kernel::platform_name() {
+        // Measured on silicon 2026-08-05; fences ~3x worst observed.
+        "stm32h745i-disco/cm7" => Bounds { ctx_us: 50, irq_us: 10, jitter_us: 150, tick_permille: 20 },
+        "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 20, jitter_us: 300, tick_permille: 20 },
+        // Emulation: measurement-only fences.
+        _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
+    }
+}
+
+/// Cycles in one kernel tick, measured against the tick itself.
+fn calibrate_cpt() -> Option<u32> {
+    cyc::enable();
+    let t = timer::ticks();
+    while timer::ticks() == t {}
+    let c0 = cyc::now();
+    let start = timer::ticks();
+    while timer::ticks().wrapping_sub(start) < 5 {}
+    let cpt = cyc::now().wrapping_sub(c0) / 5;
+    (cpt > 1000).then_some(cpt)
+}
+
+fn to_us(cycles: u32, cpt: u32) -> u32 {
+    let tick_us = 1_000_000 / thyra_kernel::timer::TICK_HZ as u32;
+    ((cycles as u64 * tick_us as u64) / cpt as u64) as u32
+}
+
+static PING_ROUNDS: AtomicU32 = AtomicU32::new(0);
+#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+static IRQ_STAMP: AtomicU32 = AtomicU32::new(0);
+
+fn timing_tests() {
+    let Some(cpt) = calibrate_cpt() else {
+        check!(100, "timing-calibration", false, "no usable cycle counter");
+        return;
+    };
+    check!(100, "timing-calibration", true);
+    let b = bounds();
+
+    // 101 context-switch cost: notify ping-pong with a higher-priority
+    // partner; each round is two switches plus two wakeups.
+    fn ping_partner() {
+        let peer = sched::ThreadId::from_index(F2.load(Ordering::Acquire) as usize);
+        for _ in 0..PING_ROUNDS.load(Ordering::Acquire) {
+            let _ = sched::wait_notify();
+            sched::notify(peer, 1);
+        }
+    }
+    const ROUNDS: u32 = 200;
+    PING_ROUNDS.store(ROUNDS, Ordering::Release);
+    F2.store(sched::current().index() as u32, Ordering::Release);
+    let id = HELPER_A.spawn("h-ping", PRIO_HI, ping_partner).unwrap();
+    sched::sleep(1); // partner parked in wait_notify
+    let c0 = cyc::now();
+    for _ in 0..ROUNDS {
+        sched::notify(id, 1);
+        let _ = sched::wait_notify();
+    }
+    let per_switch = cyc::now().wrapping_sub(c0) / (ROUNDS * 2);
+    sched::join(id);
+    HELPER_A.release();
+    let us = to_us(per_switch, cpt);
+    check!(
+        101,
+        "timing-ctx-switch",
+        us <= b.ctx_us,
+        "{per_switch} cyc = {us} us (bound {} us)",
+        b.ctx_us
+    );
+    kprintln!("MEASURE ctx-switch {per_switch} cyc {us} us");
+
+    // 102 interrupt latency: pend a free NVIC line, timestamp in the
+    // handler, measure trigger-to-handler through the kernel dispatch.
+    #[cfg(target_arch = "arm")]
+    {
+        const TEST_IRQ: usize = 100; // unused on both Cortex-M boards
+        fn irq_probe() {
+            IRQ_STAMP.store(cyc::now(), Ordering::Release);
+        }
+        thyra_kernel::irq::register(TEST_IRQ, irq_probe);
+        let ispr = (0xE000_E200 + (TEST_IRQ / 32) * 4) as *mut u32;
+        let bit = 1u32 << (TEST_IRQ % 32);
+        let mut worst = 0u32;
+        let mut sum = 0u64;
+        const N: u32 = 64;
+        for _ in 0..N {
+            IRQ_STAMP.store(0, Ordering::Release);
+            let t0 = cyc::now();
+            unsafe { core::ptr::write_volatile(ispr, bit) };
+            let mut stamp = 0;
+            for _ in 0..1_000_000 {
+                stamp = IRQ_STAMP.load(Ordering::Acquire);
+                if stamp != 0 {
+                    break;
+                }
+            }
+            let d = stamp.wrapping_sub(t0);
+            worst = worst.max(d);
+            sum += d as u64;
+        }
+        let avg = (sum / N as u64) as u32;
+        let us = to_us(worst, cpt);
+        check!(
+            102,
+            "timing-irq-latency",
+            IRQ_STAMP.load(Ordering::Acquire) != 0 && us <= b.irq_us,
+            "worst {worst} cyc = {us} us (bound {} us)",
+            b.irq_us
+        );
+        kprintln!("MEASURE irq-latency avg {avg} worst {worst} cyc {us} us");
+    }
+    #[cfg(not(target_arch = "arm"))]
+    check!(102, "timing-irq-latency", true, "(skipped: no sw-triggerable irq here)");
+
+    // 103 tick period stability, unloaded
+    let mut last = {
+        let t = timer::ticks();
+        while timer::ticks() == t {}
+        cyc::now()
+    };
+    let mut worst_dev = 0u32;
+    for _ in 0..20 {
+        let t = timer::ticks();
+        while timer::ticks() == t {}
+        let now = cyc::now();
+        let period = now.wrapping_sub(last);
+        last = now;
+        worst_dev = worst_dev.max(period.abs_diff(cpt));
+    }
+    let permille = (worst_dev as u64 * 1000 / cpt as u64) as u32;
+    check!(
+        103,
+        "timing-tick-stability",
+        permille <= b.tick_permille,
+        "dev {permille} permille (bound {})",
+        b.tick_permille
+    );
+    kprintln!("MEASURE tick-deviation {permille} permille");
+
+    // 104 activation jitter under load: a periodic thread's wakeups
+    // while a lower-priority hog burns CPU and timers churn.
+    fn hog() {
+        while F2.load(Ordering::Acquire) == 0 {
+            core::hint::spin_loop();
+        }
+    }
+    fn tchurn() {}
+    F2.store(0, Ordering::Relaxed);
+    let hog_id = HELPER_C.spawn("h-hog", PRIO_LO, hog).unwrap();
+    let churn = swtimer::every(1, tchurn);
+    let mut p = thyra_kernel::timer::Periodic::every(1);
+    let mut worst = 0u32;
+    let mut last = 0u32;
+    for i in 0..50 {
+        p.wait();
+        let now = cyc::now();
+        if i > 0 {
+            worst = worst.max(now.wrapping_sub(last).abs_diff(cpt));
+        }
+        last = now;
+    }
+    if let Some(t) = churn {
+        swtimer::cancel(t);
+    }
+    F2.store(1, Ordering::Release);
+    sched::join(hog_id);
+    HELPER_C.release();
+    let us = to_us(worst, cpt);
+    check!(
+        104,
+        "timing-jitter-loaded",
+        us <= b.jitter_us,
+        "worst {us} us (bound {} us)",
+        b.jitter_us
+    );
+    kprintln!("MEASURE loaded-jitter {us} us");
+}
+
+// ---- soak ------------------------------------------------------------------
+
+/// One iteration of the mixed workload every subsystem participates in.
+fn soak_iteration() -> bool {
+    fn quick() {
+        F1.fetch_add(1, Ordering::Relaxed);
+    }
+    let Ok(id) = HELPER_C.spawn("h-soak", PRIO_MID, quick) else {
+        return false;
+    };
+    sched::join(id);
+    HELPER_C.release();
+    for i in 0..6u32 {
+        if Q.try_send(i).is_err() {
+            return false;
+        }
+    }
+    for i in 0..6u32 {
+        if Q.try_recv() != Some(i) {
+            return false;
+        }
+    }
+    SEM.acquire();
+    SEM.release();
+    EVT.set(0b1);
+    if EVT.wait_timeout(0b1, false, true, 2).is_none() {
+        return false;
+    }
+    let blk = POOL.try_alloc();
+    if blk.is_none() {
+        return false;
+    }
+    drop(blk);
+    sched::notify(sched::current(), 1);
+    sched::try_take_notify() == 1
+}
+
+/// Post-soak invariants: nothing leaked, everything recovered.
+fn soak_invariants() -> bool {
+    let tokens = {
+        let a = SEM.try_acquire();
+        let b = SEM.try_acquire();
+        let c = SEM.try_acquire();
+        if a {
+            SEM.release();
+        }
+        if b {
+            SEM.release();
+        }
+        a && b && !c
+    };
+    tokens && Q.try_recv().is_none() && POOL.free_count() == 4
+}
+
+fn soak_run(seconds: u32, report_id: u32) {
+    let deadline = timer::ticks().wrapping_add(seconds * thyra_kernel::timer::TICK_HZ as u32);
+    let mut iters = 0u32;
+    let mut clean = true;
+    while (timer::ticks().wrapping_sub(deadline) as i32) < 0 {
+        if !soak_iteration() {
+            clean = false;
+            break;
+        }
+        iters += 1;
+        if iters % 500 == 0 {
+            kprintln!("SOAK {iters} iterations, {} s left",
+                (deadline.wrapping_sub(timer::ticks())) / thyra_kernel::timer::TICK_HZ as u32);
+        }
+    }
+    let inv = soak_invariants();
+    check!(
+        report_id,
+        "soak-mixed-invariants",
+        clean && inv && iters > 50,
+        "clean={clean} invariants={inv} after {iters} iterations"
+    );
+    kprintln!("MEASURE soak-iterations {iters}");
+}
+
+fn soak_tests() {
+    soak_run(5, 110);
+}
+
 // ---- runner ----------------------------------------------------------------
 
+/// One run at a time: the boot task's run and the shell command can
+/// otherwise overlap (seen on the XMC: a shell-triggered run reset the
+/// counters out from under the boot run's soak, and both churned the
+/// same statics).
+static RUNNING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 fn run_all() {
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        kprintln!("suite: a run is already in progress");
+        return;
+    }
     PASS.store(0, Ordering::Relaxed);
     FAIL.store(0, Ordering::Relaxed);
     for w in &FAILED_MASK {
@@ -928,6 +1256,8 @@ fn run_all() {
     pool_tests();
     swtimer_tests();
     api_tests();
+    timing_tests();
+    soak_tests();
 
     let (p, f) = (PASS.load(Ordering::Relaxed), FAIL.load(Ordering::Relaxed));
     kprintln!("SUITE END pass={p} fail={f} total={}", p + f);
@@ -940,6 +1270,7 @@ fn run_all() {
         FAILED_MASK[1].load(Ordering::Relaxed),
         FAILED_MASK[0].load(Ordering::Relaxed)
     );
+    RUNNING.store(false, Ordering::Release);
 }
 
 #[task(name = "suite", prio = 2, stack = 8192, on = Placement::core(0))]
@@ -954,4 +1285,12 @@ fn suite_main(_: usize) {
 // and stream into the void; the shell (auto-spawned by the same
 // feature) reruns it for whoever is attached now. The shell thread and
 // the suite task share the same priority, so the choreography holds.
-thyra_kernel::command!("suite", "run the validation suite", |_| run_all());
+thyra_kernel::command!("suite", "run the validation suite ('suite soak': 60 s soak)", |args| {
+    if args.trim() == "soak" {
+        PASS.store(0, Ordering::Relaxed);
+        FAIL.store(0, Ordering::Relaxed);
+        soak_run(60, 111);
+    } else {
+        run_all();
+    }
+});

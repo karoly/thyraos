@@ -1,5 +1,5 @@
 //! Build/run automation:
-//! `cargo xtask <build|run> <aarch64|riscv64|disco|all> [--release] [--example NAME]`
+//! `cargo xtask <build|run|test> <aarch64|riscv64|disco|xmc|all> [--release] [--example NAME]`
 //!
 //! By default the image carries YOUR application (`apps/app`); `--example
 //! NAME` swaps in a demo from `examples/` instead (a feature switch on
@@ -142,7 +142,7 @@ fn main() {
         .filter(|p| arch == "all" || p.arch == arch)
         .collect();
     if selected.is_empty() {
-        eprintln!("unknown arch '{arch}' (expected aarch64, riscv64, disco or all)");
+        eprintln!("unknown arch '{arch}' (expected aarch64, riscv64, disco, xmc or all)");
         exit(2);
     }
 
@@ -150,6 +150,22 @@ fn main() {
         "build" => {
             for p in &selected {
                 build(p, release, &example);
+            }
+        }
+        "test" => {
+            let mut rows: Vec<(&str, String)> = Vec::new();
+            for p in &selected {
+                println!("\n==== testing {} ====", p.arch);
+                rows.push((p.arch, test_platform(p, release)));
+            }
+            println!("\n==== suite matrix ====");
+            let mut bad = false;
+            for (arch, outcome) in &rows {
+                println!("  {arch:10} {outcome}");
+                bad |= outcome.starts_with("FAIL");
+            }
+            if bad {
+                exit(1);
             }
         }
         "run" => {
@@ -306,7 +322,7 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
         println!("    go {load_addr}");
         return;
     };
-    println!("+ console {tty} @115200 — interrupting U-Boot");
+    println!("+ console {tty} @115200, interrupting U-Boot");
 
     let mut stty = Command::new("stty");
     stty.args(["-F", &tty, "115200", "raw", "-echo"]);
@@ -331,7 +347,7 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
         }
         Err(e) => {
             eprintln!("serial load failed: {e}");
-            eprintln!("fallback — copy {bin} to the SD/eMMC FAT partition, then:");
+            eprintln!("fallback: copy {bin} to the SD/eMMC FAT partition, then:");
             eprintln!("    fatload mmc 0:1 {load_addr} {}.bin", p.package);
             eprintln!("    go {load_addr}");
             exit(1);
@@ -529,7 +545,7 @@ fn flash_disco(p: &Platform, release: bool) {
     ]));
 
     // Preflight: an image whose .thyra_tasks section is empty will boot to
-    // heartbeats and nothing else — catch the "example not linked" trap.
+    // heartbeats and nothing else; catch the "example not linked" trap.
     // llvm-objdump ships with every rustup toolchain (llvm-readelf does not).
     let mut check = Command::new("sh");
     check.args([
@@ -576,7 +592,7 @@ fn flash_disco(p: &Platform, release: bool) {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     if dest.exists() {
-        eprintln!("warning: image not consumed by the programmer — flash may not have happened");
+        eprintln!("warning: image not consumed by the programmer; flash may not have happened");
     } else {
         println!("+ image consumed: flash confirmed");
     }
@@ -602,6 +618,202 @@ fn remount_disco() {
 
 /// The ST-LINK VCP: `/dev/ttyACM<n>` on Linux, `/dev/cu.usbmodem*` on
 /// macOS. `THYRA_DISCO_TTY` overrides.
+// ---- `cargo xtask test`: run the validation suite on one target ------------
+
+/// Flash/boot the suite example and collect its verdict. Returns a
+/// one-line outcome: "PASS 64/64", "FAIL ...", or "SKIP (reason)".
+fn test_platform(p: &Platform, release: bool) -> String {
+    let example = Some("suite".to_string());
+    match &p.run {
+        Run::Qemu { qemu, args, raw } => {
+            build(p, release, &example);
+            qemu_suite(p, qemu, args, *raw, release)
+        }
+        Run::DiscoFlash => {
+            if find_disco_drive().is_none() {
+                return "SKIP (no DIS_H745 drive; board not connected)".into();
+            }
+            build(p, release, &example);
+            flash_disco(p, release);
+            // The DISCO's onboard ST-LINK VCP drops bytes; merge runs.
+            serial_suite(460_800, 8)
+        }
+        Run::Probe { chip, jlink_device, load_addr } => {
+            build(p, release, &example);
+            flash_probe(p, release, chip, jlink_device, load_addr);
+            // Boot-time background work must finish before timing tests
+            // run: the XMC's cpuclk calibration busy-polls RTC edges at
+            // priority 1 for up to ~10 s and distorts jitter numbers
+            // (seen as suite fails 81/104 when triggered too early).
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            serial_suite(115_200, 3)
+        }
+        Run::UBoot { .. } => "SKIP (U-Boot target; no automated console yet)".into(),
+    }
+}
+
+fn qemu_suite(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool) -> String {
+    use std::io::Read;
+    let kernel = if raw {
+        let bin = format!("target/{}.bin", p.package);
+        exec(&mut objcopy_cmd(
+            &llvm_tool("llvm-objcopy"),
+            [&elf_path(p, release), "-O", "binary", &bin],
+        ));
+        bin
+    } else {
+        elf_path(p, release)
+    };
+    let mut c = Command::new(qemu);
+    c.args(args)
+        .args(["-nographic", "-kernel", &kernel])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = c.spawn() else {
+        return format!("SKIP ({qemu} not runnable)");
+    };
+    let mut out = child.stdout.take().unwrap();
+    let mut text = String::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut buf = [0u8; 4096];
+    while std::time::Instant::now() < deadline {
+        match out.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if text.contains("SUITE FAILS ") && text.rfind('\n') > text.rfind("SUITE FAILS ") {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    parse_suite(&text).unwrap_or_else(|| "FAIL (no suite verdict before timeout)".into())
+}
+
+/// Drive `suite` over a serial console, merging several runs because
+/// some debug probes (the DISCO's ST-LINK V3E) drop bytes.
+fn serial_suite(baud: u32, rounds: u32) -> String {
+    use std::io::{Read, Write};
+    let Some(tty) = probe_console(baud) else {
+        return "SKIP (no answering console found)".into();
+    };
+    println!("+ console {tty} @ {baud}");
+    let Ok(mut port) = std::fs::OpenOptions::new().read(true).write(true).open(&tty) else {
+        return "SKIP (console busy)".into();
+    };
+    stty(&tty, baud);
+    let mut merged = String::new();
+    for round in 0..rounds {
+        let _ = port.write_all(b"suite\r");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(75);
+        let mut text = String::new();
+        let mut buf = [0u8; 4096];
+        while std::time::Instant::now() < deadline {
+            if let Ok(n) = port.read(&mut buf) {
+                if n > 0 {
+                    text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if text.contains("SUITE FAILS ") && text.rfind('\n') > text.rfind("SUITE FAILS ") {
+                        break;
+                    }
+                }
+            }
+        }
+        merged.push_str(&text);
+        if let Some(v) = parse_suite(&merged) {
+            return v;
+        }
+        println!("+ round {} inconclusive (lossy console), retrying", round + 1);
+    }
+    "FAIL (no clean suite verdict; console too lossy?)".into()
+}
+
+fn stty(tty: &str, baud: u32) {
+    let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
+    let mut c = Command::new("stty");
+    c.args([flag, tty, &baud.to_string(), "raw", "-echo", "min", "0", "time", "5"]);
+    let _ = c.status();
+}
+
+/// Find the tty where a ThyraOS shell answers a newline with its prompt.
+fn probe_console(baud: u32) -> Option<String> {
+    use std::io::{Read, Write};
+    let candidates: Vec<String> = if cfg!(target_os = "macos") {
+        std::fs::read_dir("/dev")
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("cu.usbmodem"))
+            .map(|n| format!("/dev/{n}"))
+            .collect()
+    } else {
+        (0..4).map(|n| format!("/dev/ttyACM{n}")).collect()
+    };
+    for tty in candidates {
+        let Ok(mut port) = std::fs::OpenOptions::new().read(true).write(true).open(&tty) else {
+            continue;
+        };
+        stty(&tty, baud);
+        let _ = port.write_all(b"\r");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut text = String::new();
+        let mut buf = [0u8; 512];
+        while std::time::Instant::now() < deadline {
+            if let Ok(n) = port.read(&mut buf) {
+                if n > 0 {
+                    text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if text.contains("thyra>") {
+                        return Some(tty);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract a verdict from suite output: needs a clean END banner, and
+/// trusts a clean FAILS mask for the failing ids.
+fn parse_suite(text: &str) -> Option<String> {
+    let end = text.rfind("SUITE END pass=")?;
+    let tail = &text[end + 15..];
+    let (pass, tail) = num(tail)?;
+    let tail = tail.strip_prefix(" fail=")?;
+    let (fail, tail) = num(tail)?;
+    let tail = tail.strip_prefix(" total=")?;
+    let (total, _) = num(tail)?;
+    if fail == 0 {
+        return Some(format!("PASS {pass}/{total}"));
+    }
+    // Failing ids from the compact mask, if one survived.
+    let ids = text.rfind("SUITE FAILS ").and_then(|i| {
+        let m = text[i + 12..].lines().next()?.trim();
+        let words: Vec<u32> = m.split('.').filter_map(|w| u32::from_str_radix(w, 16).ok()).collect();
+        (words.len() == 4).then(|| {
+            let mut ids = Vec::new();
+            for bit in 0..128u32 {
+                if words[3 - (bit / 32) as usize] >> (bit % 32) & 1 != 0 {
+                    ids.push(bit.to_string());
+                }
+            }
+            ids.join(",")
+        })
+    });
+    match ids {
+        Some(ids) if !ids.is_empty() => Some(format!("FAIL {fail} of {total} (ids {ids})")),
+        _ => Some(format!("FAIL {fail} of {total}")),
+    }
+}
+
+fn num(s: &str) -> Option<(u32, &str)> {
+    let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    (end > 0).then(|| (s[..end].parse().ok(), &s[end..]))
+        .and_then(|(n, rest)| n.map(|n| (n, rest)))
+}
+
 fn disco_console_port() -> Option<String> {
     if let Ok(t) = std::env::var("THYRA_DISCO_TTY") {
         return Some(t);
