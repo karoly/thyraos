@@ -387,10 +387,18 @@ fn sched_tests() {
             .unwrap();
         let mut seen_elsewhere = false;
         let mut seen_on_1 = false;
-        for _ in 0..200 {
+        // Sample against a tick deadline, not a fixed iteration count.
+        // `thread_core` reports a core only while the thread is
+        // Running, and 200 yields on an otherwise idle core can all
+        // retire before the secondary has even taken the IPI: that
+        // raced, failing on "never seen on c1" while affinity itself
+        // was fine. Stop once it has been seen and has left the CPU.
+        let t0 = timer::ticks();
+        while timer::ticks().wrapping_sub(t0) < 10 {
             match sched::thread_core(id) {
                 Some(1) => seen_on_1 = true,
                 Some(_) => seen_elsewhere = true,
+                None if seen_on_1 => break,
                 None => {}
             }
             sched::yield_now();

@@ -21,7 +21,7 @@ again on the `suite` shell command, emitting machine-readable lines:
 ```
 SUITE START stm32h745i-disco/m7
 TEST 032 mutex-priority-inheritance PASS
-SUITE END pass=64 fail=0 total=64
+SUITE END pass=69 fail=0 total=69
 SUITE FAILS 00000000.00000000.00000000.00000000
 ```
 
@@ -53,17 +53,45 @@ SKIP; the exit code reflects the matrix.
 | 080..083 | software timers: one-shot, periodic + cancel, monotonicity |
 | 019 | app loader: load, run, kill, reap, reload (block recycling proven) |
 | 090..098 | ABI table: version/size, handle-pool recycling, bad handles, out-of-range indices, core table |
-| 100..104, 107 | timing (below), including the cost of one kernel critical section |
-| 105..106 | SMP: cross-core wakeup latency (an IPI, not a tick), affinity honoured; skipped on single-core images |
+| 100..104 | timing: calibration, context switch, interrupt latency, tick stability, jitter under load (numbers below) |
+| 105..106 | SMP: cross-core wakeup lands within a tick (it needs the IPI, not the next tick), affinity honoured; skipped on single-core images |
+| 107 | the cost of one kernel critical section, the tax every primitive pays |
 | 110 | soak: mixed workload with post-run leak/invariant checks; `suite soak` runs a 60 s version |
 
-The suite found real kernel bugs in its first days: spawn of a
+The suite keeps finding real kernel bugs. In its first days: spawn of a
 higher-priority thread did not preempt (fixed: spawns reschedule like
 unblocks), the semaphore had no bounded blocking (fixed:
 `acquire_timeout`), MPU stack-guard coverage silently ended at slot 7
 (fixed: sized from MPU_TYPE), and on the i.MX7 the D-cache was off
-entirely (fixed: 4.2x). That last one was found by `memlat`, the
-suite's dependent-pointer-chase memory probe.
+entirely (fixed: 4.2x), found by `memlat`, the suite's
+dependent-pointer-chase memory probe.
+
+Since SMP landed it has kept earning its keep: writing case 106
+immediately exposed a race where a thread spawned and then pinned is
+briefly runnable anywhere (fixed: `Task::spawn_on` applies affinity as
+part of the spawn), case 105 is the regression test for cross-core
+wakeups actually using an IPI, and case 107 caught a 703 ns empty
+critical section that SMP had introduced on every target (fixed:
+`TPIDR_EL1` for the core index, cached hot hooks). Case 007 had to be
+taught that strict priority is a per-core property, because with four
+cores a lower-priority thread legitimately runs elsewhere.
+
+Two more came out of simply re-running the matrix. On aarch64 two
+stray no-op copies of `unprotect_stack` and `unprotect_range` sat at
+module scope in `arch/aarch64/src/lib.rs`, where they silently shadowed
+the real implementations re-exported from `imp`: Rust prefers an
+explicit item over a glob import without a word of warning, so
+`SCHED_API` had been wired to the no-ops and every reaped thread slot
+kept its guard page unmapped forever. Nothing failed, which is the
+point. And case 106 itself turned out to be flaky, though not in the
+way a failure suggests: it sampled `thread_core` a fixed 200 times, and
+200 yields on an otherwise idle core can all retire before the
+secondary has even taken the IPI, so the run failed on "never seen on
+c1" while affinity was working correctly. It now samples against a tick
+deadline. The lesson generalizes: **a test that observes another core
+must bound its observation in time, never in iterations**, because the
+iteration count measures the observer's speed rather than the event
+being waited for.
 
 ## Measured real-time metrics
 
@@ -194,23 +222,31 @@ sources.
 Run `cargo xtask test all`; boards that are not plugged in report SKIP
 and the rest still run. Last full sweep 2026-08-05:
 
-| target | result | notes |
+| target | result | when |
 | --- | --- | --- |
-| QEMU aarch64 | PASS 68/68 | includes case 018 (MMU stack-guard recovery) |
-| QEMU riscv64 | PASS 68/68 | |
-| XpressReal T3 (A55) | PASS 68/68 | four cores live, including the two SMP cases |
-| STM32H745I-DISCO (M7) | PASS 66/66 | before cases 105/106 existed; board not connected since |
-| XMC4700 Relax Kit | PASS 66/66 | before cases 105/106 existed; board not connected since |
-| PICO-PI-IMX7 (A7) | PASS 66/66 | before cases 105/106 existed; board not connected since |
-| Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once the board is connected |
+| QEMU aarch64 | PASS 69/69 | 2026-08-05 |
+| QEMU riscv64 | PASS 69/69 | 2026-08-05 |
+| XpressReal T3 (A55) | PASS 69/69 | 2026-08-05, four cores live, four consecutive runs |
+| STM32H745I-DISCO (M7) | PASS 66/66 | before SMP and cases 105..107; re-run on next connect |
+| XMC4700 Relax Kit | PASS 66/66 | before SMP and cases 105..107; re-run on next connect |
+| PICO-PI-IMX7 (A7) | PASS 66/66 | before SMP and cases 105..107; re-run on next connect |
+| Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once connected |
 
-One harness limitation worth knowing: the U-Boot targets pick the first
-USB-serial port they find, so with several such boards attached at once
-the wrong one can be addressed. Per-platform port selection is the fix
-(`THYRA_DUOS_TTY` already overrides it by hand).
+A row says what was actually observed and when, never what is assumed
+to still hold: the three Cortex-M/A7 boards last ran before the SMP
+kernel changes landed, so their counts are lower and their timing
+numbers predate the big kernel lock. Re-running them is one
+`cargo xtask test <board>` each.
 
-Every row above was verified on the current tree: all five targets at
-66/66, the three boards on real hardware.
+Two harness limitations worth knowing:
+
+- U-Boot targets pick the first USB-serial port they find, so with
+  several such boards attached the wrong one can be addressed
+  (`THYRA_DUOS_TTY` overrides it by hand). Per-platform selection is
+  the fix.
+- Probe-flashed boards are given a fixed settling delay before the
+  suite is driven, because boot-time work (the XMC's clock
+  calibration) otherwise perturbs the timing cases.
 
 ## Case study: the app-pool MPU guard (closed)
 

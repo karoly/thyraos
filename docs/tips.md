@@ -61,6 +61,17 @@ live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
   task made timing tests fail only when the suite ran early. Real-time
   claims need a controlled system state, and the test harness now waits
   for boot-time work to finish.
+- **Bound an observation in time, never in iterations.** Watching
+  another core for "did it run here" with a fixed loop count measures
+  how fast the observer spins, not whether the event happened: 200
+  yields on an idle core retire before a secondary has taken the IPI,
+  and the test fails while the kernel is correct. Sample against a tick
+  deadline.
+- **An explicit item silently beats a glob import.** A stray top-level
+  `pub fn unprotect_stack(_) {}` next to `pub use imp::*` shadowed the
+  real one with no warning, quietly disarming guard-page cleanup on
+  aarch64. When a re-exported function seems to do nothing, grep the
+  module for a second definition before suspecting the hardware.
 
 ## Serial consoles (host side)
 
