@@ -53,7 +53,9 @@ test automation.
 - [The OS itself](docs/os.md): architecture, boards and the device
   tree, AMP core control, porting costs, flashing mechanics.
 - [Developer guide: features and API](docs/api.md): writing tasks, the
-  full kernel API, loadable applications, the examples.
+  full kernel API, the examples.
+- [Loadable applications](docs/apps.md): writing, building, shipping
+  and running `.tapp` programs, and what an OS image needs to load them.
 - [The built-in shell](docs/shell.md): builtins, the path tree,
   multi-core commands, driver benches.
 - [Test methodology and results](docs/testing.md): the validation

@@ -54,7 +54,9 @@ The API underneath, all in the prelude:
 - **Memory**: `Pool<BS, N>`: fixed-block allocation from a static
   backing store, ISR-safe `try_alloc`, blocking `alloc`, freed by
   `Drop`. No heap, by design.
-- **Application ABI + loader** (`thyra-api`, `kernel::loader`): a
+- **Application ABI + loader** (`thyra-api`, `kernel::loader`): see
+  [apps.md](apps.md) for the full guide to developing loadable
+  applications and building an OS image that runs them. In short: a
   versioned `#[repr(C)]` function table apps call the kernel through
   without linking it (entry indices double as future SVC numbers), and
   a loader for `.tapp` files: apps are separate crates linked at
