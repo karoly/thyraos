@@ -1,10 +1,10 @@
-//! ThyraOS on the STM32H745I-DISCO — the Cortex-M4 side (core 1, cluster 1).
+//! ThyraOS on the STM32H745I-DISCO: the Cortex-M4 side (core 1, cluster 1).
 //!
 //! Boots from flash bank 2 as an independent kernel instance. It has no
 //! UART of its own: console bytes go into the shared-SRAM ring (SRAM3,
 //! CM4 alias 0x1004_0000) and the CM7's log-pump thread forwards them to
-//! the real console. Waiting for the ring's magic doubles as the boot
-//! handshake with the CM7.
+//! the real console. Boot is two waits: the ring's magic (the CM7 has
+//! set the shared memory up) and then the boot gate (the CM7 says run).
 
 #![no_std]
 #![no_main]
@@ -81,11 +81,28 @@ use thyra_examples::spawn_all;
 #[cfg(not(any(feature = "application", feature = "examples")))]
 compile_error!("build through `cargo xtask` (or enable the `app` feature)");
 
+/// Flash bank 2: this image's vector table.
+const VECTOR_BASE: usize = 0x0810_0000;
+
+/// The boot gate: the CM7 owns whether this core runs. `reboot` on this
+/// kernel (and the peer's `core stop`) comes back through here, so a
+/// restart lands in a fresh kernel only when the CM7 says run.
+const CORE_GATE: usize = SHARED_IPC + board::CORE_GATE_OFF;
+
+fn restart() -> ! {
+    thyra_arch_armv7em::restart(VECTOR_BASE)
+}
+
 #[no_mangle]
 extern "C" fn kmain() -> ! {
-    thyra_arch_armv7em::init_cpu(0x0810_0000); // flash bank 2
-    // Wait for the CM7 to initialize the shared ring before writing to it.
+    thyra_arch_armv7em::init_cpu(VECTOR_BASE); // flash bank 2
+    // Wait for the CM7 to initialize the shared ring before writing to
+    // it, then for the explicit release: the CM7 decides when this core
+    // joins the system (`core stop` parks us right back here).
     while !ring().ready() {}
+    while unsafe { core::ptr::read_volatile(CORE_GATE as *const u32) } != board::CORE_GATE_RUN {
+        core::hint::spin_loop();
+    }
 
     thyra_kernel::console::register(putc);
     thyra_kernel::main(&BootInfo {
@@ -96,7 +113,7 @@ extern "C" fn kmain() -> ! {
         sync_code: thyra_arch_armv7em::sync_code,
         idle: thyra_arch_armv7em::wait_for_interrupt,
         park: thyra_arch_armv7em::park,
-        reboot: thyra_arch_armv7em::reboot,
+        reboot: restart,
         preemptive: true,
         measure_cpu_hz: thyra_drivers::stm32h7::cpuclk::measure_cpu_hz,
         cpus: &board::CPUS,

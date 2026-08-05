@@ -138,7 +138,7 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
     kprintln!("  core    arch         MHz  measured  cluster  state");
     for c in p.cpus {
         // Only the core running this kernel can be measured, or reported
-        // as running — an AMP peer may not even be powered.
+        // as running; an AMP peer may not even be powered.
         let this = c.id == p.core_id;
         let nominal = if c.mhz == 0 {
             cell(format_args!("-"))
@@ -188,7 +188,7 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
         );
     }
     if measured_khz == 0 {
-        kprintln!("  (no clock reference independent of the core here — MHz is declared, not measured)");
+        kprintln!("  (no clock reference independent of the core here: MHz is declared, not measured)");
     }
 });
 
@@ -652,7 +652,7 @@ pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! 
 fn shell_main(_: usize) {
     // Small grace so AMP peers' boot lines land above the first prompt.
     sched::sleep_ms(300);
-    kprintln!("ThyraOS shell — type 'help'");
+    kprintln!("ThyraOS shell, type 'help'");
     serve("thyra> ", console::stdin_read, console::stdin_try_read);
 }
 

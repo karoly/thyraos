@@ -1,5 +1,5 @@
 //! Shared cross-core communication layout and helpers for the examples
-//! that talk between cores (`channel`, `shell`) — the layout lives in ONE
+//! that talk between cores (`channel`, `shell`): the layout lives in ONE
 //! place, typed, instead of hex offsets scattered per example.
 //!
 //! Offsets are relative to the platform's `shared_ipc` region (on the
@@ -49,6 +49,77 @@ pub fn shell_eof_flag() -> Option<*mut u32> {
 }
 
 pub type KeyChan = Channel<u8, 64>;
+
+// ---- peer control channel --------------------------------------------------
+// A versioned request/reply protocol: everything the console core can do
+// to a local thread it can ask a peer to do. Version mismatches are
+// refused, never guessed at; the wire structs are append-only, like the
+// app ABI table.
+
+pub const CTLQ_OFF: usize = 0x1200;
+pub const CTLR_OFF: usize = 0x1280;
+pub const CTLD_OFF: usize = 0x1300;
+
+pub const CTL_VERSION: u8 = 1;
+
+/// Restart the peer's kernel (lands in its boot gate; whether it comes
+/// back up is the gate owner's call).
+pub const OP_RESTART: u8 = 1;
+/// Kill thread `arg` on the peer.
+pub const OP_KILL: u8 = 2;
+/// A .tapp follows on the data channel (name chunk, then payload
+/// chunks); the peer loads and spawns it.
+pub const OP_SPAWN: u8 = 3;
+
+pub const ST_OK: u8 = 0;
+pub const ST_ERR: u8 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CtlRequest {
+    pub version: u8,
+    pub op: u8,
+    pub arg: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CtlReply {
+    pub op: u8,
+    pub status: u8,
+    pub value: u32,
+}
+
+pub const CTL_CHUNK: usize = 56;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CtlData {
+    pub len: u8,
+    pub last: u8,
+    pub data: [u8; CTL_CHUNK],
+}
+
+pub type CtlReqChan = Channel<CtlRequest, 2>;
+pub type CtlRepChan = Channel<CtlReply, 2>;
+pub type CtlDataChan = Channel<CtlData, 8>;
+
+/// The control channel triple, present only when a peer exists (unlike
+/// the job channels there is no local mode: controlling yourself is
+/// what the shell already is).
+pub fn ctl_channels() -> Option<(&'static CtlReqChan, &'static CtlRepChan, &'static CtlDataChan)> {
+    ipc::shared_region().map(|base| {
+        // SAFETY: platform-reserved region; requester (console core) and
+        // server (peer) are the only pair per channel.
+        unsafe {
+            (
+                Channel::at(base + CTLQ_OFF),
+                Channel::at(base + CTLR_OFF),
+                Channel::at(base + CTLD_OFF),
+            )
+        }
+    })
+}
 
 static LOCAL_KEYS: KeyChan = Channel::new();
 

@@ -120,6 +120,15 @@
     constants-usize {
         LOG_RING_OFF = <0x0000>;
         APP_IPC_OFF = <0x1800>;
+        /* Within the app IPC region: the CM4 boot gate. The CM4 image
+         * holds in its startup until the CM7 writes CORE_GATE_RUN here,
+         * so the primary core owns when (and whether) the peer runs. */
+        CORE_GATE_OFF = <0x100C>;
+    };
+
+    constants-u32 {
+        /* "RUN!"; any other value holds the CM4 in its boot gate. */
+        CORE_GATE_RUN = <0x52554E21>;
     };
 
     constants-u8 {

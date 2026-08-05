@@ -157,7 +157,7 @@ extern "C" fn kmain() -> ! {
     );
     cache::enable();
     thyra_kernel::kprintln!("caches: I+D on, SRAM3 non-cacheable via MPU");
-    // Zero the app scratch/flag area (SRAM3 survives reset — stale flags
+    // Zero the app scratch/flag area (SRAM3 survives reset; stale flags
     // must not leak into this boot), publish the CM4's clock, then release
     // its boot handshake (it spins on the ring magic, so it always reads
     // final values).
@@ -167,6 +167,12 @@ extern "C" fn kmain() -> ! {
         }
         core::ptr::write_volatile(CM4_HZ_SLOT as *mut u32, clk.cm4_hz);
         ByteRing::at(LOG_RING).reset();
+        // Release the CM4's boot gate: this core owns whether the peer
+        // runs (default policy: yes; `core stop` takes it back).
+        core::ptr::write_volatile(
+            (SHARED_IPC + board::CORE_GATE_OFF) as *mut u32,
+            board::CORE_GATE_RUN,
+        );
     }
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",

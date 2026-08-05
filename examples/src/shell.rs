@@ -3,7 +3,7 @@
 //! worker core, and the STM32H7 driver test bench (`temp`, `now`,
 //! `i2cscan`, `crc`, `dmatest`).
 //!
-//! Everything registers through `thyra_kernel::command!` — the same
+//! Everything registers through `thyra_kernel::command!`, the same
 //! pattern your application uses to add its own commands.
 
 use thyra_kernel::prelude::*;
@@ -37,6 +37,11 @@ fn chan_init(_: usize) {
     psq.reset();
     psr.reset();
     crate::comm::key_channel().reset();
+    if let Some((ctlq, ctlr, ctld)) = crate::comm::ctl_channels() {
+        ctlq.reset();
+        ctlr.reset();
+        ctld.reset();
+    }
     // lscore's peer state comes from asking, not from the core table.
     thyra_kernel::shell::set_peer_probe(probe_peer);
 }
@@ -271,6 +276,174 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
     }
 });
 
+// ---- peer control ----------------------------------------------------------
+// The other half of "all cores under the RTOS": the console core can do
+// to a peer what it can do to itself. Server below, clients (`spawn`,
+// `rkill`; `core` is board policy and lives in the bench) further down.
+
+/// Serves control requests on the peer core. Exits immediately on
+/// single-kernel systems, freeing its slot.
+#[task(name = "ctl", prio = 3, stack = 6144, on = worker_placement())]
+fn ctl_main(_: usize) {
+    use crate::comm::*;
+    let Some((ctlq, ctlr, ctld)) = ctl_channels() else {
+        return;
+    };
+    loop {
+        let rq = ctlq.recv();
+        if rq.version != CTL_VERSION {
+            ctlr.send(CtlReply { op: rq.op, status: ST_ERR, value: 0 });
+            continue;
+        }
+        match rq.op {
+            OP_RESTART => {
+                kprintln!("ctl: restart requested by peer");
+                ctlr.send(CtlReply { op: rq.op, status: ST_OK, value: 0 });
+                sched::sleep_ms(100); // let the reply and the log line land
+                thyra_kernel::reboot();
+            }
+            OP_KILL => {
+                let r = sched::kill(sched::ThreadId::from_index(rq.arg as usize));
+                ctlr.send(CtlReply {
+                    op: rq.op,
+                    status: if r.is_ok() { ST_OK } else { ST_ERR },
+                    value: 0,
+                });
+            }
+            OP_SPAWN => {
+                let reply = ctl_spawn(ctld);
+                ctlr.send(reply);
+            }
+            _ => ctlr.send(CtlReply { op: rq.op, status: ST_ERR, value: 0 }),
+        }
+    }
+}
+
+/// Receive a name chunk plus payload chunks and hand them to this
+/// kernel's app loader: the disk-loading path with the bytes arriving
+/// over shared memory instead of FAT.
+fn ctl_spawn(ctld: &'static crate::comm::CtlDataChan) -> crate::comm::CtlReply {
+    use crate::comm::*;
+    let fail = CtlReply { op: OP_SPAWN, status: ST_ERR, value: 0 };
+    let Some(first) = ctld.recv_timeout(200) else {
+        return fail;
+    };
+    let mut name_buf = [0u8; 16];
+    let name_len = (first.len as usize).min(name_buf.len());
+    name_buf[..name_len].copy_from_slice(&first.data[..name_len]);
+    let name = core::str::from_utf8(&name_buf[..name_len]).unwrap_or("rapp");
+
+    let mut ld = thyra_kernel::loader::Loader::new();
+    let mut ferr = None;
+    loop {
+        let Some(chunk) = ctld.recv_timeout(200) else {
+            kprintln!("ctl: spawn stream stalled");
+            return fail;
+        };
+        if ferr.is_none() {
+            if let Err(e) = ld.feed(&chunk.data[..chunk.len as usize]) {
+                ferr = Some(e); // keep draining so the sender never wedges
+            }
+        }
+        if chunk.last != 0 {
+            break;
+        }
+    }
+    if let Some(e) = ferr {
+        kprintln!("ctl: spawn rejected ({e:?})");
+        return fail;
+    }
+    match ld.finish(name, 2) {
+        Ok(tid) => {
+            kprintln!("ctl: '{name}' running as thread {}", tid.index());
+            CtlReply { op: OP_SPAWN, status: ST_OK, value: tid.index() as u32 }
+        }
+        Err(e) => {
+            kprintln!("ctl: spawn failed ({e:?})");
+            fail
+        }
+    }
+}
+
+/// Send one request and wait for its reply.
+fn ctl_ask(op: u8, arg: u32) -> Option<crate::comm::CtlReply> {
+    use crate::comm::*;
+    let (ctlq, ctlr, _) = ctl_channels()?;
+    while ctlr.try_recv().is_some() {}
+    ctlq.try_send(CtlRequest { version: CTL_VERSION, op, arg }).ok()?;
+    ctlr.recv_timeout(300)
+}
+
+thyra_kernel::command!("spawn", "spawn <path>: run a .tapp on the peer core", |args| {
+    use crate::comm::*;
+    let word = args.trim();
+    if word.is_empty() {
+        return kprintln!("usage: spawn /mnt/<vol>/<app>");
+    }
+    let Some((ctlq, ctlr, ctld)) = ctl_channels() else {
+        return kprintln!("no peer core on this target");
+    };
+    let Some(resolved) = resolve(word) else {
+        return kprintln!("{word}: no such path");
+    };
+    let path = resolved.as_str();
+    if !path.starts_with("/mnt/") {
+        return kprintln!("{word}: apps load from /mnt");
+    }
+    let name_full = path.rsplit('/').next().unwrap_or("rapp");
+    let name = name_full.split('.').next().unwrap_or(name_full);
+
+    while ctlr.try_recv().is_some() {}
+    if ctlq
+        .try_send(CtlRequest { version: CTL_VERSION, op: OP_SPAWN, arg: 0 })
+        .is_err()
+    {
+        return kprintln!("peer control channel not ready");
+    }
+    // Name first, then the file, chunked; backpressure comes from the
+    // channel itself.
+    let mut d = CtlData { len: 0, last: 0, data: [0; CTL_CHUNK] };
+    let nb = name.as_bytes();
+    d.len = nb.len().min(CTL_CHUNK) as u8;
+    d.data[..d.len as usize].copy_from_slice(&nb[..d.len as usize]);
+    ctld.send(d);
+    let streamed = with_volume(path, |vol, inner| {
+        vol.read_with(inner, |chunk| {
+            for part in chunk.chunks(CTL_CHUNK) {
+                let mut d = CtlData { len: part.len() as u8, last: 0, data: [0; CTL_CHUNK] };
+                d.data[..part.len()].copy_from_slice(part);
+                ctld.send(d);
+            }
+            true
+        })
+    });
+    match streamed {
+        Err(msg) => return kprintln!("{word}: {msg}"),
+        Ok(Err(e)) => return kprintln!("{word}: {e:?}"),
+        Ok(Ok(_)) => {}
+    }
+    ctld.send(CtlData { len: 0, last: 1, data: [0; CTL_CHUNK] });
+    match ctlr.recv_timeout(500) {
+        Some(r) if r.status == ST_OK => {
+            kprintln!("{name} running on the peer as thread {} (its psall row)", r.value)
+        }
+        Some(_) => kprintln!("peer rejected {name} (its console has the reason)"),
+        None => kprintln!("peer did not answer"),
+    }
+});
+
+thyra_kernel::command!("rkill", "rkill <id>: terminate a thread on the peer core", |args| {
+    use crate::comm::*;
+    let Ok(id) = args.trim().parse::<u32>() else {
+        return kprintln!("usage: rkill <id> (ids from psall's c1 rows)");
+    };
+    match ctl_ask(OP_KILL, id) {
+        None => kprintln!("no peer, or it did not answer"),
+        Some(r) if r.status == ST_OK => kprintln!("thread {id} killed on the peer"),
+        Some(_) => kprintln!("peer refused (bad id, or a protected thread)"),
+    }
+});
+
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
 thyra_kernel::command!("dt", "dt [ls|cat <path>]: the firmware-passed device tree", |args| {
@@ -340,7 +513,7 @@ fn dt_cat(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
         }
         return Ok(());
     }
-    // Not a node — `ls` lists properties as entries, so catting one
+    // Not a node; `ls` lists properties as entries, so catting one
     // must work too: try the last component as a property of the
     // parent node.
     if let Some((parent, name)) = path.rsplit_once('/') {
@@ -1432,7 +1605,7 @@ mod hw {
             }
         }
         kprintln!(
-            "crc32 hw {hw:#010x}, soft {sw:#010x} — {}",
+            "crc32 hw {hw:#010x}, soft {sw:#010x}: {}",
             if hw == sw { "MATCH" } else { "MISMATCH" }
         );
     });
@@ -1459,7 +1632,7 @@ mod hw {
                 }
             }
             kprintln!(
-                "dma: 64 KiB mem-to-mem in {dt} tick(s), {errors} error(s) — {}",
+                "dma: 64 KiB mem-to-mem in {dt} tick(s), {errors} error(s): {}",
                 if errors == 0 { "PASS" } else { "FAIL" }
             );
         }
@@ -1884,6 +2057,59 @@ mod hw {
         #[cfg(feature = "board-devices")]
         thyra_kernel::api::set_led_hook(crate::board_cmds::led_hook);
     }
+
+    // ---- peer core lifecycle -----------------------------------------------
+    // The gate policy is this board's: the CM7 owns whether the CM4 runs.
+    // `stop` closes the gate and restarts the peer into it; `start`
+    // opens it; `restart` cycles a running peer into a fresh kernel.
+
+    fn gate_slot() -> Option<*mut u32> {
+        thyra_kernel::ipc::shared_region().map(|base| (base + board::CORE_GATE_OFF) as *mut u32)
+    }
+
+    thyra_kernel::command!("core", "core [start|stop|restart]: peer core lifecycle", |args| {
+        let Some(gate) = gate_slot() else {
+            return kprintln!("no peer core on this target");
+        };
+        let open = unsafe { core::ptr::read_volatile(gate) } == board::CORE_GATE_RUN;
+        match args.trim() {
+            "" => kprintln!(
+                "gate {}; probe says {}",
+                if open { "open (c1 may run)" } else { "held (c1 parked)" },
+                match super::probe_peer(1) {
+                    Some(thyra_kernel::shell::PeerState::Answering { .. }) => "answering",
+                    Some(thyra_kernel::shell::PeerState::Silent) => "silent",
+                    None => "n/a",
+                }
+            ),
+            "start" => {
+                if open {
+                    return kprintln!("gate already open; `core restart` to cycle it");
+                }
+                unsafe { core::ptr::write_volatile(gate, board::CORE_GATE_RUN) };
+                kprintln!("gate opened; c1 boots (banner follows via the log ring)");
+            }
+            "stop" => {
+                unsafe { core::ptr::write_volatile(gate, 0) };
+                match super::ctl_ask(crate::comm::OP_RESTART, 0) {
+                    Some(r) if r.status == crate::comm::ST_OK => {
+                        kprintln!("c1 restarting into a held gate: stopped")
+                    }
+                    _ => kprintln!("gate held, but c1 did not answer (it stays as it is)"),
+                }
+            }
+            "restart" => {
+                unsafe { core::ptr::write_volatile(gate, board::CORE_GATE_RUN) };
+                match super::ctl_ask(crate::comm::OP_RESTART, 0) {
+                    Some(r) if r.status == crate::comm::ST_OK => {
+                        kprintln!("c1 restarting (fresh kernel, gate open)")
+                    }
+                    _ => kprintln!("c1 did not answer"),
+                }
+            }
+            _ => kprintln!("usage: core [start|stop|restart]"),
+        }
+    });
 
     thyra_kernel::command!("mkfs", "mkfs yes: write the demo FAT16 volume (DESTROYS the eMMC)", |args| {
         if args.trim() != "yes" {

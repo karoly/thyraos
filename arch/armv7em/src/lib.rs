@@ -64,7 +64,7 @@ pub fn park() -> ! {
     }
 }
 
-/// Reset the SoC via `AIRCR.SYSRESETREQ` — architectural on Cortex-M, so
+/// Reset the SoC via `AIRCR.SYSRESETREQ`: architectural on Cortex-M, so
 /// every armv7e-m board gets this for free. On dual-core parts this
 /// resets the whole device, not just the requesting core.
 pub fn reboot() -> ! {
@@ -78,8 +78,33 @@ pub fn reboot() -> ! {
     park()
 }
 
+/// Re-enter the image at `vector_base` as if freshly reset: reload MSP
+/// from word 0 and jump to the reset handler in word 1, interrupts
+/// masked. For a secondary core on an AMP part this restarts just this
+/// core's kernel, where SYSRESETREQ would take the whole SoC down.
+/// The startup code re-runs .data/.bss init; PRIMASK stays set until
+/// the fresh kernel enables interrupts behind valid state.
+#[allow(unused_variables)]
+pub fn restart(vector_base: usize) -> ! {
+    #[cfg(target_arch = "arm")]
+    unsafe {
+        let sp = core::ptr::read_volatile(vector_base as *const u32);
+        let entry = core::ptr::read_volatile((vector_base + 4) as *const u32);
+        core::arch::asm!(
+            "cpsid i",
+            "msr msp, {sp}",
+            "bx {entry}",
+            sp = in(reg) sp,
+            entry = in(reg) entry,
+            options(noreturn),
+        );
+    }
+    #[cfg(not(target_arch = "arm"))]
+    unreachable!()
+}
+
 /// Cortex-M has a cycle counter (DWT) but no clock source independent of
-/// the core — SysTick is derived from it, so timing cycles against ticks
+/// the core; SysTick is derived from it, so timing cycles against ticks
 /// is circular. Measuring here needs a board-level reference (the LSE
 /// crystal on the H745), so report "unknown" rather than a number we
 /// cannot stand behind.

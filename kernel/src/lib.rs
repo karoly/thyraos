@@ -85,7 +85,7 @@ pub(crate) fn platform() -> &'static Platform {
 /// not exist at all.
 #[cfg(feature = "shell")]
 fn record_platform(boot_info: &BootInfo) {
-    // SAFETY: single-threaded here — the scheduler has not started, so
+    // SAFETY: single-threaded here; the scheduler has not started, so
     // nothing else can observe this write.
     unsafe {
         PLATFORM = Platform {
@@ -122,6 +122,14 @@ pub fn dtb_addr() -> Option<usize> {
 #[cfg(feature = "shell")]
 pub fn measure_cpu_hz() -> u32 {
     (platform().measure_cpu_hz)()
+}
+
+/// Reboot this kernel through the platform hook. On a secondary AMP
+/// core the hook may restart just that core's image rather than the
+/// SoC, which is what makes remote lifecycle control possible.
+#[cfg(feature = "shell")]
+pub fn reboot() -> ! {
+    (platform().reboot)()
 }
 
 /// The arch's code-coherency op, recorded at boot for the app loader.
@@ -184,17 +192,17 @@ pub fn main(boot_info: &BootInfo) -> ! {
     let sched = if boot_info.preemptive {
         "preemptive"
     } else {
-        "NO TIMER INTERRUPT — scheduler cannot preempt"
+        "NO TIMER INTERRUPT: scheduler cannot preempt"
     };
     if boot_info.dtb != 0 {
         console::println(format_args!(
-            "core {} (cluster {}) online — {} / {}, {} Hz {sched}, dtb {:#x}",
+            "core {} (cluster {}) online: {} / {}, {} Hz {sched}, dtb {:#x}",
             boot_info.core_id, boot_info.cluster_id, boot_info.arch, boot_info.platform,
             timer::TICK_HZ, boot_info.dtb
         ));
     } else {
         console::println(format_args!(
-            "core {} (cluster {}) online — {} / {}, {} Hz {sched}",
+            "core {} (cluster {}) online: {} / {}, {} Hz {sched}",
             boot_info.core_id, boot_info.cluster_id, boot_info.arch, boot_info.platform,
             timer::TICK_HZ
         ));
@@ -227,7 +235,7 @@ pub struct BootInfo {
     /// platform supplies it; `no_reboot` where nothing is wired.
     pub reboot: fn() -> !,
     /// Every core of the SoC, including ones this kernel does not run on
-    /// — `lscore` prints these. Empty where a board hasn't declared them.
+    /// (`lscore` prints these). Empty where a board hasn't declared them.
     pub cpus: &'static [thyra_hal::dt::CpuNode],
     /// The SoC memory map as `lsmem` prints it. Empty where undeclared.
     pub memories: &'static [thyra_hal::dt::MemNode],
