@@ -1,6 +1,6 @@
 # ThyraOS
 
-A real-time operating system written from scratch in Rust — no external
+A real-time operating system written from scratch in Rust: no external
 dependencies, not even in the proc macros. One portable kernel core runs on
 three architectures:
 
@@ -20,7 +20,7 @@ slot recycling; **dual-core AMP** with typed cross-core channels woken by
 doorbell interrupts (~500 µs CM7↔CM4 roundtrips); task placement by
 annotation; an interactive shell with **cross-core `ps`**; MPU stack guards
 with **per-thread fault recovery** (a stack overflow kills the offending
-thread and reports it — the system keeps running); drift-free periodic
+thread and reports it; the system keeps running); drift-free periodic
 timers; a HAL + compile-time device tree with the first driver wave;
 and a from-scratch read-only FAT16/32 filesystem (long file names, MBR
 and superfloppy layouts) proven against the DISCO's eMMC on silicon and
@@ -44,7 +44,7 @@ cargo xtask run disco                       # run YOUR application (application/
 
 Talking to the DISCO afterwards: `picocom -b 460800 /dev/ttyACM0`
 (the console rides the ST-LINK's virtual COM port; reconnect after each
-flash — the port re-enumerates).
+flash (the port re-enumerates).
 
 ## Repository layout
 
@@ -59,9 +59,9 @@ flash — the port re-enumerates).
 | `bsp/<name>/` | Everything one board needs: its image crate(s) (linker script, clocks, console glue, `BootInfo`) and its board crate (compile-time device tree + owned device singletons) |
 | `bsp/current` | The board-selection facade examples and libraries build against |
 | `drivers/` | Portable drivers (PL011, 16550, GICv2) + the `stm32h7` family (GPIO, EXTI, USART, RNG, I2C, SPI) |
-| `application/` | **Your application** — the one this checkout maintains; ships as a hello template |
+| `application/` | **Your application**: the one this checkout maintains; ships as a hello template |
 | `examples/hello-app/` | A *loadable* application: separate crate, links only `thyra-api`, converted to `hello.tap` and loaded at runtime (never linked into an image) |
-| `examples/top-app/` | `top.tap`: a btop-flavoured process monitor as a loadable app — thread table, CPU shares (kernel tick sampling), stack bars, `q` quits |
+| `examples/top-app/` | `top.tap`: a btop-flavoured process monitor as a loadable app; thread table, CPU shares (kernel tick sampling), stack bars, `q` quits |
 | `examples/` | The demo suite; one module per example, selected by cargo feature |
 | `macros/` | The `#[task]` attribute (hand-rolled parser, zero dependencies) |
 | `xtask/` | Build/flash/run automation (`cargo xtask …`) |
@@ -70,7 +70,7 @@ flash — the port re-enumerates).
 
 ## Writing an application
 
-`use thyra_kernel::prelude::*;` and annotate — no `unsafe`, no manual
+`use thyra_kernel::prelude::*;` and annotate: no `unsafe`, no manual
 stacks, no `extern "C"`, no registration list anywhere:
 
 ```rust
@@ -91,7 +91,7 @@ fn sensor(id: usize) { /* runs on the other core */ }
 fn player(me: usize) { /* one fn, two tasks */ }
 ```
 
-Each `#[task]` expands to a `Task<STACK>` slot (the slot owns its stack —
+Each `#[task]` expands to a `Task<STACK>` slot (the slot owns its stack;
 that's what makes spawning a *safe* API) plus a spawn hook in the
 `.thyra_tasks` linker section; the kernel walks the section at boot, so
 annotated functions anywhere in the tree simply run. Placements (`any`,
@@ -104,11 +104,11 @@ The API underneath, all in the prelude:
   `yield_now`, `timer::Periodic` (drift-free periodics), `sched::join`,
   `Task::release` for slot reuse, dynamic `Task::spawn/spawn_arg`.
 - **Sync**: `Mutex<T>` (RAII guard, transitive priority inheritance),
-  `Semaphore` (ISR-safe `release` — the signal-from-interrupt idiom),
+  `Semaphore` (ISR-safe `release`, the signal-from-interrupt idiom),
   `EventFlags` (wait any/all of a bitmask, ISR-safe `set`), and
   direct task notifications (`sched::notify`/`wait_notify`, the
   lightest one-to-one signal: one word per thread, no object).
-- **IPC**: `Channel<T, N>` — typed SPSC ring in a static (same-kernel) or
+- **IPC**: `Channel<T, N>`: typed SPSC ring in a static (same-kernel) or
   shared memory (cross-core), blocking `send`/`recv`/`recv_timeout` woken
   by doorbell interrupts, never polled; `Queue<T, N>` (MPMC, any task
   may send or receive, blocking both ways) within one kernel; and
@@ -119,7 +119,7 @@ The API underneath, all in the prelude:
   `swtimer::after`/`every`/`cancel` for one-shot and periodic
   *callbacks*, run by a per-image service task at tick granularity (a
   hardware-comparator backend is the planned upgrade path).
-- **Memory**: `Pool<BS, N>` — fixed-block allocation from a static
+- **Memory**: `Pool<BS, N>`: fixed-block allocation from a static
   backing store, ISR-safe `try_alloc`, blocking `alloc`, freed by
   `Drop`. No heap, by design.
 - **Application ABI + loader** (`thyra-api`, `kernel::loader`): a
@@ -137,7 +137,7 @@ The API underneath, all in the prelude:
   an embedded copy, `app` runs the linked-in ABI proof, `ptest`
   self-tests every primitive.
 - **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
-- **Interrupts**: `irq::register(line, handler)` — controller-agnostic.
+- **Interrupts**: `irq::register(line, handler)`, controller-agnostic.
 - **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
 - **Shell** (kernel feature `shell`): the interactive console with
   builtins (`help`, `ps`, `free`, `kill`, `uptime`, `heartbeat`, `echo`,
@@ -161,21 +161,21 @@ target; each module's doc comment states its expected output):
 | `lifecycle` | tasks exit by returning; join; `Task::release` slot recycling |
 | `channel` | typed request/response with the worker on the other core; throughput demo |
 | `shell` | the kernel shell feature + example commands: cross-core `psall`, `prime <n>` (computed by the CM4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
-| `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG — via the board device tree |
+| `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG; via the board device tree |
 
 Adding one: drop `examples/src/yours.rs` with `#[task]` fns, add
 `mod yours;` (feature-gated) in `examples/src/lib.rs` and a feature in
-`examples/Cargo.toml`. Nothing else — the linker-section registry finds
+`examples/Cargo.toml`. Nothing else; the linker-section registry finds
 your tasks.
 
 ## Your application (`application/`)
 
 The intended workflow: **check out this repository and maintain your one
-application in `application/`** — it ships as a hello template; edit its
+application in `application/`**; it ships as a hello template: edit its
 tasks, add your dependencies to its `Cargo.toml`, and it is what
 `cargo xtask run <target>` builds by default. `--example NAME` swaps in a
 demo from `examples/` instead (a plain cargo-feature switch on the
-platform image — see `application/README.md` for the exact mechanics). The demo
+platform image; see `application/README.md` for the exact mechanics). The demo
 suite stays untouched as reference material alongside your code.
 
 ## Boards and the device tree
@@ -192,13 +192,13 @@ still declare consts by hand and can migrate the same way.
   (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with
   `const` builders (`led(..)`, `button(..).active_low()`).
 - Vendor pin dialects live with the vendor drivers:
-  `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)` — the
+  `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)`: the
   names the datasheet uses. A future SoC adds its own dialect (e.g. flat
   `gpio(17)` for the RTD1619B); all produce the same neutral `PinRef`.
 - `bsp/<name>/board` is the board: device-tree consts (`CONSOLE`,
   `SHARED_SRAM` + layout offsets) and device tables named by
-  **silkscreen label** (`LED_NAMES = ["LD6", "LD7"]`) — never by colour,
-  which no one can verify from code — plus **owned device singletons**:
+  **silkscreen label** (`LED_NAMES = ["LD6", "LD7"]`), never by colour
+  (which no one can verify from code), plus **owned device singletons**:
   `take_led(i) -> Option<Led>` enforces single ownership, and the
   returned types are behavioral (`Led::toggle()` knows its polarity,
   `Button::wait_press()` hides the whole EXTI → NVIC → semaphore chain).
@@ -217,7 +217,7 @@ board-current = { path = "../../current", features = ["stm32h745i-disco"] }
 ```
 
 Examples and libraries write `use board_current as board;` and never name
-a concrete board — cargo feature unification carries the platform's
+a concrete board; cargo feature unification carries the platform's
 selection through the whole graph. To bring up a new board:
 
 1. Write `bsp/my-board/board/` (device tree + `take_*` singletons; the
@@ -226,7 +226,7 @@ selection through the whole graph. To bring up a new board:
 3. Write its image crate under `bsp/my-board/` (linker script, clocks,
    console glue) and point its `board-current` feature at your board.
 
-The examples are untouched — not even their `Cargo.toml`.
+The examples are untouched, not even their `Cargo.toml`.
 
 ## Architecture notes
 
@@ -242,22 +242,22 @@ The examples are untouched — not even their `Cargo.toml`.
   takes MemManage/Bus/Usage faults as themselves rather than escalating);
   aarch64 names its 16 vector-table entries; riscv64 decodes `scause` into
   a readable cause. An interrupt with no registered handler is reported
-  **and masked** — one diagnostic beats a livelock. CPU policy (VTOR, CCR)
+  **and masked**: one diagnostic beats a livelock. CPU policy (VTOR, CCR)
   is established in the first statement of `kmain`, because "whichever
   code runs first" is not a dependency worth having.
 - **Fault containment (Cortex-M)**: every task stack has a 256-byte
   no-access MPU guard; MemManage/HardFault handlers run on a dedicated
   stack (a guard-hit SP could lock the core otherwise) and recover by
-  rewriting the faulting thread's stacked PC into the thread-exit path —
+  rewriting the faulting thread's stacked PC into the thread-exit path;
   the offender dies reported and reaped, everything else keeps running.
   Try `overflow` in the shell.
 - **Cross-core contract**: everything inter-core (log ring, channels,
   doorbells, the remote shell) bottoms out on some mutually addressable
   RAM. Single-kernel targets degrade gracefully at runtime (peer features
-  report their absence; cost: one unused task stack — compile-time
+  report their absence; cost: one unused task stack, since compile-time
   capability gating is the known, deferred fix). Multicore chips WITHOUT
   shared RAM would need the channel transport reimplemented over their
-  hardware mailbox — deliberately deferred until such a chip exists here;
+  hardware mailbox, deliberately deferred until such a chip exists here;
   everything above `send`/`recv` is already transport-agnostic.
 - **Dual-core AMP (STM32H745)**: each core boots its own kernel image
   (CM7 = flash bank 1, CM4 = bank 2, flashed together). They share SRAM3
@@ -271,7 +271,7 @@ The examples are untouched — not even their `Cargo.toml`.
 
 ## Porting notes (what a new vendor actually costs)
 
-The XMC4700 port needed **zero kernel changes** — a driver family
+The XMC4700 port needed **zero kernel changes**: a driver family
 (`drivers/src/xmc4`: SCU, GPIO/IOCR, USIC-UART), a board crate, a
 platform crate, plus one NVIC-table size bump. What it *did* teach, all
 now encoded in the tree:
@@ -285,7 +285,7 @@ now encoded in the tree:
   instantly (ST's ROM leaves it clear). `arch/armv7em` now clears it for
   every board.
 - **Measure the clock, don't assume it.** The ROM leaves ~36.6 MHz, not
-  the 24 MHz `OFI_FREQUENCY` implies — found by counting kernel ticks
+  the 24 MHz `OFI_FREQUENCY` implies, found by counting kernel ticks
   over 60 s and by scanning host baud rates against a 0x55 stream.
 - **Interrupt-driven RX is not optional** on a UART without a receive
   FIFO: the console masks interrupts while printing, and a 1-byte
@@ -300,6 +300,63 @@ previous one's state machine went fully idle wedges the IP in a state
 only an RCC block reset clears. Slew + pulls per the vendor BSP, a
 DPSM/CPSM idle wait before every transfer, hardware flow control for
 polled drains, and an IP reset in init are all now in the driver.
+
+## Measured real-time metrics
+
+The validation suite (`cargo xtask test all`, tests 100 to 110) measures
+these with cycle counters (DWT on Cortex-M, the PMU on Cortex-A,
+calibrated against the kernel tick) on every run. The numbers below are
+from silicon on 2026-08-05, repeatable run to run to within a few
+cycles. Each metric has a hard per-target bound in the suite, set at
+roughly 3x the worst observed value: not a promise of the number below,
+but a fence that trips the suite if a change regresses the behavior.
+QEMU targets run the same tests but their timing reflects the host, so
+they get measurement-only fences and no row here.
+
+| Metric | DISCO CM7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz |
+|---|---|---|---|
+| Context switch | 11 µs (4478 cyc) | 34 µs (4921 cyc) | 17 µs (13908 cyc) |
+| Interrupt latency (worst) | 1.7 µs (690 cyc) | 4.4 µs (634 cyc) | not yet measured |
+| Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs |
+| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ |
+| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 21 353 iterations |
+
+What these mean in practice:
+
+- **Context switch** is the cost of moving the CPU from one thread to
+  another: measured here as a full round trip (notify a higher-priority
+  thread, it wakes, runs, and hands control back), divided by two. It is
+  the tax on every blocking operation and every wakeup. If a sensor
+  thread hands data to a processing thread a thousand times a second,
+  this number times two thousand is the scheduling overhead per second.
+  It also sets how fine-grained a design can afford to be: at 11 µs you
+  can split work into many small cooperating threads; at 1 ms you could
+  not.
+- **Interrupt latency** is the time from a hardware event (measured by
+  software-pending an interrupt line) to the first instruction of the
+  registered handler, through the kernel's real dispatch path, worst
+  case over 64 tries. This is the floor for how fast the system can
+  react to anything external: a byte arriving, a limit switch, a motor
+  fault. Nothing the RTOS offers can respond faster than this.
+- **Jitter under load** is how much a periodic thread's wakeup time
+  wobbles while the CPU is deliberately kept busy (a spinning
+  lower-priority hog plus timer churn). A control loop that must run
+  every 10 ms actually runs every 10 ms plus or minus this number. For
+  motor control, audio, or sampling, jitter matters more than raw
+  speed: a fast but wobbly loop is worse than a slower exact one. The
+  sub-microsecond results say the scheduler's priority claim holds
+  under pressure.
+- **Tick-period deviation** is the stability of the kernel's 100 Hz
+  heartbeat, measured unloaded against the cycle counter. Every sleep,
+  timeout, and software timer is built on the tick, so deviation here
+  would silently skew all of them. Zero per-mille means the timer
+  hardware and the tick handler add no measurable drift.
+- **Soak throughput** is not a latency metric: it is how many rounds of
+  a mixed workload (spawn+join, queue traffic, semaphore churn, event
+  wait, pool alloc, notification) complete in five seconds, with every
+  resource checked for leaks afterwards. Its value is the trend: a
+  future change that makes primitives slower or leaks a slot shows up
+  as this number falling before anything visibly breaks.
 
 ## STM32H7 driver matrix
 
@@ -335,7 +392,7 @@ sources.
 `cargo xtask run disco` builds both AMP images, verifies the CM7 image's
 task-registration section is non-empty, combines them (bank 1 + 0xFF pad +
 bank 2), remounts the `DIS_H745XI` mass-storage drive fresh (a stale mount
-silently swallows the copy — the "phantom flash"), copies, and confirms
+silently swallows the copy, the "phantom flash"), copies, and confirms
 the programmer **consumed** the file before tailing the console. The
 ST-LINK resets the target on programming, which also serves as a remote
 reset (reflash the same image). Hardware reset: the black B2 button.
@@ -358,18 +415,18 @@ reset (reflash the same image). Hardware reset: the black B2 button.
 The forward plan (four new boards, five phases, what each unlocks) lives
 in [ROADMAP.md](ROADMAP.md). Completed milestones:
 
-- [x] M0–M1 — workspace; UART hello on QEMU aarch64 + riscv64
-- [x] M2 — exceptions/traps, GICv2 + SBI timers, 100 Hz tick;
+- [x] M0 to M1: workspace; UART hello on QEMU aarch64 + riscv64
+- [x] M2: exceptions/traps, GICv2 + SBI timers, 100 Hz tick;
       M2.5 ARMv7E-M port on DISCO hardware
-- [x] M3 — preemptive scheduler, context switch both models; M3.5 mutex
+- [x] M3: preemptive scheduler, context switch both models; M3.5 mutex
       with priority inheritance + semaphore + join; M3.6 placement + AMP
       dual-kernel; M3.7 typed cross-core channels; M3.8 NVIC + EXTI
       doorbells (zero-polling IPC); M3.9 stdin + shell; M3.10 cross-core ps
-- [x] M4 — 400 MHz clocks + caches + coherent IPC (M4.1); drift-free
+- [x] M4: 400 MHz clocks + caches + coherent IPC (M4.1); drift-free
       timers (M4.2); shell diagnostics (M4.3); MPU stack guards + fault
       recovery (M4.4); HAL + device tree + driver wave (M4.5); board
       facade + rusty board API (M4.6)
-- [x] M5.1 — second driver wave, all shell-verified on silicon: ADC
+- [x] M5.1: second driver wave, all shell-verified on silicon: ADC
       internal channels with factory cal, TIM2 µs timebase + TIM3 periodic
       IRQs, DMA1 M2M with in-driver cache maintenance, CRC, and I2C proven
       against the on-board WM8994 (including the BUSY-gate fix for the H7
@@ -389,7 +446,7 @@ in [ROADMAP.md](ROADMAP.md). Completed milestones:
       volume, and on silicon (`mkfs`/`mount`/`ls`/`cat`/`fsum`, contents
       surviving reboots, a 10 kB multi-cluster file checksummed on
       target matching the host)
-- [ ] M6 — XpressReal T3: `rtd1619b` platform, U-Boot chainload, runtime
+- [ ] M6: XpressReal T3: `rtd1619b` platform, U-Boot chainload, runtime
       FDT → `hal::dt` nodes
-- [ ] M7 — SMP on the T3's 4× A55: PSCI bring-up, spinlocks, placement as
+- [ ] M7: SMP on the T3's 4× A55: PSCI bring-up, spinlocks, placement as
       affinity masks, MMU protection
