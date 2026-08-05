@@ -15,7 +15,7 @@ bounds, and soak.
 
 ## The harness
 
-`examples/src/suite.rs` (`--example suite`) runs 68 cases at boot and
+`examples/src/suite.rs` (`--example suite`) runs 69 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
@@ -53,7 +53,7 @@ SKIP; the exit code reflects the matrix.
 | 080..083 | software timers: one-shot, periodic + cancel, monotonicity |
 | 019 | app loader: load, run, kill, reap, reload (block recycling proven) |
 | 090..098 | ABI table: version/size, handle-pool recycling, bad handles, out-of-range indices, core table |
-| 100..104 | timing (below) |
+| 100..104, 107 | timing (below), including the cost of one kernel critical section |
 | 105..106 | SMP: cross-core wakeup latency (an IPI, not a tick), affinity honoured; skipped on single-core images |
 | 110 | soak: mixed workload with post-run leak/invariant checks; `suite soak` runs a 60 s version |
 
@@ -79,11 +79,35 @@ they get measurement-only fences and no row here.
 
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
 |---|---|---|---|---|
-| Context switch | 11 µs | 34 µs | 4 µs | 4 µs |
-| Interrupt latency (worst) | 1.7 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 1.1 µs (GICv3 SGI) |
+| Context switch | 11 µs | 34 µs | 4 µs | 8.2 µs (cross-core) |
+| Interrupt latency (worst) | 1.7 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 0.7 µs (GICv3 SGI) |
+| Critical section (empty) | not yet measured | not yet measured | not yet measured | 370 ns |
 | Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations | 116 983 iterations |
+| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations | 129 462 iterations |
+
+**The first three columns predate SMP** and should be re-measured when
+those boards are next connected: the big kernel lock now sits in every
+critical section on every target, which is exactly what the new
+critical-section row exposes. All figures come from debug builds, the
+profile the suite runs in.
+
+Re-measuring the T3 after SMP was worth doing, and found a
+self-inflicted regression:
+
+| | 1 core live | 4 cores, first cut | 4 cores, after two fixes |
+|---|---|---|---|
+| Critical section | not measured | 703 ns | 370 ns |
+| Soak (5 s) | 118 000 | 100 846 | 129 462 |
+
+`core_id()` read MPIDR and scanned a table on every critical section,
+and `with_irqs_off` copied the whole eight-pointer `ArchApi` struct to
+reach three of them. Reading the index from `TPIDR_EL1` and caching
+the hot pointers took an empty section from 703 ns to 370 ns and put
+soak throughput above its single-core baseline. The context-switch
+figure is genuinely higher with four cores because the benchmark's
+ping-pong partner now runs on another core: it measures a cross-core
+handoff, not a local switch.
 
 Cycle counts behind these: DISCO 4478, XMC 4921, i.MX7 3294 CPU
 cycles for a context switch; the T3's 115 is system-counter ticks

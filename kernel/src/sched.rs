@@ -205,10 +205,7 @@ static LOCK_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Which core is executing this code.
 pub fn core_id() -> usize {
-    match arch() {
-        Some(a) => (a.core_id)().min(MAX_CORES - 1),
-        None => 0,
-    }
+    hot_core_id()
 }
 
 /// Contention evidence: sections entered, and how many of those had to
@@ -308,6 +305,26 @@ fn lock_reown(me: usize) {
     LOCK_OWNER.store(me, Ordering::Relaxed);
 }
 
+/// The three hooks every critical section needs, lifted out of
+/// `ArchApi` so entering one does not copy the whole struct (which is
+/// eight function pointers wide, and showed up as real time on the
+/// T3's critical-section benchmark).
+static HOT_IRQ_SAVE: AtomicUsize = AtomicUsize::new(0);
+static HOT_IRQ_RESTORE: AtomicUsize = AtomicUsize::new(0);
+static HOT_CORE_ID: AtomicUsize = AtomicUsize::new(0);
+
+#[inline(always)]
+fn hot_core_id() -> usize {
+    match HOT_CORE_ID.load(Ordering::Relaxed) {
+        0 => 0,
+        raw => {
+            // SAFETY: stored from ArchApi::core_id in `init_smp`.
+            let f: fn() -> usize = unsafe { core::mem::transmute(raw) };
+            f().min(MAX_CORES - 1)
+        }
+    }
+}
+
 fn arch() -> Option<ArchApi> {
     if INITED.load(Ordering::Acquire) {
         unsafe { *ARCH.0.get() }
@@ -343,6 +360,9 @@ pub fn init_smp(api: ArchApi, cores: usize) {
         }
         pool[IDLE].on_core = 0;
     }
+    HOT_IRQ_SAVE.store(api.irq_save as usize, Ordering::Relaxed);
+    HOT_IRQ_RESTORE.store(api.irq_restore as usize, Ordering::Relaxed);
+    HOT_CORE_ID.store(api.core_id as usize, Ordering::Relaxed);
     CORES.store(cores, Ordering::Release);
     INITED.store(true, Ordering::Release);
 }
@@ -356,18 +376,21 @@ pub fn core_count() -> usize {
 /// core AND the big kernel lock held, so the section is exclusive
 /// against every other core too. No-op wrapper before [`init`].
 pub fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R {
-    match arch() {
-        Some(a) => {
-            let flags = (a.irq_save)();
-            let me = (a.core_id)().min(MAX_CORES - 1);
-            lock_acquire(me);
-            let r = f();
-            lock_release();
-            (a.irq_restore)(flags);
-            r
-        }
-        None => f(),
+    let save = HOT_IRQ_SAVE.load(Ordering::Relaxed);
+    if save == 0 {
+        return f(); // before `init`
     }
+    // SAFETY: both stored from a valid ArchApi in `init_smp`.
+    let save: fn() -> usize = unsafe { core::mem::transmute(save) };
+    let restore: fn(usize) =
+        unsafe { core::mem::transmute(HOT_IRQ_RESTORE.load(Ordering::Relaxed)) };
+    let flags = save();
+    let me = hot_core_id();
+    lock_acquire(me);
+    let r = f();
+    lock_release();
+    restore(flags);
+    r
 }
 
 // ---- crate-internal access for sync primitives (irq-off contract) ----------

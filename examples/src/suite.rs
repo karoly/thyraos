@@ -1362,6 +1362,25 @@ fn timing_tests() {
     );
     kprintln!("MEASURE tick-deviation {permille} permille");
 
+    // 107 critical-section cost: what the kernel pays to enter and
+    // leave `with_irqs_off`, which since SMP means masking interrupts
+    // AND taking the big kernel lock. Every primitive is built on it,
+    // so this is the number that says whether SMP taxed the
+    // single-core boards.
+    {
+        const N: u32 = 2000;
+        let c0 = cyc::now();
+        for _ in 0..N {
+            sched::with_irqs_off(|| core::hint::black_box(0));
+        }
+        let per = cyc::now().wrapping_sub(c0) / N;
+        check!(107, "timing-critical-section", true);
+        kprintln!(
+            "MEASURE critical-section {per} cyc {} ns",
+            to_ns(per, cpt)
+        );
+    }
+
     // 104 activation jitter under load: a periodic thread's wakeups
     // while a lower-priority hog burns CPU and timers churn.
     fn hog() {
