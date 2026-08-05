@@ -325,7 +325,7 @@ kernel changes landed, so their counts are lower and their timing
 numbers predate the big kernel lock. Re-running them is one
 `cargo xtask test <board>` each.
 
-Two harness limitations worth knowing:
+Three harness limitations worth knowing:
 
 - U-Boot targets pick the first USB-serial port they find, so with
   several such boards attached the wrong one can be addressed
@@ -334,6 +334,12 @@ Two harness limitations worth knowing:
 - Probe-flashed boards are given a fixed settling delay before the
   suite is driven, because boot-time work (the XMC's clock
   calibration) otherwise perturbs the timing cases.
+- The i.MX7 cannot be re-run back to back. Its FTDI's DTR/RTS are not
+  wired to reset, so once ThyraOS is running there is no way back to
+  U-Boot without a physical unplug and replug. A second run in the
+  same session reports "no U-Boot prompt", which means the board is
+  busy running the image from the first one, not that anything
+  failed.
 
 ## Case study: the app-pool MPU guard (closed)
 
