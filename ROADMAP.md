@@ -277,6 +277,25 @@ Remaining M7 items, each with the evidence that decided it
   guard out of an 8 KiB stack fires on healthy code (it did, on the
   suite's own thread).
 
+### Follow-ups the DISCO's post-SMP re-measurement opened
+
+- **The lock is now single-core-free (DONE).** SMP had taxed every
+  single-core board with an uncontendable big kernel lock: 7 µs per
+  context switch on the DISCO. A one-branch gate on `CORES > 1`
+  removed it, and suite case 108 asserts the lock is engaged if and
+  only if the image is multi-core. See docs/testing.md.
+- **`pick` should scan a runnable bitmask, not the whole table.**
+  Growing `MAX_THREADS` from 12 to 16 for four cores costs the DISCO
+  about 500 cycles per context switch and 12 % of soak throughput,
+  measured by rebuilding with 12 slots. Today thread-table capacity is
+  a real-time cost; with a bitmask it would be nearly free.
+- **Re-measure the XMC and i.MX7.** Their metric columns predate SMP,
+  and they share the Cortex-M/single-core path that the DISCO showed
+  was regressed. The DISCO's numbers are current; theirs are not.
+- **Re-run the T3.** It passed 69/69 earlier on 2026-08-05, before the
+  single-core lock gate landed. It is the only target that exercises
+  the multi-core side of that branch.
+
 ## Parked: mechanism registry for secondary-core images
 
 The DISCO and pico m4 images share their boilerplate half (BootInfo,

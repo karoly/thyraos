@@ -1370,11 +1370,32 @@ fn timing_tests() {
     );
     kprintln!("MEASURE tick-deviation {permille} permille");
 
+    // 108 the big kernel lock is engaged exactly when it is needed:
+    // live on a multi-core image, absent on a single-core one where
+    // masked interrupts already are mutual exclusion. Both halves
+    // matter. A lock silently left on costs every Cortex-M board real
+    // time (it cost the DISCO 7 µs per context switch), and a lock
+    // silently left off on an SMP image is a data race that would
+    // only ever show up as rare corruption. `lock_stats` counts
+    // sections that actually took the lock, so the boot that got us
+    // here is evidence enough; no extra work needs doing.
+    {
+        let (entries, _spins) = sched::lock_stats();
+        let smp = sched::core_count() > 1;
+        check!(
+            108,
+            "smp-lock-engaged-iff-smp",
+            smp == (entries > 0),
+            "{} cores but {entries} locked sections",
+            sched::core_count()
+        );
+    }
+
     // 107 critical-section cost: what the kernel pays to enter and
-    // leave `with_irqs_off`, which since SMP means masking interrupts
-    // AND taking the big kernel lock. Every primitive is built on it,
-    // so this is the number that says whether SMP taxed the
-    // single-core boards.
+    // leave `with_irqs_off`: on a multi-core image that means masking
+    // interrupts AND taking the big kernel lock, on a single-core one
+    // just the masking. Every primitive is built on it, so this is
+    // the number that says whether SMP taxed the single-core boards.
     {
         const N: u32 = 2000;
         let c0 = cyc::now();

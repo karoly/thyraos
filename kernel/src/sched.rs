@@ -1,8 +1,11 @@
 //! Preemptive fixed-priority scheduler with round-robin time slicing,
 //! sleep queues, and thread lifecycle (spawn/exit/join).
 //!
-//! Single-core for now: every mutation happens with interrupts disabled,
-//! which is the only lock this scheduler needs until SMP (M5).
+//! SMP-capable: every mutation happens with interrupts disabled on the
+//! running core, and on a multi-core image the big kernel lock makes
+//! the section exclusive against the other cores too. A single-core
+//! image takes no lock at all, because masked interrupts already are
+//! mutual exclusion there; see `smp_live`.
 //!
 //! Two switch models, chosen by the arch via `BootInfo::deferred_switch`:
 //!
@@ -29,6 +32,11 @@ use crate::timer;
 /// Thread slots. The first `core_count()` are the per-core idle
 /// threads, so an SMP image starts with fewer free than a single-core
 /// one; 16 keeps room on a four-core board.
+///
+/// The size is not free: `pick` scans the whole table on every
+/// dispatch, and going from 12 to 16 slots costs the DISCO about 500
+/// cycles per context switch. A runnable bitmask would make the table
+/// size nearly free; until then this is a deliberate capacity buy.
 pub const MAX_THREADS: usize = 16;
 const IDLE: usize = 0;
 pub const IDLE_PRIO: u8 = u8::MAX;
@@ -167,7 +175,9 @@ const FREE_TCB: Tcb = Tcb {
 };
 
 struct Shared<T>(UnsafeCell<T>);
-// SAFETY: single core; accessed only with IRQs disabled (or pre-init).
+// SAFETY: accessed only inside a kernel critical section (IRQs masked
+// on this core, plus the big kernel lock on a multi-core image), or
+// before init when nothing else is running.
 unsafe impl<T> Sync for Shared<T> {}
 
 static POOL: Shared<[Tcb; MAX_THREADS]> = Shared(UnsafeCell::new([FREE_TCB; MAX_THREADS]));
@@ -270,7 +280,26 @@ pub(crate) unsafe fn kick_for(thread: usize) {
     }
 }
 
+/// Whether this image schedules on more than one core. `CORES` is
+/// written once in `init` and never again, so this is a plain relaxed
+/// load on the hottest path in the kernel.
+///
+/// A single-core image takes no lock at all: with one core, masked
+/// interrupts already ARE mutual exclusion, and the owner/depth
+/// atomics buy nothing while costing exactly the targets that can
+/// least afford it. Measured on the DISCO, the lock added 7 µs to
+/// every context switch (4478 cycles to 7523) for a lock that could
+/// never be contended. Every lock path checks this same flag, so the
+/// lock is either fully live or fully absent, never half.
+#[inline]
+fn smp_live() -> bool {
+    CORES.load(Ordering::Relaxed) > 1
+}
+
 fn lock_acquire(me: usize) {
+    if !smp_live() {
+        return;
+    }
     if LOCK_OWNER.load(Ordering::Relaxed) == me {
         LOCK_DEPTH.fetch_add(1, Ordering::Relaxed);
         return;
@@ -291,6 +320,9 @@ fn lock_acquire(me: usize) {
 }
 
 fn lock_release() {
+    if !smp_live() {
+        return;
+    }
     if LOCK_DEPTH.load(Ordering::Relaxed) > 1 {
         LOCK_DEPTH.fetch_sub(1, Ordering::Relaxed);
     } else {
@@ -302,6 +334,9 @@ fn lock_release() {
 /// After a context switch the section continues on THIS core, so the
 /// lock's owner follows the execution, not the thread.
 fn lock_reown(me: usize) {
+    if !smp_live() {
+        return;
+    }
     LOCK_OWNER.store(me, Ordering::Relaxed);
 }
 
@@ -315,6 +350,11 @@ static HOT_CORE_ID: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(always)]
 fn hot_core_id() -> usize {
+    // A single-core image is always on core 0, so it never pays for
+    // the indirect call to find that out.
+    if !smp_live() {
+        return 0;
+    }
     match HOT_CORE_ID.load(Ordering::Relaxed) {
         0 => 0,
         raw => {
@@ -385,10 +425,16 @@ pub fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R {
     let restore: fn(usize) =
         unsafe { core::mem::transmute(HOT_IRQ_RESTORE.load(Ordering::Relaxed)) };
     let flags = save();
-    let me = hot_core_id();
-    lock_acquire(me);
+    // `hot_core_id` is an indirect call; a single-core image has no
+    // use for the answer, so it does not pay for it either.
+    if smp_live() {
+        lock_acquire(hot_core_id());
+        let r = f();
+        lock_release();
+        restore(flags);
+        return r;
+    }
     let r = f();
-    lock_release();
     restore(flags);
     r
 }
@@ -1015,8 +1061,12 @@ unsafe fn pick(pool: &[Tcb; MAX_THREADS], cur: usize, core: usize) -> usize {
 
 /// Core dispatch; IRQs must be masked.
 pub(crate) unsafe fn schedule_locked() {
-    let api = (*ARCH.0.get()).unwrap();
-    let me = (api.core_id)().min(MAX_CORES - 1);
+    // By reference, never by value: `ArchApi` is nine function
+    // pointers, and copying it on every dispatch showed up as real
+    // time in the context-switch benchmark. `ARCH` is written once in
+    // `init` and read-only afterwards.
+    let api = (*ARCH.0.get()).as_ref().unwrap();
+    let me = hot_core_id().min(MAX_CORES - 1);
     let pool = &mut *POOL.0.get();
     let cur = CURRENT[me].load(Ordering::Relaxed);
     let next = pick(pool, cur, me);
@@ -1045,7 +1095,7 @@ pub(crate) unsafe fn schedule_locked() {
         (api.context_switch)(save, pool[next].sp);
         // Resumed (possibly on another core): the critical section
         // travels with execution, so the lock's owner follows.
-        lock_reown((api.core_id)().min(MAX_CORES - 1));
+        lock_reown(hot_core_id().min(MAX_CORES - 1));
         // ...much later, this thread is switched back to and resumes here.
     }
 }

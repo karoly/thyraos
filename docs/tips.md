@@ -67,6 +67,17 @@ live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
   yields on an idle core retire before a secondary has taken the IPI,
   and the test fails while the kernel is correct. Sample against a tick
   deadline.
+- **A feature the hardware does not need must cost it nothing.** SMP's
+  big kernel lock went into every critical section on every target,
+  including single-core boards where masked interrupts already are
+  mutual exclusion: 7 µs per context switch on the DISCO for a lock
+  that could never be contended. Nothing failed, because nothing was
+  incorrect. Gate the mechanism on a flag the image sets once, and
+  assert the biconditional in a test (case 108), so neither "left on
+  where it is useless" nor "left off where it is required" can hide.
+- **Measure on every target, not the newest one.** The change that
+  regressed the Cortex-M boards was developed and validated on the
+  four-core A55. Correct everywhere, a regression on three of five.
 - **An explicit item silently beats a glob import.** A stray top-level
   `pub fn unprotect_stack(_) {}` next to `pub use imp::*` shadowed the
   real one with no warning, quietly disarming guard-page cleanup on

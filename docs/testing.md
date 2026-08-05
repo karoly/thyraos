@@ -15,13 +15,13 @@ bounds, and soak.
 
 ## The harness
 
-`examples/src/suite.rs` (`--example suite`) runs 69 cases at boot and
+`examples/src/suite.rs` (`--example suite`) runs 70 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
 SUITE START stm32h745i-disco/m7
 TEST 032 mutex-priority-inheritance PASS
-SUITE END pass=69 fail=0 total=69
+SUITE END pass=70 fail=0 total=70
 SUITE FAILS 00000000.00000000.00000000.00000000
 ```
 
@@ -56,6 +56,7 @@ SKIP; the exit code reflects the matrix.
 | 100..104 | timing: calibration, context switch, interrupt latency, tick stability, jitter under load (numbers below) |
 | 105..106 | SMP: cross-core wakeup lands within a tick (it needs the IPI, not the next tick), affinity honoured; skipped on single-core images |
 | 107 | the cost of one kernel critical section, the tax every primitive pays |
+| 108 | the big kernel lock is engaged if and only if the image is multi-core |
 | 110 | soak: mixed workload with post-run leak/invariant checks; `suite soak` runs a 60 s version |
 
 The suite keeps finding real kernel bugs. In its first days: spawn of a
@@ -93,6 +94,15 @@ must bound its observation in time, never in iterations**, because the
 iteration count measures the observer's speed rather than the event
 being waited for.
 
+Then re-measuring the DISCO caught the largest regression the suite
+has found so far: SMP had put a big kernel lock in the path of every
+primitive on a board with one core, costing 7 µs per context switch
+for a lock that could never be contended (see below). It had been
+sitting there passing every functional test, because nothing about it
+was incorrect. That is the case for measuring on every target rather
+than the newest one: **a change that is correct everywhere can still
+be a regression somewhere**, and only the boards say which.
+
 ## Measured real-time metrics
 
 The validation suite (`cargo xtask test all`, tests 100 to 110) measures
@@ -107,21 +117,59 @@ they get measurement-only fences and no row here.
 
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
 |---|---|---|---|---|
-| Context switch | 11 µs | 34 µs | 4 µs | 8.2 µs (cross-core) |
-| Interrupt latency (worst) | 1.7 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 0.7 µs (GICv3 SGI) |
-| Critical section (empty) | not yet measured | not yet measured | not yet measured | 370 ns |
-| Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs | < 1 µs |
+| Context switch | 14.6 µs | 34 µs | 4 µs | 8.2 µs (cross-core) |
+| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 0.7 µs (GICv3 SGI) |
+| Critical section (empty) | 1.28 µs | not yet measured | not yet measured | 370 ns |
+| Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations | 129 462 iterations |
+| Soak throughput (5 s) | 29 800 iterations | 11 210 iterations | 92 499 iterations | 129 462 iterations |
 
-**The first three columns predate SMP** and should be re-measured when
-those boards are next connected: the big kernel lock now sits in every
-critical section on every target, which is exactly what the new
-critical-section row exposes. All figures come from debug builds, the
-profile the suite runs in.
+The DISCO column was re-measured on 2026-08-05, after SMP. **The XMC
+and i.MX7 columns still predate it** and should be re-measured when
+those boards are next connected, because the DISCO's re-measurement
+found a regression they almost certainly share (below). All figures
+come from debug builds, the profile the suite runs in.
 
-Re-measuring the T3 after SMP was worth doing, and found a
-self-inflicted regression:
+### What SMP cost the single-core boards
+
+Re-measuring the DISCO after SMP was worth doing, and the result was
+bad: a context switch had gone from 4478 to 7523 cycles, 11 µs to
+18 µs, on a board with exactly one core running the kernel. An empty
+critical section cost 1116 cycles. The DISCO was paying, on every
+primitive, for a lock that by construction could never be contended.
+
+| DISCO M7 | pre-SMP | SMP, first cut | after the fix |
+|---|---|---|---|
+| Context switch | 4478 cyc | 7523 cyc | 5821 cyc |
+| Critical section | not measured | 1116 cyc | 512 cyc |
+| Soak (5 s) | 38 017 | not measured | 29 800 |
+
+The fix is one branch: a single-core image takes no lock at all, since
+masked interrupts already are mutual exclusion when there is only one
+core to exclude. `CORES` is written once during `init` and never
+again, so the check is a relaxed load, and every lock path consults
+the same flag so the lock is either fully live or fully absent. Case
+108 now asserts exactly that biconditional, on both kinds of image.
+
+The remaining gap to the pre-SMP baseline is real and is not the lock.
+About 500 cycles of it is simply that `MAX_THREADS` grew from 12 to 16
+to leave room on a four-core board, and `pick` scans the whole table
+on every dispatch: measured directly by rebuilding with 12 slots
+(5279 cycles, soak 34 302). That is a capacity decision, not an
+accident, but it does mean **table size is a real-time cost**. A
+runnable bitmask would make it nearly free and is the obvious next
+optimization. The rest is the SMP-shaped scheduler itself: per-core
+current/prev state reached through an index, affinity checked per
+candidate, `on_core` bookkeeping.
+
+Two attempted optimizations measured as noise on the M7 and are worth
+recording as negative results: passing `ArchApi` by reference instead
+of copying its nine pointers in `schedule_locked` (which had been a
+real win on the T3), and short-circuiting the core-id lookup. Both are
+kept because they are strictly less work, but neither moved the DISCO.
+
+Re-measuring the T3 after SMP found a different self-inflicted
+regression:
 
 | | 1 core live | 4 cores, first cut | 4 cores, after two fixes |
 |---|---|---|---|
@@ -137,7 +185,7 @@ figure is genuinely higher with four cores because the benchmark's
 ping-pong partner now runs on another core: it measures a cross-core
 handoff, not a local switch.
 
-Cycle counts behind these: DISCO 4478, XMC 4921, i.MX7 3294 CPU
+Cycle counts behind these: DISCO 5821, XMC 4921, i.MX7 3294 CPU
 cycles for a context switch; the T3's 115 is system-counter ticks
 (aarch64 measures against CNTVCT rather than a CPU cycle counter), so
 compare the microseconds, not the counts. Sub-microsecond paths are
@@ -224,13 +272,23 @@ and the rest still run. Last full sweep 2026-08-05:
 
 | target | result | when |
 | --- | --- | --- |
-| QEMU aarch64 | PASS 69/69 | 2026-08-05 |
-| QEMU riscv64 | PASS 69/69 | 2026-08-05 |
-| XpressReal T3 (A55) | PASS 69/69 | 2026-08-05, four cores live, four consecutive runs |
-| STM32H745I-DISCO (M7) | PASS 66/66 | before SMP and cases 105..107; re-run on next connect |
-| XMC4700 Relax Kit | PASS 66/66 | before SMP and cases 105..107; re-run on next connect |
-| PICO-PI-IMX7 (A7) | PASS 66/66 | before SMP and cases 105..107; re-run on next connect |
+| QEMU aarch64 | PASS 70/70 | 2026-08-05 |
+| QEMU riscv64 | PASS 70/70 | 2026-08-05 |
+| STM32H745I-DISCO (M7) | PASS 70/70 | 2026-08-05, on hardware |
+| XpressReal T3 (A55) | PASS 69/69 | 2026-08-05, four cores live, but see below |
+| XMC4700 Relax Kit | PASS 66/66 | before SMP and cases 105..108; re-run on next connect |
+| PICO-PI-IMX7 (A7) | PASS 66/66 | before SMP and cases 105..108; re-run on next connect |
 | Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once connected |
+
+**The T3 row is the one to re-run first.** It passed 69/69 earlier the
+same day, but the tree has changed underneath it since: the big kernel
+lock is now skipped on single-core images, and the T3 is the only
+target that exercises the other side of that branch. The logic is
+sound by inspection (`CORES` is written once, before `INITED`, so a
+multi-core image holds the lock from its first critical section), and
+case 108 exists precisely to check it, but "sound by inspection" is
+not a result. Until the board is plugged back in, SMP is verified as
+of commit ba613a1, not as of HEAD.
 
 A row says what was actually observed and when, never what is assumed
 to still hold: the three Cortex-M/A7 boards last ran before the SMP
