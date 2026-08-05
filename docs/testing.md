@@ -118,16 +118,15 @@ they get measurement-only fences and no row here.
 
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
 |---|---|---|---|---|
-| Context switch | 9.6 µs | 46.8 µs | 3.3 µs | 4.9 µs (cross-core) |
+| Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) |
 | Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) |
-| Critical section (empty) | 1.06 µs | 3.2 µs | 414 ns | 407 ns |
+| Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 32 602 iterations | 8 828 iterations | 80 776 iterations | 147 500 iterations |
+| Soak throughput (5 s) | 32 602 iterations | 9 935 iterations | 80 776 iterations | 147 500 iterations |
 
-Every column was measured on its own silicon after SMP. **Only the
-XMC column predates the ready bitmask**; it should improve by a
-similar shape when that board is next connected. All figures come from debug builds, the profile the
+Every column was measured on its own silicon, on 2026-08-06, on the
+current tree. Nothing here is inherited from an older commit. All figures come from debug builds, the profile the
 suite runs in.
 
 ### What SMP cost the single-core boards
@@ -210,8 +209,10 @@ to the soak iteration across two runs:
 | T3 soak (5 s) | 124 960 | 147 500 | +18 % |
 | DISCO context switch | 5821 cyc | 3837 cyc | -34 % |
 | DISCO soak (5 s) | 29 800 | 32 602 | +9 % |
+| XMC context switch | 6734 cyc | 3815 cyc | -43 % |
+| XMC soak (5 s) | 8 828 | 9 935 | +13 % |
 
-All three boards, reproducible to the cycle across two runs each. On the
+All four boards, reproducible to the cycle across two runs each. On the
 i.MX7 context switch did not merely recover from SMP: at 2593 cycles
 it is 21 % below the pre-SMP baseline that SMP had regressed by 40 %.
 That is the attribution confirming itself, since the table was being
@@ -224,13 +225,22 @@ cores were each walking sixteen slots. Its soak at 147 500 is 25 %
 above the best figure it ever posted with the full-table scan, single
 core or four.
 
-Two of the three now beat their own pre-SMP context switch outright
-(i.MX7 2593 against 3294, DISCO 3837 against 4478), which is the
-clearest statement of what was actually wrong: the full-table scan was
-always the dominant cost of a dispatch, and SMP only made it visible
-by adding four slots to the table. Soak recovers less everywhere, and
-by different amounts (+9 % to +18 %), so whatever remains between soak
-and its pre-SMP figure is not one thing and is not dispatch.
+**Every single-core board now beats its own pre-SMP context switch
+outright**: i.MX7 2593 against 3294 (-21 %), DISCO 3837 against 4478
+(-14 %), XMC 3815 against 4921 (-22 %). That is the clearest statement
+of what was actually wrong. The full-table scan was always the
+dominant cost of a dispatch; SMP only made it visible by adding four
+slots to the table, so chasing an SMP regression found a bug that
+predated SMP.
+
+Soak is the honest counterweight, and it is worth stating precisely,
+because an earlier reading of it here was wrong. Measured against
+each board's own pre-SMP figure the residual is not scattered, it is
+uniform: DISCO -14 %, XMC -11 %, i.MX7 -13 %. Three parts, two
+architectures, one number. That points at a single common cause still
+in the mixed-workload path rather than at board-specific noise, and it
+is worth finding by measurement: the one guess already tried, spawn's
+free-slot scan, was measured and rejected.
 
 Soak recovered less, from -23 % to -13 % against the pre-SMP figure,
 which says the remaining cost is not in dispatch. The obvious suspect
@@ -267,7 +277,7 @@ figure is genuinely higher with four cores because the benchmark's
 ping-pong partner now runs on another core: it measures a cross-core
 handoff, not a local switch.
 
-Cycle counts behind these: DISCO 3837, XMC 6734, i.MX7 2593 CPU
+Cycle counts behind these: DISCO 3837, XMC 3815, i.MX7 2593 CPU
 cycles for a context switch; the T3's 133 is system-counter ticks
 (aarch64 measures against CNTVCT rather than a CPU cycle counter), so
 compare the microseconds, not the counts. Sub-microsecond paths are
@@ -359,7 +369,7 @@ and the rest still run. Last full sweep 2026-08-05:
 | QEMU riscv64 | PASS 71/71 | 2026-08-06 |
 | PICO-PI-IMX7 (A7) | PASS 71/71 | 2026-08-06, on hardware |
 | XpressReal T3 (A55) | PASS 71/71 | 2026-08-06, four cores live |
-| XMC4700 Relax Kit | PASS 70/70 | 2026-08-06, on hardware, at 3664fc0 |
+| XMC4700 Relax Kit | PASS 71/71 | 2026-08-06, on hardware |
 | STM32H745I-DISCO (M7) | PASS 71/71 | 2026-08-06, on hardware |
 | Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once connected |
 
