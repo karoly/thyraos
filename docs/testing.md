@@ -117,18 +117,17 @@ they get measurement-only fences and no row here.
 
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
 |---|---|---|---|---|
-| Context switch | 14.6 µs | 34 µs | 4 µs | 8.5 µs (cross-core) |
+| Context switch | 14.6 µs | 46.8 µs | 4 µs | 8.5 µs (cross-core) |
 | Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) |
-| Critical section (empty) | 1.28 µs | not yet measured | not yet measured | 407 ns |
+| Critical section (empty) | 1.28 µs | 3.2 µs | not yet measured | 407 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 29 800 iterations | 11 210 iterations | 92 499 iterations | 124 960 iterations |
+| Soak throughput (5 s) | 29 800 iterations | 8 828 iterations | 92 499 iterations | 124 960 iterations |
 
-The DISCO column was re-measured on 2026-08-05, after SMP. **The XMC
-and i.MX7 columns still predate it** and should be re-measured when
-those boards are next connected, because the DISCO's re-measurement
-found a regression they almost certainly share (below). All figures
-come from debug builds, the profile the suite runs in.
+The DISCO and XMC columns were re-measured after SMP, on 2026-08-05
+and 2026-08-06. **The i.MX7 column still predates it** and should be
+re-measured when that board is next connected. All figures come from
+debug builds, the profile the suite runs in.
 
 ### What SMP cost the single-core boards
 
@@ -151,14 +150,22 @@ again, so the check is a relaxed load, and every lock path consults
 the same flag so the lock is either fully live or fully absent. Case
 108 now asserts exactly that biconditional, on both kinds of image.
 
+The XMC then confirmed the pattern independently. Re-measured on
+2026-08-06 with the gate already in place, it sits at 6734 cycles per
+context switch against a pre-SMP 4921, and soak 8828 against 11 210:
++37 % and -21 %, where the DISCO showed +30 % and -22 %. Two different
+Cortex-M parts at different clocks landing on the same ratios is what
+turns an attribution into a measurement.
+
 The remaining gap to the pre-SMP baseline is real and is not the lock.
 About 500 cycles of it is simply that `MAX_THREADS` grew from 12 to 16
 to leave room on a four-core board, and `pick` scans the whole table
 on every dispatch: measured directly by rebuilding with 12 slots
 (5279 cycles, soak 34 302). That is a capacity decision, not an
-accident, but it does mean **table size is a real-time cost**. A
-runnable bitmask would make it nearly free and is the obvious next
-optimization. The rest is the SMP-shaped scheduler itself: per-core
+accident, but it does mean **table size is a real-time cost**, and
+one paid hardest by the boards with the least headroom. A runnable
+bitmask would make it nearly free and is the obvious next
+optimization, now with two boards' worth of evidence behind it. The rest is the SMP-shaped scheduler itself: per-core
 current/prev state reached through an index, affinity checked per
 candidate, `on_core` bookkeeping.
 
@@ -203,7 +210,7 @@ figure is genuinely higher with four cores because the benchmark's
 ping-pong partner now runs on another core: it measures a cross-core
 handoff, not a local switch.
 
-Cycle counts behind these: DISCO 5821, XMC 4921, i.MX7 3294 CPU
+Cycle counts behind these: DISCO 5821, XMC 6734, i.MX7 3294 CPU
 cycles for a context switch; the T3's 229 is system-counter ticks
 (aarch64 measures against CNTVCT rather than a CPU cycle counter), so
 compare the microseconds, not the counts. Sub-microsecond paths are
@@ -295,7 +302,7 @@ and the rest still run. Last full sweep 2026-08-05:
 | QEMU riscv64 | PASS 70/70 | 2026-08-05 |
 | XpressReal T3 (A55) | PASS 70/70 | 2026-08-06, four cores live |
 | STM32H745I-DISCO (M7) | PASS 70/70 | 2026-08-05 on hardware, at commit 0aea4bf |
-| XMC4700 Relax Kit | PASS 66/66 | before SMP and cases 105..108; re-run on next connect |
+| XMC4700 Relax Kit | PASS 70/70 | 2026-08-06, on hardware |
 | PICO-PI-IMX7 (A7) | PASS 66/66 | before SMP and cases 105..108; re-run on next connect |
 | Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once connected |
 

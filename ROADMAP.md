@@ -288,10 +288,12 @@ Remaining M7 items, each with the evidence that decided it
   Growing `MAX_THREADS` from 12 to 16 for four cores costs the DISCO
   about 500 cycles per context switch and 12 % of soak throughput,
   measured by rebuilding with 12 slots. Today thread-table capacity is
-  a real-time cost; with a bitmask it would be nearly free.
-- **Re-measure the XMC and i.MX7.** Their metric columns predate SMP,
-  and they share the Cortex-M/single-core path that the DISCO showed
-  was regressed. The DISCO's numbers are current; theirs are not.
+  a real-time cost; with a bitmask it would be nearly free. Both
+  Cortex-M boards now show the same residual (DISCO +30 % on context
+  switch, XMC +37 %, soak -22 % and -21 %), so this is the highest
+  value remaining optimization.
+- **Re-measure the i.MX7.** Its metric column still predates SMP. The
+  DISCO and XMC are current as of 2026-08-05 and 2026-08-06.
 - **T3 re-run: DONE.** 70/70 on 2026-08-06 with four cores live, case
   108 confirming the lock is engaged on the multi-core side. The gate
   costs the T3 one relaxed load per critical section (370 to 407 ns,
