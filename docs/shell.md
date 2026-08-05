@@ -31,7 +31,7 @@ shell walks the section. `help` lists everything present in the image.
 | command | does |
 | --- | --- |
 | `help` | list every command in this image |
-| `ps` / `free` | thread table / stack high-water marks |
+| `ps` / `stacks` | thread table / per-thread stack high-water marks |
 | `uptime`, `ticks` | time since boot |
 | `lscore` / `lsmem` | cores (with **measured** clock, peers probed live) / memory map |
 | `kill <id>` | terminate a thread (idle is protected) |
@@ -80,5 +80,5 @@ core with cluster, load, and thread table.
 Board-specific commands prove drivers on silicon: the DISCO's
 (`temp`, `i2cscan`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`,
 `sdinfo`, `sdread`, `flashid`, `dmatest`, `crc`, `mkfs`), the XMC's
-(`temp`, `now`, `crc`, `sdprobe`, `sddiag`), and the LED/button
+(`temp`, `now`, `crc`, `sdinfo`, `sddiag`), and the LED/button
 commands shared by every board that declares devices (`led`, `button`).

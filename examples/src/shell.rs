@@ -1614,7 +1614,7 @@ mod xmc_hw {
         block: None,
     };
 
-    thyra_kernel::command!("sdprobe", "identify the card in the microSD slot", |_| {
+    thyra_kernel::command!("sdinfo", "identify the card in the microSD slot", |_| {
         match sd_op(|c| {
             let (name, cap, ccs) = (c.name(), c.capacity_blocks(), c.block_addressed());
             Ok((name, cap, ccs))

@@ -104,7 +104,7 @@ fn m4_stop() {
 // restart`): the DISCO drives its CM4 through a shared-SRAM boot gate,
 // this board drives its M4 through the SRC. One UX, per-board
 // mechanism.
-thyra_kernel::command!("core", "core [start|stop|restart]: M4 core lifecycle", |args| {
+thyra_kernel::command!("core", "core [start|stop|restart]: peer core lifecycle", |args| {
     match args.trim() {
         "" => thyra_kernel::kprintln!(
             "M4 {} (image {} bytes)",

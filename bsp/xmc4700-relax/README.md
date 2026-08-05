@@ -51,11 +51,11 @@ changes.
     user's own card, so this board has no `mkfs` and the write op
     refuses. Verified against a 64 GB SDXC (FAT32): mount, `ls`, `cat`,
     repeated multi-MB `fsum` runs with identical checksums, ~240 KB/s
-    polled. Bench: `sdprobe` (CID name, capacity), `sddiag [blocks]`
+    polled. Bench: `sdinfo` (CID name, capacity), `sddiag [blocks]`
     (bulk-read soak with controller state on failure).
 - **Drivers**: USIC-UART, GPIO, SCU, CCU4 (µs timebase), FCE (CRC-32),
   DTS (die temperature), SDMMC (microSD). Shell bench: `now`, `crc`,
-  `temp`, `sdprobe`, `sddiag`.
+  `temp`, `sdinfo`, `sddiag`.
   - CCU4 needs **two** gates: the peripheral gate (CGATCLR0) *and* the
     CCU clock domain (`SCU_CLK.CLKSET.CCUCEN`); without the latter every
     register reads 0. Its slices also need the module prescaler started

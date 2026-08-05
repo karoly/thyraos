@@ -69,7 +69,7 @@ command!("help", "list commands", |_| {
 
 command!("echo", "print arguments", |args| kprintln!("{args}"));
 
-command!("uptime", "ticks since boot", |_| {
+command!("uptime", "time since boot", |_| {
     let t = timer::ticks();
     kprintln!("up {} s ({} ticks at {} Hz)", t / timer::TICK_HZ as u32, t, timer::TICK_HZ);
 });
@@ -85,7 +85,7 @@ command!("ps", "thread table (this core)", |_| {
     });
 });
 
-command!("free", "stack high-water marks", |_| {
+command!("stacks", "stack high-water marks per thread", |_| {
     kprintln!("  id name                 stack used/total");
     sched::threads(|id, name, _s, _p, _b| match sched::stack_usage(id) {
         Some((used, total)) => kprintln!("  {:>2} {name:<20} {used:>5}/{total} bytes", id.index()),
