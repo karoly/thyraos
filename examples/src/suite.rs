@@ -52,9 +52,19 @@ macro_rules! check {
 
 // Helper threads. A and B outrank the suite (they run as soon as the
 // suite blocks); C and D are below it (they run only when it sleeps).
+// Their stacks live in `.bss.thyra_hot`: on every current board that
+// lands in ordinary .bss (all linker scripts match .bss.*), but a
+// platform with genuinely faster on-chip RAM may map the section there
+// and let the context-switch metric judge. Measured on the i.MX7D:
+// OCRAM equals DDR through this fabric (166 cyc/access cached, 805
+// uncached, identical both ways), so nothing maps it today.
+#[link_section = ".bss.thyra_hot"]
 static HELPER_A: Task<2048> = Task::new();
+#[link_section = ".bss.thyra_hot"]
 static HELPER_B: Task<2048> = Task::new();
+#[link_section = ".bss.thyra_hot"]
 static HELPER_C: Task<2048> = Task::new();
+#[link_section = ".bss.thyra_hot"]
 static HELPER_D: Task<2048> = Task::new();
 const PRIO_HI: u8 = 1; // above the suite
 const PRIO_MID: u8 = 3; // below the suite, above LO
@@ -997,9 +1007,9 @@ fn bounds() -> Bounds {
         "stm32h745i-disco/cm7" => Bounds { ctx_us: 35, irq_us: 6, jitter_us: 50, tick_permille: 20 },
         // XMC @144 MHz: ctx 34 us, irq worst 4.4 us, jitter < 1 us.
         "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 15, jitter_us: 100, tick_permille: 20 },
-        // i.MX7D A7 @792 MHz: ctx 17 us (13908 cyc, cycle-repeatable),
+        // i.MX7D A7 @792 MHz with caches on: ctx 4 us (3294 cyc);
         // jitter < 1 us. IRQ latency untested (no sw-pend path yet).
-        "pico-pi-imx7" => Bounds { ctx_us: 50, irq_us: 50, jitter_us: 100, tick_permille: 20 },
+        "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 50, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
@@ -1255,6 +1265,55 @@ fn soak_run(seconds: u32, report_id: u32) {
 fn soak_tests() {
     soak_run(5, 110);
 }
+
+// ---- memory latency probe --------------------------------------------------
+
+thyra_kernel::command!("memlat", "memlat <hex-addr> <hex-len>: dependent-read cyc/access", |args| {
+    let mut w = args.split_whitespace();
+    let (Some(a), Some(l)) = (w.next(), w.next()) else {
+        return kprintln!("usage: memlat <hex-addr> <hex-len> (WRITES to that region)");
+    };
+    let (Ok(addr), Ok(len)) = (
+        usize::from_str_radix(a.trim_start_matches("0x"), 16),
+        usize::from_str_radix(l.trim_start_matches("0x"), 16),
+    ) else {
+        return kprintln!("memlat: bad hex");
+    };
+    let lines = len / 64;
+    if lines < 16 {
+        return kprintln!("memlat: need at least 1 KiB");
+    }
+    cyc::enable();
+    // Build a dependent pointer chain, one hop per cache line, visiting
+    // lines in a coprime stride so the prefetcher gets no free lunch.
+    let stride = {
+        let mut s = lines / 2 + 1;
+        while lines % s == 0 || s % 2 == 0 {
+            s += 1;
+        }
+        s
+    };
+    unsafe {
+        let mut idx = 0usize;
+        for _ in 0..lines {
+            let next = (idx + stride) % lines;
+            core::ptr::write_volatile((addr + idx * 64) as *mut usize, addr + next * 64);
+            idx = next;
+        }
+        let hops = 200_000u32;
+        let mut p = addr;
+        let c0 = cyc::now();
+        for _ in 0..hops {
+            p = core::ptr::read_volatile(p as *const usize);
+        }
+        let dt = cyc::now().wrapping_sub(c0);
+        core::hint::black_box(p);
+        kprintln!(
+            "memlat {addr:#x} len {len:#x}: {} cyc/access ({dt} cyc / {hops} hops)",
+            dt / hops
+        );
+    }
+});
 
 // ---- runner ----------------------------------------------------------------
 

@@ -49,6 +49,33 @@ pub fn init_cpu() {
     }
 }
 
+/// Current SCTLR, for boot-time diagnosis of the inherited state.
+pub fn sctlr() -> u32 {
+    let v: u32;
+    unsafe {
+        asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) v, options(nomem, nostack));
+    }
+    v
+}
+
+/// Enable the I and D caches under the INHERITED translation tables.
+///
+/// Safe only when the D-cache holds no valid lines for memory we care
+/// about: after U-Boot's `dcache flush` (clean+invalidate) that holds.
+/// The I-cache is invalidated here before enabling. Whether this makes
+/// memory fast depends on the inherited page tables' attribute bits;
+/// the memlat probe is the judge, not this function.
+pub fn enable_caches() {
+    unsafe {
+        asm!("mcr p15, 0, {}, c7, c5, 0", in(reg) 0u32); // ICIALLU
+        let mut sctlr: u32;
+        asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) sctlr);
+        sctlr |= (1 << 2) | (1 << 12); // C | I
+        asm!("mcr p15, 0, {}, c1, c0, 0", in(reg) sctlr);
+        asm!("dsb", "isb");
+    }
+}
+
 /// Bring up the GIC and the generic timer at [`timer::TICK_HZ`].
 pub fn init_irqs_and_timer(gicd: usize, gicc: usize) {
     GICD.store(gicd, Ordering::Relaxed);
@@ -97,7 +124,7 @@ fn pmccntr() -> u32 {
 ///
 /// The generic timer runs at `CNTFRQ` independently of the core clock,
 /// so counting CPU cycles across a fixed number of timer ticks gives the
-/// real frequency — and follows DVFS or a bootloader that configured the
+/// real frequency, and follows DVFS or a bootloader that configured the
 /// part differently than expected. Returns 0 if the reference is absent.
 pub fn measure_cpu_hz() -> u32 {
     let freq: u32;
@@ -119,7 +146,7 @@ pub fn measure_cpu_hz() -> u32 {
         asm!("isb");
     }
 
-    let window = (freq / 50) as u64; // 20 ms — long enough to be stable
+    let window = (freq / 50) as u64; // 20 ms, long enough to be stable
     let t0 = cntpct();
     let c0 = pmccntr();
     while cntpct().wrapping_sub(t0) < window {}
@@ -189,7 +216,7 @@ extern "C" fn armv7a_irq_handler() {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
-        kprintln!("\nspurious IRQ, intid {intid} with no handler — masking it");
+        kprintln!("\nspurious IRQ, intid {intid} with no handler; masking it");
         gic.disable(intid);
     }
     if intid < SPURIOUS {

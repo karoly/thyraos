@@ -315,11 +315,11 @@ they get measurement-only fences and no row here.
 
 | Metric | DISCO CM7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz |
 |---|---|---|---|
-| Context switch | 11 µs (4478 cyc) | 34 µs (4921 cyc) | 17 µs (13908 cyc) |
+| Context switch | 11 µs (4478 cyc) | 34 µs (4921 cyc) | 4 µs (3294 cyc) |
 | Interrupt latency (worst) | 1.7 µs (690 cyc) | 4.4 µs (634 cyc) | not yet measured |
 | Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 21 353 iterations |
+| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations |
 
 What these mean in practice:
 

@@ -1,14 +1,14 @@
 # TechNexion Pico-Pi i.MX7D
 
 NXP i.MX7D: 2× Cortex-A7 (ARMv7-A, 32-bit) + 1× Cortex-M4. First
-**ARMv7-A** target — `arch/armv7a` is a new arch crate (aarch32 boot,
+**ARMv7-A** target: `arch/armv7a` is a new arch crate (aarch32 boot,
 eight-entry vector table, banked per-mode stacks, GICv2 reuse). The
 kernel itself needed no changes.
 
 - **Console**: **UART5** at `0x30A7_0000` → the on-board FTDI FT232R,
   **115200 8N1** (`picocom -b 115200 /dev/ttyUSB0`). This is the same
   port U-Boot and Linux (`/dev/ttymxc4`) use, so it is already clocked
-  and muxed at hand-off — the driver only moves bytes. Transmit waits on
+  and muxed at hand-off; the driver only moves bytes. Transmit waits on
   the FIFO are bounded and drop the byte rather than block forever, so a
   missing character means the TxFIFO stopped draining (see the gotchas).
 - **Boot**: chainloaded by U-Boot 2015.04 over Y-modem.
@@ -18,12 +18,12 @@ kernel itself needed no changes.
 - **Timer**: ARM generic timer, **CNTFRQ = 8 MHz** (measured), driving
   the 100 Hz tick.
 - **Clock**: the A7s run at **792 MHz**. `lscore` measures this rather
-  than reporting the constant — it counts CPU cycles with the PMU across
+  than reporting the constant: it counts CPU cycles with the PMU across
   a fixed window of the generic timer, which is clocked independently of
   the core. On silicon that reads **791.99 MHz** against the 792 MHz the
   SoC device tree and U-Boot both state.
 - **Reset**: `reboot` drives WDOG1 (`0x3028_0000`); verified on hardware.
-  It lands back in U-Boot, which autoboots Linux — reload ThyraOS with
+  It lands back in U-Boot, which autoboots Linux; reload ThyraOS with
   `cargo xtask run pico`. Handy during bring-up: it removes the need to
   unplug the USB cable to get back to a `=>` prompt.
 - **GIC**: GICv2, distributor `0x3100_1000`, CPU interface `0x3100_2000`.
@@ -36,26 +36,26 @@ they are worth reading before porting the next A-profile board.
 - **Never `dcache off` before `go`.** U-Boot's `dcache_disable()` clears
   `SCTLR.M` as well as `SCTLR.C`, so it turns the **MMU** off, not just
   the cache. With the MMU off ARMv7-A treats all memory as
-  Strongly-Ordered, where `LDREX`/`STREX` is UNPREDICTABLE — and that is
+  Strongly-Ordered, where `LDREX`/`STREX` is UNPREDICTABLE, and that is
   what every Rust atomic RMW compiles to (`Task::spawn`'s `taken.swap`,
   the tick counter, the scheduler). They spin forever, with no fault and
   no output. Use `dcache flush` instead and inherit U-Boot's mapping.
 - **The flush is mandatory, not hygiene.** Instruction fetch does not
   snoop L1D on a Cortex-A7, so the freshly `loady`-ed image must be
   written back to DRAM before `go` branches into it. Verify with
-  `md.l 0x80800000 4` *after* the flush — before it, the read comes from
+  `md.l 0x80800000 4` *after* the flush; before it, the read comes from
   the D-cache and cannot fail.
 - **UART TX readiness is `UTS.TXFULL` (`0xB4`, bit 4), not `USR1.TRDY`
   (bit 13).** `TRDY` only asserts once the TxFIFO drops *below*
-  `UFCR.TXTL`, and U-Boot leaves `TXTL` at 0 — a level the FIFO can never
-  fall below — so `TRDY` reads 0 forever on an idle port and polling it
+  `UFCR.TXTL`, and U-Boot leaves `TXTL` at 0 (a level the FIFO can never
+  fall below), so `TRDY` reads 0 forever on an idle port and polling it
   wedges the console on its first character. U-Boot and Linux both avoid
   `TRDY` for this reason. (`USR1` reads `0x250` on an idle port: RRDY,
-  RXDS, AWAKE — no TRDY.) The driver also bounds the spin, so a wrong
+  RXDS, AWAKE; no TRDY.) The driver also bounds the spin, so a wrong
   status bit can never again hang the whole system.
 - **The physical-timer PPI is 29, not 30.** U-Boot hands off in *Secure*
   SVC, where the CP15 `CNTP_*` registers drive the **secure** physical
-  timer (PPI 29). PPI 30 is the non-secure timer — the right answer for
+  timer (PPI 29). PPI 30 is the non-secure timer, the right answer for
   aarch64/EL1, which is where the constant was inherited from. With only
   30 enabled the tick never arrives, the idle loop is never preempted,
   and tasks never run even though they spawned fine. `arch/armv7a`
@@ -63,17 +63,30 @@ they are worth reading before porting the next A-profile board.
 - **`go` does not pass a device tree.** It calls the image as
   `entry(argc, argv)`, not with the ATAG/machine/DTB triple a Linux
   kernel gets, so `r2` is junk. `boot.s` passes 0 for `dtb`.
-- **Every mode that can take an exception needs its own stack** — IRQ,
+- **Every mode that can take an exception needs its own stack**: IRQ,
   ABT, UND *and* FIQ. A handler entered on an unset `SP_fiq` crashes
   inside the crash handler.
 - **AAPCS in the IRQ path**: realigning `sp` to 8 and then pushing a
   single register puts it back to 4, and LLVM does emit `LDRD`/`STRD` in
   the handler. Push a pair.
 
+- **U-Boot hands off with the D-cache OFF.** Every dependent memory
+  access measured a flat 805 cycles regardless of footprint (even 1 KiB,
+  which would live entirely in L1), the signature of `SCTLR.C` clear.
+  Enabling I+D caches under the inherited translation tables
+  (`thyra_arch_armv7a::enable_caches`, called first thing in `kmain`)
+  dropped memory to 166 cyc/access, the context switch from 13908 to
+  3294 cycles and suite soak throughput from 21k to 92k iterations:
+  the single largest performance fact of this port. Also measured while
+  here: OCRAM (0x0090_0000, 128 KiB, verified against `imx7s.dtsi`) has
+  the SAME latency as DDR through this fabric, cached and uncached, so
+  kernel data gains nothing from living there (`memlat` in the suite
+  reproduces all of this).
+
 ## Bring-up technique
 
 When a new A-profile board is silent, drop a byte straight into `UTXD`
-(`base + 0x40`) with **no readiness poll** — polling is precisely what
+(`base + 0x40`) with **no readiness poll**; polling is precisely what
 hangs when a base is wrong or a peripheral is clock-gated:
 
 ```rust
@@ -88,7 +101,7 @@ did not.
 ## Recovering a wedged board
 
 The FTDI's DTR/RTS are **not** wired to reset, so there is no remote
-reset — iterating costs a physical unplug/replug of the USB cable.
+reset; iterating costs a physical unplug/replug of the USB cable.
 
 - If the console is silent but emits a periodic `C`, U-Boot is sitting in
   a Y-modem receive (`loady`). Send **8× CAN (`0x18`)** to cancel it and
@@ -103,10 +116,10 @@ reset — iterating costs a physical unplug/replug of the USB cable.
 A7 side boots: console, vectors, preemptive 100 Hz scheduling, the
 `application/` task running, and the interactive shell (including
 `lscore`, `lsmem` and `reboot`) over UART5. The M4 side (`bootaux`) and
-the MU mailbox transport are still to come — see `ROADMAP.md` Phase P3.
+the MU mailbox transport are still to come; see `ROADMAP.md` Phase P3.
 
 `lsmem` lists only what has been verified against the SoC device tree or
 the board itself. The i.MX7's remaining on-chip RAMs (OCRAM_S, OCRAM_EPDC,
 OCRAM_PXP) and the M4's TCMs are deliberately absent until checked
-against the reference manual — the same rule that kept every other fact
+against the reference manual, the same rule that kept every other fact
 in this file honest.
