@@ -918,12 +918,14 @@ fn api_tests() {
 
 mod cyc {
     /// A free-running cycle-ish counter, best resolution the arch has.
-    #[cfg(target_arch = "arm")]
+    /// The `arm` arch covers two very different profiles: M-class has
+    /// the DWT at fixed addresses, A-class has the PMU behind CP15.
+    #[cfg(all(target_arch = "arm", target_feature = "mclass"))]
     pub fn now() -> u32 {
         unsafe { core::ptr::read_volatile(0xE000_1004 as *const u32) } // DWT_CYCCNT
     }
 
-    #[cfg(target_arch = "arm")]
+    #[cfg(all(target_arch = "arm", target_feature = "mclass"))]
     pub fn enable() {
         unsafe {
             let demcr = 0xE000_EDFC as *mut u32;
@@ -932,6 +934,28 @@ mod cyc {
             core::ptr::write_volatile(0xE000_1FB0 as *mut u32, 0xC5AC_CE55);
             let ctrl = 0xE000_1000 as *mut u32;
             core::ptr::write_volatile(ctrl, core::ptr::read_volatile(ctrl) | 1);
+        }
+    }
+
+    #[cfg(all(target_arch = "arm", not(target_feature = "mclass")))]
+    pub fn now() -> u32 {
+        let v: u32;
+        unsafe {
+            core::arch::asm!("mrc p15, 0, {}, c9, c13, 0", out(reg) v, options(nomem, nostack));
+        }
+        v // PMCCNTR
+    }
+
+    #[cfg(all(target_arch = "arm", not(target_feature = "mclass")))]
+    pub fn enable() {
+        unsafe {
+            // PMCR: enable + reset the cycle counter, no /64 divider.
+            let mut pmcr: u32;
+            core::arch::asm!("mrc p15, 0, {}, c9, c12, 0", out(reg) pmcr);
+            pmcr = (pmcr | (1 << 0) | (1 << 2)) & !(1 << 3);
+            core::arch::asm!("mcr p15, 0, {}, c9, c12, 0", in(reg) pmcr);
+            core::arch::asm!("mcr p15, 0, {}, c9, c12, 1", in(reg) 1u32 << 31); // PMCNTENSET
+            core::arch::asm!("isb");
         }
     }
 
@@ -960,7 +984,7 @@ mod cyc {
 /// fence, in per-mille of nominal period).
 struct Bounds {
     ctx_us: u32,
-    #[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+    #[cfg_attr(not(all(target_arch = "arm", target_feature = "mclass")), allow(dead_code))]
     irq_us: u32,
     jitter_us: u32,
     tick_permille: u32,
@@ -973,6 +997,9 @@ fn bounds() -> Bounds {
         "stm32h745i-disco/cm7" => Bounds { ctx_us: 35, irq_us: 6, jitter_us: 50, tick_permille: 20 },
         // XMC @144 MHz: ctx 34 us, irq worst 4.4 us, jitter < 1 us.
         "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 15, jitter_us: 100, tick_permille: 20 },
+        // i.MX7D A7 @792 MHz: ctx 17 us (13908 cyc, cycle-repeatable),
+        // jitter < 1 us. IRQ latency untested (no sw-pend path yet).
+        "pico-pi-imx7" => Bounds { ctx_us: 50, irq_us: 50, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
@@ -996,7 +1023,7 @@ fn to_us(cycles: u32, cpt: u32) -> u32 {
 }
 
 static PING_ROUNDS: AtomicU32 = AtomicU32::new(0);
-#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+#[cfg_attr(not(all(target_arch = "arm", target_feature = "mclass")), allow(dead_code))]
 static IRQ_STAMP: AtomicU32 = AtomicU32::new(0);
 
 fn timing_tests() {
@@ -1041,7 +1068,7 @@ fn timing_tests() {
 
     // 102 interrupt latency: pend a free NVIC line, timestamp in the
     // handler, measure trigger-to-handler through the kernel dispatch.
-    #[cfg(target_arch = "arm")]
+    #[cfg(all(target_arch = "arm", target_feature = "mclass"))]
     {
         const TEST_IRQ: usize = 100; // unused on both Cortex-M boards
         fn irq_probe() {
@@ -1079,7 +1106,7 @@ fn timing_tests() {
         );
         kprintln!("MEASURE irq-latency avg {avg} worst {worst} cyc {us} us");
     }
-    #[cfg(not(target_arch = "arm"))]
+    #[cfg(not(all(target_arch = "arm", target_feature = "mclass")))]
     check!(102, "timing-irq-latency", true, "(skipped: no sw-triggerable irq here)");
 
     // 103 tick period stability, unloaded

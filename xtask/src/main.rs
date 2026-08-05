@@ -333,8 +333,12 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
     };
     println!("+ console {tty} @115200, interrupting U-Boot");
 
+    let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
     let mut stty = Command::new("stty");
-    stty.args(["-F", &tty, "115200", "raw", "-echo"]);
+    // min 0 / time 5: reads return after 0.5 s of silence, so every
+    // wait_for deadline actually fires instead of blocking forever on
+    // a bootloader that is not answering.
+    stty.args([flag, &tty, "115200", "raw", "-echo", "min", "0", "time", "5"]);
     exec(&mut stty);
 
     // `loady` leaves the image in the D-cache; it must reach DRAM before
@@ -369,6 +373,17 @@ fn console_port() -> Option<String> {
     if let Ok(t) = std::env::var("THYRA_DUOS_TTY") {
         return Some(t);
     }
+    if cfg!(target_os = "macos") {
+        let mut c: Vec<String> = std::fs::read_dir("/dev")
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("cu.usbserial"))
+            .map(|n| format!("/dev/{n}"))
+            .collect();
+        c.sort();
+        return c.into_iter().next();
+    }
     for prefix in ["/dev/ttyUSB", "/dev/ttyACM"] {
         for n in 0..4 {
             let p = format!("{prefix}{n}");
@@ -397,8 +412,48 @@ fn ymodem_to_uboot(
         .write(true)
         .open(tty)
         .map_err(|e| format!("open {tty}: {e}"))?;
+    // Configure WHILE holding the port open: macOS reverts termios when
+    // the last fd closes, so an stty that ran before this open is gone
+    // by now (cost half an hour of silent wedge to learn).
+    stty(tty, 115_200);
 
-    // Interrupt autoboot, then ask U-Boot to receive.
+    // A previous run may have left U-Boot mid-`loady`: eight CANs abort
+    // any pending Y-modem receive before we talk (see the pico README).
+    port.write_all(&[0x18; 8]).map_err(|e| e.to_string())?;
+    std::thread::sleep(std::time::Duration::from_millis(400));
+
+    // Reach a `=>` prompt from WHEREVER the board is: a running ThyraOS
+    // (its reboot lands back in U-Boot), a Linux getty (root login,
+    // reboot), or U-Boot itself. Then catch the autoboot countdown by
+    // spamming CR, which stops it without leaving junk on the line.
+    port.write_all(b"\r").map_err(|e| e.to_string())?;
+    let seen = read_for(&mut port, 2);
+    if seen.contains("thyra>") {
+        println!("+ board runs ThyraOS; rebooting it into U-Boot");
+        port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
+    } else if seen.contains("login:") {
+        println!("+ board runs Linux; logging in to reboot into U-Boot");
+        port.write_all(b"root\r").map_err(|e| e.to_string())?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        drain(&mut port);
+        port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
+    }
+    if !seen.contains("=>") {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut caught = String::new();
+        loop {
+            if std::time::Instant::now() > deadline {
+                return Err("no U-Boot prompt within 60 s".into());
+            }
+            port.write_all(b"\r").map_err(|e| e.to_string())?;
+            caught.push_str(&read_for(&mut port, 1));
+            if caught.contains("=>") {
+                break;
+            }
+        }
+    }
+
+    // Ask U-Boot to receive.
     for _ in 0..20 {
         port.write_all(b"\n").map_err(|e| e.to_string())?;
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -470,6 +525,23 @@ fn send_block(port: &mut std::fs::File, seq: u8, data: &[u8]) -> Result<(), Stri
     pkt.extend_from_slice(data);
     pkt.extend_from_slice(&crc16(data).to_be_bytes());
     port.write_all(&pkt).map_err(|e| e.to_string())
+}
+
+/// Read whatever arrives within `secs` (termios min 0/time 5 makes
+/// each read return after half a second of silence).
+fn read_for(port: &mut std::fs::File, secs: u64) -> String {
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut text = String::new();
+    let mut buf = [0u8; 1024];
+    while std::time::Instant::now() < deadline {
+        if let Ok(n) = port.read(&mut buf) {
+            if n > 0 {
+                text.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        }
+    }
+    text
 }
 
 fn drain(port: &mut std::fs::File) {
@@ -659,7 +731,35 @@ fn test_platform(p: &Platform, release: bool) -> String {
             std::thread::sleep(std::time::Duration::from_secs(12));
             serial_suite(115_200, 3)
         }
-        Run::UBoot { .. } => "SKIP (U-Boot target; no automated console yet)".into(),
+        Run::UBoot { load_addr } => {
+            let Some(tty) = console_port() else {
+                return "SKIP (no U-Boot serial console found)".into();
+            };
+            build(p, release, &example);
+            let bin = format!("target/{}.bin", p.package);
+            exec(&mut objcopy_cmd(
+                &llvm_tool("llvm-objcopy"),
+                [&elf_path(p, release), "-O", "binary", &bin],
+            ));
+            let image = match std::fs::read(&bin) {
+                Ok(i) => i,
+                Err(e) => return format!("SKIP (image unreadable: {e})"),
+            };
+            let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
+            let mut c = Command::new("stty");
+            c.args([flag, &tty, "115200", "raw", "-echo", "min", "0", "time", "5"]);
+            let _ = c.status();
+            let pre_go: &[&str] = if p.target.starts_with("armv7a") {
+                &["dcache flush", "icache off"]
+            } else {
+                &[]
+            };
+            if let Err(e) = ymodem_to_uboot(&tty, &image, load_addr, pre_go) {
+                return format!("SKIP (U-Boot load failed: {e})");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            serial_suite(115_200, 3)
+        }
     }
 }
 
@@ -757,11 +857,13 @@ fn probe_console(baud: u32) -> Option<String> {
             .ok()?
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.starts_with("cu.usbmodem"))
+            .filter(|n| n.starts_with("cu.usbmodem") || n.starts_with("cu.usbserial"))
             .map(|n| format!("/dev/{n}"))
             .collect()
     } else {
-        (0..4).map(|n| format!("/dev/ttyACM{n}")).collect()
+        let mut v: Vec<String> = (0..4).map(|n| format!("/dev/ttyACM{n}")).collect();
+        v.extend((0..4).map(|n| format!("/dev/ttyUSB{n}")));
+        v
     };
     for tty in candidates {
         let Ok(mut port) = std::fs::OpenOptions::new().read(true).write(true).open(&tty) else {
