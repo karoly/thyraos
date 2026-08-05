@@ -1,4 +1,4 @@
-//! ELF → .tapp conversion: extract the loadable blob, the bss/entry
+//! ELF → TAP2 conversion: extract the loadable blob, the bss/entry
 //! facts, and the absolute-address fixups the kernel's loader applies
 //! at whatever base it picks. Apps are linked at 0 with --emit-relocs;
 //! PC-relative relocation kinds need no fixup and are ignored by

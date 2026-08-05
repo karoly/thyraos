@@ -196,7 +196,7 @@ fn elf_path(p: &Platform, release: bool) -> String {
     format!("target/{}/{profile}/{}", p.target, p.package)
 }
 
-/// Build one loadable app for this target and convert it to a .tap;
+/// Build one loadable app for this target and convert it to a TAP2 image;
 /// returns the absolute path for the kernel image to embed.
 fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf {
     let _ = release;
@@ -217,7 +217,9 @@ fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf
         eprintln!("tapp conversion failed: {e}");
         exit(1);
     });
-    let out = PathBuf::from(format!("target/{stem}-{}.tap", p.arch));
+    // No extension, matching how apps live on device: the loader (and
+    // the user) identify them by content and name, never by suffix.
+    let out = PathBuf::from(format!("target/{stem}-{}", p.arch));
     std::fs::write(&out, &blob).expect("write tapp");
     println!("+ {} ({} bytes)", out.display(), blob.len());
     std::fs::canonicalize(out).expect("canonicalize tapp path")

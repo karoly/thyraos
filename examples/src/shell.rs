@@ -493,7 +493,7 @@ fn ctl_ask(op: u8, arg: u32) -> Option<crate::comm::CtlReply> {
     ctlr.recv_timeout(300)
 }
 
-thyra_kernel::command!("spawn", "spawn <path>: run a .tapp on the peer core", |args| {
+thyra_kernel::command!("spawn", "spawn <path>: run a loadable app on the peer core", |args| {
     use crate::comm::*;
     let word = args.trim();
     if word.is_empty() {
@@ -701,8 +701,8 @@ fn print_prop(data: &[u8]) {
 
 // ---- loadable applications --------------------------------------------------
 //
-// hello.tap is a SEPARATE crate (apps/hello), linked only against
-// thyra-api, converted by xtask into the relocatable .tapp format and
+// hello is a SEPARATE crate (examples/hello-app), linked only against
+// thyra-api, converted by xtask into the relocatable TAP2 format and
 // embedded here so every target can prove the loader; the DISCO's
 // mkfs additionally bakes it into the FAT volume so `run` can load it
 // from disk, the full story.

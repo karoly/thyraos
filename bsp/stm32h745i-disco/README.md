@@ -42,7 +42,7 @@ number.
   end clear because the cold-boot path never executes `cpsie`. The
   `heartbeat` task proves scheduler+SysTick on every CM4 boot.
 - **Peer control channel**: versioned request/reply + data channels in
-  shared SRAM (`comm.rs`): `spawn /mnt/emmc0/<app>` streams a .tapp
+  shared SRAM (`comm.rs`): `spawn /mnt/emmc0/<app>` streams an app image
   into the CM4's own loader (it picks the address; the CM7 never knows
   the peer's memory map), `rkill <id>` kills by `psall` row. Servers
   drain stale requests at boot so a queued restart cannot loop a fresh

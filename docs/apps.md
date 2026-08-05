@@ -106,11 +106,10 @@ let my_path = build_tapp(p, release, "my-app", "myapp");
 ```
 
 Every `cargo xtask build/run/test <target>` then produces
-`target/myapp-<target>.tap` alongside `hello-*.tap` and `top-*.tap`.
-The host-side `.tap` suffix is decoration for your file manager and
-nothing more: **the loader identifies apps by their `TAP2` magic, not
-by name**. Files on device are conventionally extensionless (`hello`,
-`top`), because the file name IS the command name.
+`target/myapp-<target>` alongside `hello-<target>` and `top-<target>`.
+No extension anywhere: **the loader identifies apps by their `TAP2`
+magic, not by name**, and on device the file name IS the command
+name.
 
 ## Getting it onto the target and running it
 

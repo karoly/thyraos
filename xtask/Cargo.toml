@@ -4,5 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-# The app ABI version, stamped into every built .tapp as its minimum.
+# The app ABI version, stamped into every built app image as its minimum.
 thyra-api = { path = "../api" }

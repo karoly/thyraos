@@ -56,7 +56,7 @@ Principles, learned the hard way on the H745:
   call the kernel through (proof app: `app`). And the payoff:
   loadable applications are real. `examples/hello-app` builds as its
   own crate against thyra-api alone, xtask converts the ELF to the
-  relocatable .tapp format, and `kernel::loader` places it at a
+  relocatable TAP2 format, and `kernel::loader` places it at a
   pool-allocated (4 KiB-aligned) base, applies the fixups (word +
   Thumb/A32 MOVW/MOVT + 64-bit kinds), syncs caches through the new
   per-arch BootInfo::sync_code hook and spawns it. Verified on QEMU
@@ -74,7 +74,7 @@ Principles, learned the hard way on the H745:
   background service that never holds the console (hello), while
   interactive apps (top) keep it until they exit; trailing `&`
   backgrounds anything. Apps always build --release (they must fit small loader
-  pools; hello.tap is ~700 bytes, top.tap ~6 KiB). Remaining from the
+  pools; hello is ~700 bytes, top ~6 KiB). Remaining from the
   plan: FAT write, and the SVC/MPU unprivileged phase.
 - Device model: `kernel::dev`, the registry of what actually came up
   (name, class, block ops as plain fns; no alloc). Subsystems ask for

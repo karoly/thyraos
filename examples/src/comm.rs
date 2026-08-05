@@ -67,7 +67,7 @@ pub const CTL_VERSION: u8 = 1;
 pub const OP_RESTART: u8 = 1;
 /// Kill thread `arg` on the peer.
 pub const OP_KILL: u8 = 2;
-/// A .tapp follows on the data channel (name chunk, then payload
+/// A TAP2 app image follows on the data channel (name chunk, then payload
 /// chunks); the peer loads and spawns it.
 pub const OP_SPAWN: u8 = 3;
 

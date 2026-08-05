@@ -1,6 +1,6 @@
-//! The application loader: turn a `.tapp` stream into a running task.
+//! The application loader: turn a TAP2 app stream into a running task.
 //!
-//! A `.tapp` (produced by `cargo xtask` from a normal ELF) is built to
+//! A TAP2 image (produced by `cargo xtask` from a normal ELF) is built to
 //! be loaded ANYWHERE: the app is linked at address 0, and the file
 //! carries the fixups that make it correct at whatever address the
 //! loader picks from its pool. Layout, all little-endian, streaming-
