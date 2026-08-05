@@ -110,7 +110,7 @@ tree, and the console core can do to a peer what it can do to itself:
   memory (restart, kill, spawn). Version mismatches are refused;
   servers drain stale requests at boot; senders are bounded so a dead
   peer can never wedge the console.
-- **Remote spawn**: `spawn /mnt/<vol>/<app>` streams a `.tapp` over the
+- **Remote spawn**: `spawn /mnt/<vol>/<app>` streams a loadable app over the
   channel into the peer's own loader (the peer picks the address; the
   sender never knows its memory map). `rkill <id>` kills by `psall` row.
 

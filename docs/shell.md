@@ -49,7 +49,7 @@ Devices and filesystems present as a tree: `ls`, `cat`, `cd`, `pwd`,
 - `/mnt/<vol>`: mounted FAT16/32 volumes.
 
 **Programs on disk are commands**: an unrecognized word resolves
-against the current directory under `/mnt`; a `.tapp` found there is
+against the current directory under `/mnt`; a TAP2 app image found there is
 loaded, relocated, and run. Trailing `&` backgrounds it; daemons
 (self-declared in the app header) never hold the console; `kill` stops
 them. `top` is such a program: a full-screen monitor showing every

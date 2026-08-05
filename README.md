@@ -17,7 +17,7 @@ every feature is proven on silicon through a shell command and a
 
 Highlights: preemptive fixed-priority scheduling with priority
 inheritance; AMP with typed cross-core channels, a boot gate, remote
-spawn and kill; loadable `.tapp` applications behind a versioned ABI
+spawn and kill; loadable applications behind a versioned ABI
 table (programs on disk are shell commands); a from-scratch FAT16/32
 reader; MPU stack guards with per-thread fault recovery; and a
 certification-style validation suite with hard timing fences, run on
@@ -55,7 +55,7 @@ test automation.
 - [Developer guide: features and API](docs/api.md): writing tasks, the
   full kernel API, the examples.
 - [Loadable applications](docs/apps.md): writing, building, shipping
-  and running `.tapp` programs, and what an OS image needs to load them.
+  and running loadable programs, and what an OS image needs to run them.
 - [The built-in shell](docs/shell.md): builtins, the path tree,
   multi-core commands, driver benches.
 - [Test methodology and results](docs/testing.md): the validation

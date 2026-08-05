@@ -1,4 +1,4 @@
-# Loadable applications (.tapp)
+# Loadable applications
 
 How to write a program that is NOT linked into any kernel image: it
 lives as a file, gets loaded at whatever address the kernel picks at
@@ -10,7 +10,7 @@ are the two references; everything below is how they work.
 ## The model
 
 - The app is a **separate crate** linked at address 0 with relocations
-  preserved. `cargo xtask` converts the ELF into a `.tapp` file: a
+  preserved. `cargo xtask` converts the ELF into a TAP2 app image: a
   36-byte header (sizes, entry, flags), the code+data blob, and a
   distilled fixup table (absolute words, Thumb/A32 MOVW+MOVT pairs,
   64-bit words; unknown relocation kinds fail the build loudly, never
@@ -107,13 +107,16 @@ let my_path = build_tapp(p, release, "my-app", "myapp");
 
 Every `cargo xtask build/run/test <target>` then produces
 `target/myapp-<target>.tap` alongside `hello-*.tap` and `top-*.tap`.
+The host-side `.tap` suffix is decoration for your file manager and
+nothing more: **the loader identifies apps by their `TAP2` magic, not
+by name**. Files on device are conventionally extensionless (`hello`,
+`top`), because the file name IS the command name.
 
 ## Getting it onto the target and running it
 
-- **Any board with removable media**: copy the `.tap` file onto a FAT
+- **Any board with removable media**: copy the app image onto a FAT
   card from your host (the XMC's microSD, for instance; the target
-  mounts it read-only). The extension is irrelevant: the loader judges
-  by the `TAP2` magic.
+  mounts it read-only), named exactly as you want to type it.
 - **DISCO (eMMC)**: `mkfs yes` writes the demo volume with the current
   `hello` and `top` baked in (`fs::mkfs_demo_with` takes extra files;
   add yours there to ship it on-device).
@@ -147,7 +150,7 @@ to run apps from disk:
    `finish(name, prio)` spawns it; this streaming API is exactly what
    the shell and the AMP remote-spawn use.
 
-## Reference: the .tapp format (TAP2)
+## Reference: the TAP2 image format
 
 Header of nine little-endian u32s: magic `TAP2`, arch (1 = ARM Thumb,
 2 = aarch64, 3 = riscv64), minimum API version, blob length, bss

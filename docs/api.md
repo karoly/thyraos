@@ -59,7 +59,7 @@ The API underneath, all in the prelude:
   applications and building an OS image that runs them. In short: a
   versioned `#[repr(C)]` function table apps call the kernel through
   without linking it (entry indices double as future SVC numbers), and
-  a loader for `.tapp` files: apps are separate crates linked at
+  a loader for TAP2 app images: apps are separate crates linked at
   address 0, converted by xtask (ELF relocations distilled to a fixup
   table: word, Thumb/A32 MOVW/MOVT, 64-bit), then loaded ANYWHERE at
   runtime: base picked from a pool, fixups applied, caches synced, the
