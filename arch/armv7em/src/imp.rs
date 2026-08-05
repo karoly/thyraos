@@ -387,6 +387,26 @@ pub fn unprotect_stack(slot: usize) {
     }
 }
 
+/// Disarm every guard region whose base falls inside [addr, addr+len):
+/// memory that changes owner (the app pool hands blocks back and the
+/// loader zeroes them) must carry no stale guard, whatever slot armed
+/// it. Belt-and-braces next to `unprotect_stack`, which depends on
+/// slot bookkeeping being exactly right.
+pub fn unprotect_range(addr: usize, len: usize) {
+    let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
+    for region in 1..dregion {
+        unsafe {
+            write_volatile(MPU_RNR as *mut u32, region as u32);
+            let rbar = read_volatile(MPU_RBAR as *const u32) as usize & !31;
+            let enabled = read_volatile(MPU_RASR as *const u32) & 1 != 0;
+            if enabled && rbar >= addr && rbar < addr + len {
+                write_volatile(MPU_RASR as *mut u32, 0);
+            }
+        }
+    }
+    unsafe { asm!("dsb", "isb") };
+}
+
 // MemManage recovery: a tiny shim hands the Rust handler the exception
 // frame pointer; the handler rewrites the stacked PC so the faulting
 // thread "returns" into the kernel's thread-exit path instead of retrying

@@ -218,6 +218,11 @@ impl Loader {
         if total + 64 > usable || self.stack_len < 1024 {
             return Err(LoadError::TooBig);
         }
+        // A recycled block may still carry the MPU stack guard the
+        // PREVIOUS app's thread armed inside it; zeroing would fault on
+        // it (found on the XMC, whose 8 regions and pool address make
+        // the collision reproducible). The block's owner clears it.
+        sched::unprotect_range(block.as_ptr() as usize, APP_BLOCK);
         // Zero everything (bss, and stale pool contents must not leak
         // into a fresh app).
         block.fill(0);

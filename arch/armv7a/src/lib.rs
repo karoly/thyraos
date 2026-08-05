@@ -31,6 +31,7 @@ mod stub {
     pub fn irq_restore(_flags: usize) {}
     pub fn protect_stack(_slot: usize, _base: *mut u8) {}
     pub fn unprotect_stack(_slot: usize) {}
+    pub fn unprotect_range(_addr: usize, _len: usize) {}
     pub unsafe fn init_stack(
         _top: *mut u8,
         _entry: extern "C" fn(usize),
@@ -53,6 +54,7 @@ pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi
     context_switch,
     protect_stack,
     unprotect_stack,
+    unprotect_range,
     deferred_switch: false,
 };
 

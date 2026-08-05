@@ -80,6 +80,9 @@ pub struct ArchApi {
     /// guard over it faults innocent threads. Found on the XMC: the
     /// suite's second loader round hit round one's leftover guard.
     pub unprotect_stack: fn(slot: usize),
+    /// Disarm any stack guard inside a memory range whose ownership is
+    /// changing (see [`unprotect_range`]).
+    pub unprotect_range: fn(addr: usize, len: usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -445,6 +448,15 @@ pub fn join(id: ThreadId) {
 
 /// Reap `id` if it has already exited (the tail of [`join`] without
 /// the wait): true when the slot is recycled or was already free.
+/// Disarm any stack guard covering `[addr, addr+len)`: memory that
+/// changes owner (the loader's app blocks) must carry no guard armed
+/// by whoever used it last.
+pub fn unprotect_range(addr: usize, len: usize) {
+    if let Some(api) = arch() {
+        (api.unprotect_range)(addr, len);
+    }
+}
+
 pub fn try_reap(id: ThreadId) -> bool {
     with_irqs_off(|| unsafe {
         match tcb(id.0).state {

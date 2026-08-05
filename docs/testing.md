@@ -157,31 +157,35 @@ sources.
 | QEMU aarch64 | PASS 66/66 |
 | QEMU riscv64 | PASS 66/66 |
 | STM32H745I-DISCO (M7) | PASS 64/64 (before cases 018/019; reverify on next connect) |
-| XMC4700 Relax Kit | 64/66: cases 001..017 and 020..110 pass; the new loader-lifecycle case (019) faults on this board (see below) |
+| XMC4700 Relax Kit | PASS 66/66 |
 | PICO-PI-IMX7 (A7) | PASS 66/66 |
 | Milk-V Duo S, XpressReal T3 | not yet in the automated matrix |
 
-## Open finding: app-pool MPU guard on the XMC
+## Case study: the app-pool MPU guard (closed)
 
-Suite case 019 (load, run, kill, reap, reload) reproducibly faults on
+Suite case 019 (load, run, kill, reap, reload) faulted reproducibly on
 the XMC4700 and nowhere else: `MEMMANAGE FAULT in thread 'suite',
-mmfar 0x20003600`, an address inside `loader::APP_POOL`, after round
-one's app has printed its start-up lines. The XMC is the first M-class
-board to run this case AND the only one with 8 MPU regions (the DISCO
-M7 has 16) at a pool address where the interaction bites.
+mmfar 0x20003600`, an address inside `loader::APP_POOL`. Three real
+bugs, each found by pushing one layer further:
 
-Two genuine bugs were found and fixed while chasing it, neither
-sufficient:
+1. App stacks were carved 16-byte aligned, but an MPU guard region is
+   256 bytes and must be 256-aligned, so `protect_stack`'s alignment
+   fixup armed the guard over the app's own bss. The loader now aligns
+   the stack base.
+2. Reaped thread slots kept their guards armed. Harmless for static
+   task stacks; not for pool memory that gets reused. `ArchApi` gained
+   `unprotect_stack`, called from both reap paths.
+3. The actual killer: `Loader::feed` zeroes the whole 16 KiB block on
+   acquisition, walking straight through wherever the PREVIOUS app's
+   guard sat. Slot-based disarming is not enough because the block, not
+   the slot, is what changes owner. The loader now calls
+   `sched::unprotect_range(block, APP_BLOCK)` before zeroing: whoever
+   owns memory clears the guards inside it.
 
-- App stacks were carved 16-byte aligned, but an MPU guard region is
-  256 bytes and must be 256-aligned, so `protect_stack`'s alignment
-  fixup armed the guard over the app's own bss. The loader now aligns
-  the stack base (`kernel/src/loader.rs`).
-- Freed thread slots kept their guards armed. Since pool memory is
-  reused for unrelated purposes, the kernel now disarms on reap
-  (`ArchApi::unprotect_stack`).
+Why only the XMC: 8 MPU regions (the DISCO M7 has 16) and a pool
+address where the collision lands. Every M-class board was exposed to
+1 and 2; only this one reproduced 3.
 
-The remaining fault needs on-target instrumentation (which slot, which
-region, guard state at the moment of the write) rather than more
-remote inference. Everything else on the XMC passes, and the DISCO,
-pico and both QEMU targets pass all 66.
+Also worth recording: the same session's "lossy console" was a bad USB
+port, not the boards. A different port on the same cable gave 5/5
+clean command deliveries where the old one mangled `suite` into `sue`.
