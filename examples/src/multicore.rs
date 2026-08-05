@@ -2,7 +2,7 @@
 //!
 //! Each kernel instance spawns only the tasks whose `on:` placement
 //! matches — on an AMP part (STM32H745) that is how a task lands on the
-//! CM7 vs the CM4; under SMP the same annotation becomes the scheduler's
+//! M7 vs the M4; under SMP the same annotation becomes the scheduler's
 //! affinity mask (M5).
 //!
 //! Expected console output on the H745 (QEMU targets show only c0):
@@ -44,7 +44,7 @@ fn hi_main(_: usize) {
     }
 }
 
-// "any core of cluster 1" — on the H745 that's the CM4; on a big.LITTLE
+// "any core of cluster 1" — on the H745 that's the M4; on a big.LITTLE
 // part it would be e.g. the low-power cluster.
 #[task(name = "m4", prio = 2, stack = 8192, on = cluster(1))]
 fn m4_main(_: usize) {

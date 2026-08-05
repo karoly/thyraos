@@ -8,7 +8,7 @@ bsp/<target>/
 ├── README.md      bring-up notes: flashing, console, verified pin facts, quirks
 ├── board/         library: the device tree (const nodes) + owned devices
 ├── platform/      binary: linker script, clocks, console glue, BootInfo
-└── cm7/ cm4/      (AMP targets) one binary per core instead of `platform/`
+└── m7/ m4/      (AMP targets) one binary per core instead of `platform/`
 ```
 
 **Why two crates per target.** `board/` is *hardware fact as data* — an

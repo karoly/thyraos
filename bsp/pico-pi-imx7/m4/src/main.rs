@@ -96,7 +96,7 @@ extern "C" fn kmain() -> ! {
 }
 
 /// Restart this core's image (the soft-reset primitive proven on the
-/// DISCO CM4); with the gate being SRC-held reset rather than a spin
+/// DISCO M4); with the gate being SRC-held reset rather than a spin
 /// loop, a restart lands back at our own vector table in DDR.
 fn restart() -> ! {
     thyra_arch_armv7em::restart(board::M4_IMAGE_ADDR)

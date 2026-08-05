@@ -2,7 +2,7 @@
 //!
 //! The binding vocabulary (every fact a board declares today):
 //!
-//! - `cpus { cluster-x { label = "CM7"; core-y { label = "CM7_0";
+//! - `cpus { cluster-x { label = "M7"; core-y { label = "M7_0";
 //!   arch = "armv7e-m"; clock-mhz = <400>; }; }; }` → a
 //!   `thyra_hal::cpus!` invocation (same macro, same symbolic ids).
 //! - `serial@... { reg = <base size>; interrupts = <n>;

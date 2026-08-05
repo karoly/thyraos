@@ -8,7 +8,7 @@
 //! | ----------- | -------------------------------------------------------- |
 //! | `hello`     | the smallest possible task: spawn + sleep + print        |
 //! | `pingpong`  | two tasks sharing one entry fn, handshaking via atomics  |
-//! | `multicore` | placement annotations; on the H745, a task on the CM4    |
+//! | `multicore` | placement annotations; on the H745, a task on the M4    |
 //! | `mutex`     | blocking mutex + priority inheritance (inversion demo)   |
 //! | `lifecycle` | tasks that exit, join, and recycle their slots           |
 //! | `channel`   | typed cross-core request/response over shared memory     |

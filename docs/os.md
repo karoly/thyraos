@@ -35,12 +35,12 @@ boot contract, multi-core control, and what porting actually costs.
   hardware mailbox, deliberately deferred until such a chip exists here;
   everything above `send`/`recv` is already transport-agnostic.
 - **Dual-core AMP (STM32H745)**: each core boots its own kernel image
-  (CM7 = flash bank 1, CM4 = bank 2, flashed together). They share SRAM3
+  (M7 = flash bank 1, M4 = bank 2, flashed together). They share SRAM3
   (MPU-mapped non-cacheable): a log ring gives both kernels one console,
   typed `Channel`s carry application traffic, EXTI software-interrupt
   lines 0/1 are the wake doorbells, and the boot handshake sequences
-  clock publication before the CM4 configures its timers.
-- **Clocks (H745)**: 64 MHz HSI boot → 400 MHz CM7 / 200 MHz CM4 via PLL1
+  clock publication before the M4 configures its timers.
+- **Clocks (H745)**: 64 MHz HSI boot → 400 MHz M7 / 200 MHz M4 via PLL1
   at VOS1 (direct SMPS), flash wait states, I+D caches. Every wait is
   bounded and falls back to HSI rather than hanging.
 
@@ -84,7 +84,7 @@ await hardware re-verification.
 ### Which board is used, and adding a new one
 
 **The image crate is the board choice.** Each image's `Cargo.toml`
-(e.g. `bsp/stm32h745i-disco/cm7/`) selects its board on `bsp/current`:
+(e.g. `bsp/stm32h745i-disco/m7/`) selects its board on `bsp/current`:
 
 ```toml
 board-current = { path = "../../current", features = ["stm32h745i-disco"] }
@@ -159,7 +159,7 @@ polled drains, and an IP reset in init are all now in the driver.
 
 ## Flashing mechanics (DISCO)
 
-`cargo xtask run disco` builds both AMP images, verifies the CM7 image's
+`cargo xtask run disco` builds both AMP images, verifies the M7 image's
 task-registration section is non-empty, combines them (bank 1 + 0xFF pad +
 bank 2), remounts the `DIS_H745XI` mass-storage drive fresh (a stale mount
 silently swallows the copy, the "phantom flash"), copies, and confirms

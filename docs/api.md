@@ -91,11 +91,11 @@ target; each module's doc comment states its expected output):
 | --- | --- |
 | `hello` | smallest task; `Periodic` 1 Hz; `Any` placement runs one copy per AMP core |
 | `pingpong` | one fn as two tasks (stacked `#[task]`), atomics + `yield_now` |
-| `multicore` | placement across priorities and cores; a task lands on the CM4 by `cluster(1)` |
+| `multicore` | placement across priorities and cores; a task lands on the M4 by `cluster(1)` |
 | `mutex` | the priority-inversion scenario, survived: watch LOW get boosted past MID |
 | `lifecycle` | tasks exit by returning; join; `Task::release` slot recycling |
 | `channel` | typed request/response with the worker on the other core; throughput demo |
-| `shell` | the kernel shell feature + example commands: the cross-core `ps` view, `prime <n>` (computed by the CM4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
+| `shell` | the kernel shell feature + example commands: the cross-core `ps` view, `prime <n>` (computed by the M4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG; via the board device tree |
 
 Adding one: drop `examples/src/yours.rs` with `#[task]` fns, add

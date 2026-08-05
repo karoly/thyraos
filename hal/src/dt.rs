@@ -99,7 +99,7 @@ pub struct MemRegion {
 /// same picture from either side.
 #[derive(Clone, Copy)]
 pub struct CpuNode {
-    /// Silkscreen/datasheet name for the core, e.g. "A7-0" or "CM4".
+    /// Silkscreen/datasheet name for the core, e.g. "A7-0" or "M4".
     pub name: &'static str,
     /// Architecture string, matching what a kernel on it would report
     /// (e.g. "armv7-a", "armv7e-m", "riscv64").

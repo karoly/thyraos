@@ -11,8 +11,8 @@
 
     cpus {
         cluster-0 {
-            label = "CM4";
-            core-0 { label = "CM4_0"; arch = "armv7e-m"; clock-mhz = <144>; };
+            label = "M4";
+            core-0 { label = "M4_0"; arch = "armv7e-m"; clock-mhz = <144>; };
         };
     };
 

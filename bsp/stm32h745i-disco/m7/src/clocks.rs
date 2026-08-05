@@ -5,8 +5,8 @@
 //! switch. Every wait is bounded; any timeout falls back to staying on
 //! HSI so a wrong assumption degrades to a slow boot instead of a hang.
 //!
-//! The CM4's resulting clock (HCLK = 200 MHz) is published at a fixed
-//! shared-SRAM slot before the log-ring handshake releases the CM4, so it
+//! The M4's resulting clock (HCLK = 200 MHz) is published at a fixed
+//! shared-SRAM slot before the log-ring handshake releases the M4, so it
 //! always programs its SysTick against the real frequency.
 
 use core::ptr::{read_volatile, write_volatile};
@@ -39,19 +39,19 @@ const FLASH_ACR: usize = 0x5200_2000;
 pub struct Clocks {
     pub cpu_hz: u32,
     pub pclk1_hz: u32,
-    pub cm4_hz: u32,
+    pub m4_hz: u32,
 }
 
 const BOOT: Clocks = Clocks {
     cpu_hz: 64_000_000,
     pclk1_hz: 64_000_000,
-    cm4_hz: 64_000_000,
+    m4_hz: 64_000_000,
 };
 
 const TARGET: Clocks = Clocks {
     cpu_hz: 400_000_000,  // sys / D1CPRE(1)
     pclk1_hz: 100_000_000, // hclk(200) / D2PPRE1(2) — USART3 kernel clock
-    cm4_hz: 200_000_000,  // hclk = sys / HPRE(2)
+    m4_hz: 200_000_000,  // hclk = sys / HPRE(2)
 };
 
 fn wait(addr: usize, mask: u32) -> bool {

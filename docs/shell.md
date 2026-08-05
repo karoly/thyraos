@@ -59,7 +59,7 @@ core with cluster, load, and thread table.
 | command | does |
 | --- | --- |
 | `connect` | interactive shell ON the peer core (`exit` or ctrl-d returns) |
-| `core [start\|stop\|restart]` | peer-core lifecycle (DISCO: CM4 via the boot gate; pico: M4 via the SRC) |
+| `core [start\|stop\|restart]` | peer-core lifecycle (DISCO: M4 via the boot gate; pico: M4 via the SRC) |
 | `spawn /mnt/<vol>/<app>` | run a loadable app ON the peer (streamed to its loader) |
 | `prime <n>` | ask the worker core to compute (round-trip demo) |
 

@@ -23,7 +23,7 @@ const MINI: &str = r#"
         m0 { label = "FLASH"; kind = "flash"; reg = <0x08000000 0x200000>; };
     };
     cpus {
-        cluster-0 { label = "CM7"; core-0 { label = "CM7_0"; arch = "armv7e-m"; clock-mhz = <400>; }; };
+        cluster-0 { label = "M7"; core-0 { label = "M7_0"; arch = "armv7e-m"; clock-mhz = <400>; }; };
     };
     pins { D5 = "PA8.1"; BARE = "PA4"; };
     constants-u32 { APB1_HZ = <100000000>; };
@@ -74,7 +74,7 @@ fn generates_expected_consts() {
         "thyra_hal::dt::LedNode { pin: thyra_hal::dt::PinRef { port: 8, pin: 13, af: 0 }, active_high: true }",
         "thyra_hal::dt::LedNode { pin: thyra_hal::dt::PinRef { port: 9, pin: 2, af: 0 }, active_high: false }",
         "name: \"FLASH\", kind: thyra_hal::dt::MemKind::Flash, base: 0x8000000, len: 0x200000",
-        "cluster CM7 { CM7_0 { arch: \"armv7e-m\", mhz: 400 } }",
+        "cluster M7 { M7_0 { arch: \"armv7e-m\", mhz: 400 } }",
         "pub const D5: thyra_hal::dt::PinRef = thyra_hal::dt::PinRef { port: 0, pin: 8, af: 1 };",
         "pub const APB1_HZ: u32 = 0x5f5e100;",
         "pub const SHARED: thyra_hal::dt::MemRegion = thyra_hal::dt::MemRegion { base: 0x30040000, len: 0x8000 };",

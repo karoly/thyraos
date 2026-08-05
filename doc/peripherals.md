@@ -15,7 +15,7 @@ Status: ✅ ThyraOS driver exists (STM32H7 family), ⬜ none yet, — absent.
 
 | class | STM32H745 | XMC4700 | i.MX7D | Cyclone V HPS | SG2000 |
 | --- | --- | --- | --- | --- | --- |
-| cores | ✅ 1×CM7 + 1×CM4 | ⬜ 1×CM4F @144M | ⬜ 2×A7 + 1×CM4 | ⬜ 2×A9 | ⬜ C906 RV64 1G (or A53) + C906L 700M + 8051 |
+| cores | ✅ 1×M7 + 1×M4 | ⬜ 1×M4F @144M | ⬜ 2×A7 + 1×M4 | ⬜ 2×A9 | ⬜ C906 RV64 1G (or A53) + C906L 700M + 8051 |
 | interrupt ctrl | ✅ NVIC | ✅ NVIC | ⬜ GICv2 + NVIC(M4) | ⬜ GIC (A9 MPCore) | ⬜ PLIC (+GIC if A53) |
 | sys timer | ✅ SysTick | ✅ SysTick | ⬜ GPT / SysTick(M4) | ⬜ A9 private+global | ⬜ CLINT mtime |
 | UART | ✅ USART/UART ×8+LPUART | ⬜ USIC (any of 6 ch) | ⬜ i.MX UART ×7 | ⬜ 16550 ×2 (✅ driver!) | ⬜ 16550 (DW) ×5 (✅ driver!) |

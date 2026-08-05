@@ -59,7 +59,7 @@ examples = ["dep:thyra-examples"]   # selected by `--example NAME`
 -F thyra-examples/NAME`. Either way the linked application's `spawn_all`
 reaches the kernel through `BootInfo`, and at boot the kernel walks the
 `.thyra_tasks` linker section and spawns every `#[task]` whose placement
-matches the core. On the DISCO both AMP images (CM7 + CM4) build with the
+matches the core. On the DISCO both AMP images (M7 + M4) build with the
 same selection, so placements like `on = cluster(1)` resolve consistently.
 
 ## Adding the shell to your application

@@ -101,7 +101,7 @@ fn m4_stop() {
 }
 
 // Same command vocabulary as every AMP board (`core start|stop|
-// restart`): the DISCO drives its CM4 through a shared-SRAM boot gate,
+// restart`): the DISCO drives its M4 through a shared-SRAM boot gate,
 // this board drives its M4 through the SRC. One UX, per-board
 // mechanism.
 thyra_kernel::command!("core", "core [start|stop|restart]: peer core lifecycle", |args| {

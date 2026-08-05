@@ -1,6 +1,6 @@
 # STM32H745I-DISCO
 
-Dual-core AMP: `cm7/` (Cortex-M7, flash bank 1) and `cm4/` (Cortex-M4,
+Dual-core AMP: `m7/` (Cortex-M7, flash bank 1) and `m4/` (Cortex-M4,
 flash bank 2) are separate images flashed together, sharing `board/`.
 
 The board's wiring is data: `board.dts` here is the source of truth,
@@ -15,10 +15,10 @@ number.
   images, combines them (bank1 + 0xFF pad + bank2), copies to the
   `DIS_H745XI` mass-storage drive, and verifies the programmer consumed
   the file. Reset: reflash, or the black B2 button.
-- **Clocks**: 400 MHz CM7 / 200 MHz CM4 via PLL1 at VOS1 (direct SMPS),
-  configured by `cm7/src/clocks.rs`; the CM4 learns its rate through
+- **Clocks**: 400 MHz M7 / 200 MHz M4 via PLL1 at VOS1 (direct SMPS),
+  configured by `m7/src/clocks.rs`; the M4 learns its rate through
   shared SRAM before the boot handshake.
-- **Cross-core**: SRAM3 (`0x3004_0000` CM7 / `0x1004_0000` CM4), MPU-mapped
+- **Cross-core**: SRAM3 (`0x3004_0000` M7 / `0x1004_0000` M4), MPU-mapped
   non-cacheable; EXTI software lines 0/1 are the doorbells.
 - **Verified pin facts**: LEDs by silkscreen label (`LD6` = PI13,
   `LD7` = PJ2), `B1` USER button = PC13 (active high), I2C4 on PD12/PD13
@@ -29,8 +29,8 @@ number.
   QSPI NOR id path CLK=PF10/AF9, NCS=PG6/AF10, IO0=PD11/AF9,
   IO1=PF9/AF10. Neither LED pin reaches any timer (LTDC only), which
   is why the PWM proof samples PA8 instead of dimming an LED.
-- **Core lifecycle (AMP control)**: the CM4 holds in a boot gate
-  (shared-SRAM slot, offsets in `board.dts`) until the CM7 releases it;
+- **Core lifecycle (AMP control)**: the M4 holds in a boot gate
+  (shared-SRAM slot, offsets in `board.dts`) until the M7 releases it;
   `core` / `core stop` / `core start` / `core restart` drive it from the
   shell. Stopping restarts the peer into the held gate via a soft
   restart (`armv7em::restart`): jump to the reset vector after undoing
@@ -40,10 +40,10 @@ number.
   before the handler exists, a stale PendSV would context-switch with
   no scheduler, thread mode must leave PSP for MSP, and PRIMASK must
   end clear because the cold-boot path never executes `cpsie`. The
-  `heartbeat` task proves scheduler+SysTick on every CM4 boot.
+  `heartbeat` task proves scheduler+SysTick on every M4 boot.
 - **Peer control channel**: versioned request/reply + data channels in
   shared SRAM (`comm.rs`): `spawn /mnt/emmc0/<app>` streams an app image
-  into the CM4's own loader (it picks the address; the CM7 never knows
+  into the M4's own loader (it picks the address; the M7 never knows
   the peer's memory map), `kill c1 <id>` kills by its `ps` row. Servers
   drain stale requests at boot so a queued restart cannot loop a fresh
   kernel; the sender's pushes are bounded so a dead peer cannot wedge

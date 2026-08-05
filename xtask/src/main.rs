@@ -230,7 +230,7 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
     let top_path = build_tapp(p, release, "top-app", "top");
     let mut packages = vec![p.package];
     if matches!(p.run, Run::DiscoFlash) {
-        packages.push("disco-h745-cm4"); // both AMP images stay in lockstep
+        packages.push("disco-h745-m4"); // both AMP images stay in lockstep
     }
     // The pico's Cortex-M4 kernel builds first (its own target triple)
     // and rides inside the A7 image, which copies it to DDR and starts
@@ -634,24 +634,24 @@ fn run_qemu(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool) {
     exec(&mut c);
 }
 
-/// objcopy both kernels to raw images (CM7 → bank 1, CM4 → bank 2), pad,
+/// objcopy both kernels to raw images (M7 → bank 1, M4 → bank 2), pad,
 /// combine, copy onto the ST-LINK drive, tail the console.
 fn flash_disco(p: &Platform, release: bool) {
-    let cm4_pkg = "disco-h745-cm4"; // built alongside the CM7 image in build()
+    let m4_pkg = "disco-h745-m4"; // built alongside the M7 image in build()
     let profile = if release { "release" } else { "debug" };
     let objcopy = llvm_tool("llvm-objcopy");
     exec(&mut objcopy_cmd(&objcopy, [
         &elf_path(p, release),
         "-O",
         "binary",
-        "target/disco-cm7.bin",
+        "target/disco-m7.bin",
     ]));
-    let cm4_elf = format!("target/thumbv7em-none-eabi/{profile}/{cm4_pkg}");
+    let m4_elf = format!("target/thumbv7em-none-eabi/{profile}/{m4_pkg}");
     exec(&mut objcopy_cmd(&objcopy, [
-        &cm4_elf,
+        &m4_elf,
         "-O",
         "binary",
-        "target/disco-cm4.bin",
+        "target/disco-m4.bin",
     ]));
 
     // Preflight: an image whose .thyra_tasks section is empty will boot to
@@ -662,19 +662,19 @@ fn flash_disco(p: &Platform, release: bool) {
         "-c",
         &format!(
             "size=$({} -h {} | grep thyra_tasks | awk '{{print $3}}'); \
-             if [ x$size = x -o x$size = x00000000 ]; then echo 'WARNING: no tasks registered in CM7 image!'; fi",
+             if [ x$size = x -o x$size = x00000000 ]; then echo 'WARNING: no tasks registered in M7 image!'; fi",
             llvm_tool("llvm-objdump").display(),
             elf_path(p, release)
         ),
     ]);
     exec(&mut check);
 
-    let cm7 = std::fs::read("target/disco-cm7.bin").unwrap();
-    let cm4 = std::fs::read("target/disco-cm4.bin").unwrap();
-    assert!(cm7.len() <= 0x100000, "CM7 image exceeds flash bank 1");
-    let mut image = cm7;
+    let m7 = std::fs::read("target/disco-m7.bin").unwrap();
+    let m4 = std::fs::read("target/disco-m4.bin").unwrap();
+    assert!(m7.len() <= 0x100000, "M7 image exceeds flash bank 1");
+    let mut image = m7;
     image.resize(0x100000, 0xff); // 0xFF = erased flash, programs as no-op
-    image.extend_from_slice(&cm4);
+    image.extend_from_slice(&m4);
     std::fs::write("target/thyraos-disco.bin", &image).unwrap();
     println!("image: target/thyraos-disco.bin ({} bytes)", image.len());
 

@@ -37,10 +37,10 @@ pub const PSQ_OFF: usize = 0x800;
 pub const PSR_OFF: usize = 0xC00;
 /// App scratch begins past the platform's clock slot (+0x1000).
 pub const PEER_READY_OFF: usize = 0x1004;
-/// "Remote shell session closed" flag: the CM4 side writes 1 when its
-/// session exits, the CM7's `connect` sees it and detaches.
+/// "Remote shell session closed" flag: the M4 side writes 1 when its
+/// session exits, the M7's `connect` sees it and detaches.
 pub const SHELL_EOF_OFF: usize = 0x1008;
-/// Keystroke tunnel for the remote (CM4) shell session.
+/// Keystroke tunnel for the remote (M4) shell session.
 pub const SHELL_KEYS_OFF: usize = 0x1100;
 
 /// The session-closed flag's address, when this system has a peer.
@@ -145,7 +145,7 @@ pub fn channels() -> (&'static JobChan, &'static ReplyChan) {
     }
 }
 
-/// Worker lives on cluster 1 when this is an AMP system (H745 CM4), or
+/// Worker lives on cluster 1 when this is an AMP system (H745 M4), or
 /// alongside the requester when there's a single kernel (QEMU).
 pub fn worker_placement() -> Placement {
     if ipc::shared_region().is_some() {

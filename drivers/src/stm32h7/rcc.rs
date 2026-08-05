@@ -37,7 +37,7 @@ pub const RSR: usize = RCC + 0xD0;
 /// On the H745's second core, clock enables must go through the CPU2
 /// window (`RCC_C2_*`, a mirror of the common enable block at +0x190):
 /// both cores read-modify-writing the common registers would race.
-/// The CM4 platform calls this once at boot; drivers stay unaware.
+/// The M4 platform calls this once at boot; drivers stay unaware.
 static CPU2_VIEW: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 pub fn use_cpu2_view() {

@@ -1,6 +1,6 @@
 //! Cortex-M7 cache enable, preceded by the MPU groundwork that keeps the
 //! cross-core IPC honest: SRAM3 (log ring + channels, also written by the
-//! cache-less CM4) is mapped normal non-cacheable, so neither core ever
+//! cache-less M4) is mapped normal non-cacheable, so neither core ever
 //! sees stale lines. DTCM (this image's data/stacks) bypasses the cache by
 //! architecture, and peripherals stay Device memory via the background map.
 

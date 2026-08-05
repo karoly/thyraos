@@ -124,7 +124,7 @@ pub fn measure_cpu_hz() -> u32 {
     (platform().measure_cpu_hz)()
 }
 
-/// The platform string recorded at boot ("stm32h745i-disco/cm7", ...).
+/// The platform string recorded at boot ("stm32h745i-disco/m7", ...).
 #[cfg(feature = "shell")]
 pub fn platform_name() -> &'static str {
     platform().platform

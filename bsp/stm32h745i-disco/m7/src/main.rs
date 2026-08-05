@@ -3,7 +3,7 @@
 //! Console is USART3 on PB10/PB11, which the board hardwires to the
 //! ST-LINK V3E virtual COM port: the kernel log appears directly on
 //! /dev/ttyACM0 at 460800. Runs on the reset-default 64 MHz HSI; SysTick
-//! drives the kernel tick. Flash bank 2 should hold the CM4 parking stub
+//! drives the kernel tick. Flash bank 2 should hold the M4 parking stub
 //! (see tools/disco-uart-bridge) so the second core stays quiet.
 //!
 //! Run: `cargo xtask run disco` (flashes via the DIS_H745XI drive)
@@ -30,8 +30,8 @@ const SHARED_IPC: usize = board::SHARED_SRAM.base + board::APP_IPC_OFF;
 const BAUD: u32 = 460_800;
 /// CPU clock as configured by `clocks::init` (SysTick source).
 static CPU_HZ: AtomicU32 = AtomicU32::new(64_000_000);
-/// Fixed shared-SRAM slot where the CM7 publishes the CM4's clock.
-const CM4_HZ_SLOT: usize = SHARED_IPC + 0x1000;
+/// Fixed shared-SRAM slot where the M7 publishes the M4's clock.
+const M4_HZ_SLOT: usize = SHARED_IPC + 0x1000;
 
 static UART: Stm32Usart = unsafe { Stm32Usart::from_node(&board::CONSOLE) };
 
@@ -52,7 +52,7 @@ fn console_init(pclk1_hz: u32) {
 
 // ---- Cross-core doorbell ---------------------------------------------------
 // EXTI software-triggered lines as inter-core doorbells: line 0 interrupts
-// the CM7 (IRQ 6, unmasked in C1IMR1 only), line 1 interrupts the CM4.
+// the M7 (IRQ 6, unmasked in C1IMR1 only), line 1 interrupts the M4.
 // SWIER1 writes are set-only, so both cores can ring without RMW races.
 
 const EXTI_RTSR1: usize = 0x5800_0000 + 0x00;
@@ -64,7 +64,7 @@ const PEER_DOORBELL_LINE: u32 = 1 << 1;
 const EXTI0_IRQ: usize = 6;
 const USART3_IRQ: usize = 39;
 
-fn ring_cm4() {
+fn ring_m4() {
     unsafe {
         write_volatile(EXTI_SWIER1 as *mut u32, PEER_DOORBELL_LINE);
     }
@@ -105,8 +105,8 @@ fn irq_init() {
     thyra_arch_armv7em::irq_register(USART3_IRQ, usart3_irq);
 }
 
-// ---- CM4 log pump ----------------------------------------------------------
-// The CM4 kernel writes its console into the shared SRAM3 ring; this thread
+// ---- M4 log pump ----------------------------------------------------------
+// The M4 kernel writes its console into the shared SRAM3 ring; this thread
 // forwards complete lines to the UART so both cores share one console.
 
 static LOG_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
@@ -149,25 +149,25 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
     thyra_kernel::kprintln!(
-        "clocks: cpu {} MHz, apb1 {} MHz, cm4 {} MHz{}",
+        "clocks: cpu {} MHz, apb1 {} MHz, m4 {} MHz{}",
         clk.cpu_hz / 1_000_000,
         clk.pclk1_hz / 1_000_000,
-        clk.cm4_hz / 1_000_000,
+        clk.m4_hz / 1_000_000,
         if clk.cpu_hz == 64_000_000 { " (HSI fallback!)" } else { "" },
     );
     cache::enable();
     thyra_kernel::kprintln!("caches: I+D on, SRAM3 non-cacheable via MPU");
     // Zero the app scratch/flag area (SRAM3 survives reset; stale flags
-    // must not leak into this boot), publish the CM4's clock, then release
+    // must not leak into this boot), publish the M4's clock, then release
     // its boot handshake (it spins on the ring magic, so it always reads
     // final values).
     unsafe {
         for off in (0x1004..0x1800usize).step_by(4) {
             core::ptr::write_volatile((SHARED_IPC + off) as *mut u32, 0);
         }
-        core::ptr::write_volatile(CM4_HZ_SLOT as *mut u32, clk.cm4_hz);
+        core::ptr::write_volatile(M4_HZ_SLOT as *mut u32, clk.m4_hz);
         ByteRing::at(LOG_RING).reset();
-        // Release the CM4's boot gate: this core owns whether the peer
+        // Release the M4's boot gate: this core owns whether the peer
         // runs (default policy: yes; `core stop` takes it back).
         core::ptr::write_volatile(
             (SHARED_IPC + board::CORE_GATE_OFF) as *mut u32,
@@ -176,7 +176,7 @@ extern "C" fn kmain() -> ! {
     }
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",
-        platform: "stm32h745i-disco/cm7",
+        platform: "stm32h745i-disco/m7",
         dtb: board::DTB.as_ptr() as usize,
         irq_init,
         sync_code: thyra_arch_armv7em::sync_code,
@@ -191,7 +191,7 @@ extern "C" fn kmain() -> ! {
         cluster_id: 0,
         shared_ipc: SHARED_IPC,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: ring_cm4,
+        ipc_notify: ring_m4,
         app_tasks: spawn_all,
         platform_tasks,
         sched_api: thyra_arch_armv7em::SCHED_API,

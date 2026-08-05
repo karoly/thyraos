@@ -2,7 +2,7 @@
 //!
 //! One annotation covers both hardware models:
 //!
-//! - **AMP** (e.g. STM32H745: CM7 + CM4 run separate kernel images): each
+//! - **AMP** (e.g. STM32H745: M7 + M4 run separate kernel images): each
 //!   kernel instance spawns only the tasks whose placement matches its own
 //!   core/cluster — placement resolves at boot, per image.
 //! - **SMP** (e.g. big.LITTLE A-series clusters): placement becomes the

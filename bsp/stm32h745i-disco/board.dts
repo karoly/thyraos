@@ -12,16 +12,16 @@
     thyra,driver-family = "stm32h7";
 
     /* Both cores; each is its own cluster so tasks can name the AMP
-     * peer as cluster(cpu::CM4). Ids follow declaration order and must
+     * peer as cluster(cpu::M4). Ids follow declaration order and must
      * match BootInfo::core_id. */
     cpus {
         cluster-0 {
-            label = "CM7";
-            core-0 { label = "CM7_0"; arch = "armv7e-m"; clock-mhz = <400>; };
+            label = "M7";
+            core-0 { label = "M7_0"; arch = "armv7e-m"; clock-mhz = <400>; };
         };
         cluster-1 {
-            label = "CM4";
-            core-0 { label = "CM4_0"; arch = "armv7e-m"; clock-mhz = <200>; };
+            label = "M4";
+            core-0 { label = "M4_0"; arch = "armv7e-m"; clock-mhz = <200>; };
         };
     };
 
@@ -82,16 +82,16 @@
     };
 
     /* SRAM3, uncached on both cores: the cross-core communication
-     * area, and the same RAM through the CM4's D2 alias. */
+     * area, and the same RAM through the M4's D2 alias. */
     shared-sram {
         compatible = "thyra,region";
         reg = <0x30040000 0x8000>;
         thyra,export = "SHARED_SRAM";
     };
-    shared-sram-cm4 {
+    shared-sram-m4 {
         compatible = "thyra,region";
         reg = <0x10040000 0x8000>;
-        thyra,export = "SHARED_SRAM_CM4";
+        thyra,export = "SHARED_SRAM_M4";
     };
 
     /* Silicon-verified bench pins. D5 sits on the Arduino header, free
@@ -121,14 +121,14 @@
     constants-usize {
         LOG_RING_OFF = <0x0000>;
         APP_IPC_OFF = <0x1800>;
-        /* Within the app IPC region: the CM4 boot gate. The CM4 image
-         * holds in its startup until the CM7 writes CORE_GATE_RUN here,
+        /* Within the app IPC region: the M4 boot gate. The M4 image
+         * holds in its startup until the M7 writes CORE_GATE_RUN here,
          * so the primary core owns when (and whether) the peer runs. */
         CORE_GATE_OFF = <0x100C>;
     };
 
     constants-u32 {
-        /* "RUN!"; any other value holds the CM4 in its boot gate. */
+        /* "RUN!"; any other value holds the M4 in its boot gate. */
         CORE_GATE_RUN = <0x52554E21>;
     };
 

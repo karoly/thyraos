@@ -1,5 +1,5 @@
 [package]
-name = "disco-h745-cm4"
+name = "disco-h745-m4"
 version.workspace = true
 edition.workspace = true
 

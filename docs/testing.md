@@ -19,7 +19,7 @@ bounds, and soak.
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
-SUITE START stm32h745i-disco/cm7
+SUITE START stm32h745i-disco/m7
 TEST 032 mutex-priority-inheritance PASS
 SUITE END pass=64 fail=0 total=64
 SUITE FAILS 00000000.00000000.00000000.00000000
@@ -76,7 +76,7 @@ but a fence that trips the suite if a change regresses the behavior.
 QEMU targets run the same tests but their timing reflects the host, so
 they get measurement-only fences and no row here.
 
-| Metric | DISCO CM7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz |
+| Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz |
 |---|---|---|---|
 | Context switch | 11 µs (4478 cyc) | 34 µs (4921 cyc) | 4 µs (3294 cyc) |
 | Interrupt latency (worst) | 1.7 µs (690 cyc, NVIC) | 4.4 µs (634 cyc, NVIC) | 1 µs (824 cyc, GIC SGI) |
@@ -156,7 +156,7 @@ sources.
 | --- | --- |
 | QEMU aarch64 | PASS 66/66 |
 | QEMU riscv64 | PASS 66/66 |
-| STM32H745I-DISCO (CM7) | PASS 64/64 (before cases 018/019; reverify on next connect) |
+| STM32H745I-DISCO (M7) | PASS 64/64 (before cases 018/019; reverify on next connect) |
 | XMC4700 Relax Kit | PASS 64/64 (before cases 018/019; reverify on next connect) |
 | PICO-PI-IMX7 (A7) | PASS 66/66 |
 | Milk-V Duo S, XpressReal T3 | not yet in the automated matrix |

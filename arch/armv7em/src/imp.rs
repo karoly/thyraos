@@ -336,7 +336,7 @@ const MPU_TYPE: usize = 0xE000_ED90;
 
 /// Arm a no-access MPU region at a task stack's base: overflow faults
 /// at the boundary instead of silently corrupting the neighbor.
-/// Region number = TCB slot; region 0 stays with the platform (the CM7
+/// Region number = TCB slot; region 0 stays with the platform (the M7
 /// uses it to un-cache the shared IPC SRAM). How many regions exist is
 /// the silicon's word, not an assumption: MPU_TYPE.DREGION is 16 on
 /// the Cortex-M7, 8 on the M4. An earlier hardcoded 8 left every
@@ -361,7 +361,7 @@ pub fn protect_stack(slot: usize, base: *mut u8) {
         // guard is wider than any plausible single stack frame so an
         // overflow can't stride across it into the neighbor below.
         write_volatile(MPU_RASR as *mut u32, 1 | (7 << 1) | (1 << 28));
-        // MPU on with the default background map (idempotent; the CM4
+        // MPU on with the default background map (idempotent; the M4
         // image has no other MPU user).
         write_volatile(MPU_CTRL as *mut u32, 1 | (1 << 2));
         // Take guard hits as MemManage (clear report) not HardFault.

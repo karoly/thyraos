@@ -100,9 +100,9 @@ fn rshell_main(_: usize) {
         crate::comm::key_channel().try_recv()
     }
     loop {
-        thyra_kernel::shell::session("cm4> ", read_key, try_key);
+        thyra_kernel::shell::session("m4> ", read_key, try_key);
         // `exit` on the remote side closes the tunnel: raise the flag
-        // the CM7's `connect` loop watches, then wait for the next
+        // the M7's `connect` loop watches, then wait for the next
         // connection's first keystroke.
         if let Some(flag) = crate::comm::shell_eof_flag() {
             unsafe { core::ptr::write_volatile(flag, 1) };
@@ -119,7 +119,7 @@ thyra_kernel::command!("connect", "shell into the peer core (exit or ctrl-d clos
     if let Some(flag) = eof {
         unsafe { core::ptr::write_volatile(flag, 0) }; // clear stale close
     }
-    kprintln!("connected to cm4; exit or ctrl-d to close");
+    kprintln!("connected to m4; exit or ctrl-d to close");
     keys.send(b'\r'); // coax the remote prompt out
     loop {
         // Poll both ends: local keystrokes forward, a remote `exit`
@@ -1089,7 +1089,7 @@ impl Cwd {
     }
 }
 
-/// One per image: the console shell and the CM4's remote shell live in
+/// One per image: the console shell and the M4's remote shell live in
 /// different images, so each gets its own.
 static CWD: Mutex<Cwd> = Mutex::new(Cwd { buf: [b'/'; PATH_MAX], len: 1 });
 
@@ -1264,7 +1264,7 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
 }
 
 /// Install the completer on whichever core this image runs, so the
-/// CM4's remote shell completes too.
+/// M4's remote shell completes too.
 #[task(name = "tabcomp", prio = 1, stack = 2048, on = cores(0, 1))]
 fn tabcomp(_: usize) {
     thyra_kernel::shell::set_completer(path_complete);
@@ -1893,15 +1893,15 @@ mod hw {
             (22, "pin reset"),
             (23, "power-on"),
             (21, "brown-out"),
-            (24, "software (CM7)"),
-            (25, "software (CM4)"),
+            (24, "software (M7)"),
+            (25, "software (M4)"),
             (26, "IWDG1"),
             (27, "IWDG2"),
             (28, "WWDG1"),
             (29, "WWDG2"),
             (30, "low-power fault"),
-            (17, "CM7 core"),
-            (18, "CM4 core"),
+            (17, "M7 core"),
+            (18, "M4 core"),
             (19, "D1 domain exit"),
             (20, "D2 domain exit"),
         ];
@@ -2170,7 +2170,7 @@ mod hw {
     }
 
     // ---- peer core lifecycle -----------------------------------------------
-    // The gate policy is this board's: the CM7 owns whether the CM4 runs.
+    // The gate policy is this board's: the M7 owns whether the M4 runs.
     // `stop` closes the gate and restarts the peer into it; `start`
     // opens it; `restart` cycles a running peer into a fresh kernel.
 

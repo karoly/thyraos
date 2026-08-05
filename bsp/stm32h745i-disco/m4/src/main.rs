@@ -2,9 +2,9 @@
 //!
 //! Boots from flash bank 2 as an independent kernel instance. It has no
 //! UART of its own: console bytes go into the shared-SRAM ring (SRAM3,
-//! CM4 alias 0x1004_0000) and the CM7's log-pump thread forwards them to
-//! the real console. Boot is two waits: the ring's magic (the CM7 has
-//! set the shared memory up) and then the boot gate (the CM7 says run).
+//! M4 alias 0x1004_0000) and the M7's log-pump thread forwards them to
+//! the real console. Boot is two waits: the ring's magic (the M7 has
+//! set the shared memory up) and then the boot gate (the M7 says run).
 
 #![no_std]
 #![no_main]
@@ -14,15 +14,15 @@ use thyra_kernel::BootInfo;
 
 use board_current as board;
 
-const LOG_RING: usize = board::SHARED_SRAM_CM4.base + board::LOG_RING_OFF;
-const SHARED_IPC: usize = board::SHARED_SRAM_CM4.base + board::APP_IPC_OFF;
+const LOG_RING: usize = board::SHARED_SRAM_M4.base + board::LOG_RING_OFF;
+const SHARED_IPC: usize = board::SHARED_SRAM_M4.base + board::APP_IPC_OFF;
 
-/// The CM7 publishes our actual HCLK here before releasing the boot
+/// The M7 publishes our actual HCLK here before releasing the boot
 /// handshake (it owns the clock tree; 200 MHz after PLL bring-up).
-const CM4_HZ_SLOT: usize = SHARED_IPC + 0x1000;
+const M4_HZ_SLOT: usize = SHARED_IPC + 0x1000;
 
 fn cpu_hz() -> u32 {
-    let v = unsafe { core::ptr::read_volatile(CM4_HZ_SLOT as *const u32) };
+    let v = unsafe { core::ptr::read_volatile(M4_HZ_SLOT as *const u32) };
     if (1_000_000..=600_000_000).contains(&v) {
         v
     } else {
@@ -39,8 +39,8 @@ fn putc(b: u8) {
 }
 
 // ---- Cross-core doorbell ---------------------------------------------------
-// Mirror of the CM7 side: line 1 interrupts the CM4 (IRQ 7, unmasked in
-// C2IMR1 only), line 0 rings the CM7.
+// Mirror of the M7 side: line 1 interrupts the M4 (IRQ 7, unmasked in
+// C2IMR1 only), line 0 rings the M7.
 
 const EXTI_SWIER1: usize = 0x5800_0000 + 0x08;
 const EXTI_C2IMR1: usize = 0x5800_0000 + 0xC0;
@@ -49,7 +49,7 @@ const MY_DOORBELL_LINE: u32 = 1 << 1;
 const PEER_DOORBELL_LINE: u32 = 1 << 0;
 const EXTI1_IRQ: usize = 7;
 
-fn ring_cm7() {
+fn ring_m7() {
     unsafe {
         core::ptr::write_volatile(EXTI_SWIER1 as *mut u32, PEER_DOORBELL_LINE);
     }
@@ -84,9 +84,9 @@ compile_error!("build through `cargo xtask` (or enable the `app` feature)");
 /// Flash bank 2: this image's vector table.
 const VECTOR_BASE: usize = 0x0810_0000;
 
-/// The boot gate: the CM7 owns whether this core runs. `reboot` on this
+/// The boot gate: the M7 owns whether this core runs. `reboot` on this
 /// kernel (and the peer's `core stop`) comes back through here, so a
-/// restart lands in a fresh kernel only when the CM7 says run.
+/// restart lands in a fresh kernel only when the M7 says run.
 const CORE_GATE: usize = SHARED_IPC + board::CORE_GATE_OFF;
 
 fn restart() -> ! {
@@ -96,8 +96,8 @@ fn restart() -> ! {
 #[no_mangle]
 extern "C" fn kmain() -> ! {
     thyra_arch_armv7em::init_cpu(VECTOR_BASE); // flash bank 2
-    // Wait for the CM7 to initialize the shared ring before writing to
-    // it, then for the explicit release: the CM7 decides when this core
+    // Wait for the M7 to initialize the shared ring before writing to
+    // it, then for the explicit release: the M7 decides when this core
     // joins the system (`core stop` parks us right back here).
     while !ring().ready() {}
     while unsafe { core::ptr::read_volatile(CORE_GATE as *const u32) } != board::CORE_GATE_RUN {
@@ -105,13 +105,13 @@ extern "C" fn kmain() -> ! {
     }
 
     // Clock enables from this core go through the RCC_C2_* window so
-    // they never race the CM7's writes to the common registers.
+    // they never race the M7's writes to the common registers.
     thyra_drivers::stm32h7::rcc::use_cpu2_view();
 
     thyra_kernel::console::register(putc);
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",
-        platform: "stm32h745i-disco/cm4",
+        platform: "stm32h745i-disco/m4",
         dtb: board::DTB.as_ptr() as usize,
         irq_init,
         sync_code: thyra_arch_armv7em::sync_code,
@@ -126,7 +126,7 @@ extern "C" fn kmain() -> ! {
         cluster_id: 1,
         shared_ipc: SHARED_IPC,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: ring_cm7,
+        ipc_notify: ring_m7,
         app_tasks: spawn_all,
         platform_tasks,
         sched_api: thyra_arch_armv7em::SCHED_API,
@@ -138,11 +138,11 @@ extern "C" fn kmain() -> ! {
 static HEARTBEAT: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
 
 fn heartbeat() {
-    thyra_kernel::kprintln!("cm4: heartbeat task running");
+    thyra_kernel::kprintln!("m4: heartbeat task running");
     let t0 = thyra_kernel::timer::ticks();
     thyra_kernel::sched::sleep_ms(500);
     let dt = thyra_kernel::timer::ticks().wrapping_sub(t0);
-    thyra_kernel::kprintln!("cm4: alive (slept 500 ms = {dt} ticks)");
+    thyra_kernel::kprintln!("m4: alive (slept 500 ms = {dt} ticks)");
 }
 
 fn platform_tasks() {
@@ -151,6 +151,6 @@ fn platform_tasks() {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    thyra_kernel::kprintln!("\nKERNEL PANIC (cm4): {info}");
+    thyra_kernel::kprintln!("\nKERNEL PANIC (m4): {info}");
     thyra_arch_armv7em::park()
 }

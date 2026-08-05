@@ -1,6 +1,6 @@
 //! HSEM: 32 hardware semaphores arbitrating the two cores without any
 //! shared-RAM protocol. One driver serves both images: the core
-//! identifies itself at runtime from CPUID (CM7 = master 3, CM4 =
+//! identifies itself at runtime from CPUID (M7 = master 3, M4 =
 //! master 1, per RM0399), so nothing here needs a per-image feature.
 //!
 //! This is the 1-step ("fast") lock with procid 0: reading a
@@ -43,7 +43,7 @@ pub fn release(sem: usize) {
 }
 
 /// Who holds `sem`? `None` if free, else the holder's master id
-/// (3 = CM7, 1 = CM4).
+/// (3 = M7, 1 = M4).
 pub fn holder(sem: usize) -> Option<u32> {
     enable_clock();
     let r = unsafe { read_volatile((HSEM + 4 * sem) as *const u32) };
@@ -53,8 +53,8 @@ pub fn holder(sem: usize) -> Option<u32> {
 /// This core's name for a master id, for reporting.
 pub fn master_name(id: u32) -> &'static str {
     match id {
-        3 => "CM7",
-        1 => "CM4",
+        3 => "M7",
+        1 => "M4",
         _ => "?",
     }
 }

@@ -2,13 +2,13 @@
 //!
 //! [`ByteRing`] is a single-producer/single-consumer byte ring living at a
 //! fixed shared-SRAM address both cores can see (possibly under different
-//! aliases — e.g. STM32H745 SRAM3 is 0x3004_0000 to the CM7 and
-//! 0x1004_0000 to the CM4). The consumer core calls [`ByteRing::reset`]
+//! aliases — e.g. STM32H745 SRAM3 is 0x3004_0000 to the M7 and
+//! 0x1004_0000 to the M4). The consumer core calls [`ByteRing::reset`]
 //! once at boot; the producer spins on [`ByteRing::ready`] before pushing,
 //! which doubles as the boot handshake between the two kernels.
 //!
 //! Requires both cores to see the memory uncached or coherent (true here:
-//! the CM7 runs with caches off for now, the CM4 has none).
+//! the M7 runs with caches off for now, the M4 has none).
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
