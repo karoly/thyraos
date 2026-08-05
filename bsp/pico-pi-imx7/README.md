@@ -125,7 +125,7 @@ NON-coherent log ring (`board::ncring`): the M4 writes uncached, the
 A7 pumps it with explicit invalidate/clean, head and tail on separate
 cache lines. The M4 core clock is MEASURED at 240 MHz (heartbeat
 cadence against the host clock). Still to come: the MU mailbox as a
-doorbell, cross-core channels (`psall`/`spawn` onto the M4), and the
+doorbell, cross-core channels (the `ps` view and `spawn` onto the M4), and the
 validation suite running on the M4 itself.
 
 `lsmem` lists only what has been verified against the SoC device tree or

@@ -9,9 +9,9 @@ every feature is proven on silicon through a shell command and a
 | target | arch | status |
 | --- | --- | --- |
 | QEMU `virt` ×2 | aarch64, riscv64 | all features; regression targets in the automated suite matrix |
-| STM32H745I-DISCO | ARMv7E-M (M7+M4) | primary target: 400 MHz dual-core AMP, full driver wave, FAT filesystem on eMMC, loadable apps, suite 64/64 |
-| XMC4700 Relax Kit | ARMv7E-M (M4) | second MCU vendor: 144 MHz PLL, driver bench, microSD (read-only), clock self-measured against its 32 kHz crystal, suite 64/64 |
-| PICO-PI-IMX7 (i.MX7D) | ARMv7-A (2×A7 + M4) | first A-profile port: U-Boot chainload, caches + PMU measurement, suite 64/64 at 4 µs context switch; the M4 runs its own kernel instance from DDR under A7 lifecycle control (240 MHz, measured) |
+| STM32H745I-DISCO | ARMv7E-M (M7+M4) | primary target: 400 MHz dual-core AMP, full driver wave, FAT filesystem on eMMC, loadable apps, suite green |
+| XMC4700 Relax Kit | ARMv7E-M (M4) | second MCU vendor: 144 MHz PLL, driver bench, microSD (read-only), clock self-measured against its 32 kHz crystal, suite green |
+| PICO-PI-IMX7 (i.MX7D) | ARMv7-A (2×A7 + M4) | first A-profile port: U-Boot chainload, caches + PMU measurement, suite 66/66 at 4 µs context switch; the M4 runs its own kernel instance from DDR under A7 lifecycle control (240 MHz, measured) |
 | Milk-V Duo S | RISC-V (T-Head C906) | first RISC-V silicon: boots to the shell over UART0; not yet in the automated matrix |
 | XpressReal T3 (RTD1619B, 4×A55) | ARMv8-A | EL2 boot with own MMU, GICv3, shell, die temperature, GPIO; SMP is roadmap M7 |
 

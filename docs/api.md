@@ -67,15 +67,16 @@ The API underneath, all in the prelude:
   programs on disk ARE
   commands: an unrecognized shell word resolves against the mounted
   volumes and executes (`cd /mnt/emmc0` then `top`; trailing `&`
-  backgrounds, `kill` stops), on an MMU-less Cortex-M. `apprun` loads
+  backgrounds, `kill` stops), on an MMU-less Cortex-M. The validation
+  suite's loader case loads
   an embedded copy, `app` runs the linked-in ABI proof, `ptest`
   self-tests every primitive.
 - **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
 - **Interrupts**: `irq::register(line, handler)`, controller-agnostic.
 - **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
 - **Shell** (kernel feature `shell`): the interactive console with
-  builtins (`help`, `ps`, `free`, `kill`, `uptime`, `heartbeat`, `echo`,
-  `overflow`); line editing with history and tab completion (command
+  builtins (`help`, `ps`, `stacks`, `kill [cN]`, `uptime`, `heartbeat`,
+  `echo`); line editing with history and tab completion (command
   names natively; arguments through a pluggable completer, which the
   examples wire to the /dev-/dt-/mnt path tree). Register your own
   commands from any crate with
@@ -94,7 +95,7 @@ target; each module's doc comment states its expected output):
 | `mutex` | the priority-inversion scenario, survived: watch LOW get boosted past MID |
 | `lifecycle` | tasks exit by returning; join; `Task::release` slot recycling |
 | `channel` | typed request/response with the worker on the other core; throughput demo |
-| `shell` | the kernel shell feature + example commands: cross-core `psall`, `prime <n>` (computed by the CM4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
+| `shell` | the kernel shell feature + example commands: the cross-core `ps` view, `prime <n>` (computed by the CM4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG; via the board device tree |
 
 Adding one: drop `examples/src/yours.rs` with `#[task]` fns, add

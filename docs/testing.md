@@ -154,9 +154,9 @@ sources.
 
 | target | result |
 | --- | --- |
-| QEMU aarch64 | PASS 64/64 |
-| QEMU riscv64 | PASS 64/64 |
-| STM32H745I-DISCO (CM7) | PASS 64/64 |
-| XMC4700 Relax Kit | PASS 64/64 |
-| PICO-PI-IMX7 (A7) | PASS 64/64 |
+| QEMU aarch64 | PASS 66/66 |
+| QEMU riscv64 | PASS 66/66 |
+| STM32H745I-DISCO (CM7) | PASS 64/64 (before cases 018/019; reverify on next connect) |
+| XMC4700 Relax Kit | PASS 64/64 (before cases 018/019; reverify on next connect) |
+| PICO-PI-IMX7 (A7) | PASS 66/66 |
 | Milk-V Duo S, XpressReal T3 | not yet in the automated matrix |
