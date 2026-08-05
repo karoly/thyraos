@@ -50,12 +50,13 @@ mod stub {
     pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
         unimplemented!("aarch64 only")
     }
+    pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+    pub fn unprotect_stack(_slot: usize) {}
+    pub fn unprotect_range(_addr: usize, _len: usize) {}
 }
 #[cfg(not(target_arch = "aarch64"))]
 pub use stub::*;
 
-/// Stack-guard hook: no hardware watchpoint/MMU wiring yet on this arch.
-pub fn protect_stack(_slot: usize, _base: *mut u8) {}
     pub fn unprotect_stack(_slot: usize) {}
 pub fn unprotect_range(_addr: usize, _len: usize) {}
 

@@ -4,7 +4,7 @@
 //!
 //! - **AMP** (e.g. STM32H745: M7 + M4 run separate kernel images): each
 //!   kernel instance spawns only the tasks whose placement matches its own
-//!   core/cluster — placement resolves at boot, per image.
+//!   core/cluster: placement resolves at boot, per image.
 //! - **SMP** (e.g. big.LITTLE A-series clusters): placement becomes the
 //!   affinity mask the scheduler honors when picking a core (M5).
 
@@ -39,7 +39,7 @@ pub enum Affinity {
 /// SMP the same placement is one task eligible on those cores.
 ///
 /// The two axes are independent. `cores(0, 1)` means "placed on core 0
-/// or 1 at spawn, then fixed there" — still analysable per core;
+/// or 1 at spawn, then fixed there": still analysable per core;
 /// `cores(0, 1).smp()` lets the scheduler move it between them, trading
 /// predictable cache warmth for throughput.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,7 +48,7 @@ pub struct Placement {
     /// Set by `.smp()`: the scheduler may migrate the task between the
     /// cores `affinity` allows.
     ///
-    /// Not yet honoured — migration needs the SMP scheduler (one kernel
+    /// Not yet honoured: migration needs the SMP scheduler (one kernel
     /// over N cores). Until then the task stays where it spawned, which
     /// is the stricter behaviour.
     pub smp: bool,
@@ -154,7 +154,12 @@ pub struct TaskHeader {
 // 256-byte alignment: the MPU guard region at the base is 256 B (big
 // enough that a single oversized stack frame can't stride over it), and
 // MPU regions must be size-aligned.
-#[repr(align(256))]
+// Guard granularity is the arch's: a 256-byte MPU region on Cortex-M,
+// a 4 KiB page where an MMU does the protecting. A stack whose base is
+// not guard-aligned would have its guard cover the neighbour below, so
+// the alignment follows the guard, not the other way round.
+#[cfg_attr(target_arch = "aarch64", repr(align(4096)))]
+#[cfg_attr(not(target_arch = "aarch64"), repr(align(256)))]
 struct AlignedStack<const N: usize>([u8; N]);
 
 /// A static task slot: owns its stack, spawns safely, single-use until
@@ -162,7 +167,7 @@ struct AlignedStack<const N: usize>([u8; N]);
 ///
 /// ```ignore
 /// static BLINKY: Task<4096> = Task::new();
-/// BLINKY.spawn("blinky", 2, || unreachable!())?; // plain fn() — no unsafe
+/// BLINKY.spawn("blinky", 2, || unreachable!())?; // plain fn(): no unsafe
 /// ```
 ///
 /// Usually declared through the [`crate::tasks!`] macro rather than by hand.
@@ -259,7 +264,7 @@ impl<const N: usize> Task<N> {
 
     /// Make the slot spawnable again. Only succeeds once the previous
     /// thread has exited AND been joined (its TCB reaped), so the stack is
-    /// provably unreferenced — which is what keeps this safe.
+    /// provably unreferenced: which is what keeps this safe.
     pub fn release(&'static self) -> bool {
         if self.hdr.taken.load(core::sync::atomic::Ordering::Acquire)
             && sched::slot_is_free(self.hdr.tid.get())
@@ -350,7 +355,7 @@ macro_rules! __tasks_default {
 // ---- Linker-section task registry ------------------------------------------
 // `#[thyra_kernel::task]` expands to a spawn-hook fn pointer placed in the
 // `.thyra_tasks` section (see the platform linker scripts). Walking it at
-// boot spawns every annotated task whose placement matches — no central
+// boot spawns every annotated task whose placement matches: no central
 // task list exists anywhere.
 
 type SpawnHook = fn(CoreId, ClusterId);

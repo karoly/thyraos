@@ -240,6 +240,11 @@ const GIB: usize = 1 << 30;
 struct PageTable([u64; 512]);
 
 static mut L1: PageTable = PageTable([0; 512]);
+/// Second level for the gigabyte holding this image, so 4 KiB stack
+/// guards can later be carved out of its 2 MiB blocks.
+static mut L2: PageTable = PageTable([0; 512]);
+const TWO_MIB: usize = 2 * 1024 * 1024;
+const NORMAL_ATTRS: u64 = (1 << 10) | (3 << 8) | (ATTR_NORMAL << 2);
 
 // MAIR indices.
 const ATTR_DEVICE: u64 = 0; // nGnRnE
@@ -308,6 +313,88 @@ pub fn init_mmu(dram_base: usize, dram_len: usize) {
         SAVED_TCR.store(tcr as usize, Ordering::Release);
         SAVED_TTBR0.store(table as *const _ as usize, Ordering::Release);
         SAVED_SCTLR.store(sctlr as usize, Ordering::Release);
+    }
+}
+
+// ---- MMU stack guards ------------------------------------------------------
+// The MPU gives Cortex-M a no-access region at each stack's base; the
+// MMU gives A-class the same containment with an unmapped page. Both
+// need the stack base to be guard-aligned, so a stack whose base is not
+// page-aligned is left unguarded rather than guarding its neighbour.
+
+/// 2 MiB regions we can page-map (stacks live in a few of them).
+const L3_COUNT: usize = 4;
+static mut L3: [PageTable; L3_COUNT] = [const { PageTable([0; 512]) }; L3_COUNT];
+static L3_VA: [AtomicUsize; L3_COUNT] = [const { AtomicUsize::new(usize::MAX) }; L3_COUNT];
+static GUARD_VA: [AtomicUsize; 32] = [const { AtomicUsize::new(0) }; 32];
+const PAGE: usize = 4096;
+
+/// The L3 table covering `va`'s 2 MiB region, splitting that L2 block
+/// into pages on first use. `None` once the tables run out.
+unsafe fn l3_for(va: usize) -> Option<&'static mut PageTable> {
+    let region = va & !(TWO_MIB - 1);
+    let mut free = None;
+    for i in 0..L3_COUNT {
+        match L3_VA[i].load(Ordering::Relaxed) {
+            v if v == region => return Some(&mut (*core::ptr::addr_of_mut!(L3))[i]),
+            v if v == usize::MAX && free.is_none() => free = Some(i),
+            _ => {}
+        }
+    }
+    let i = free?;
+    let t = &mut (*core::ptr::addr_of_mut!(L3))[i];
+    for (j, e) in t.0.iter_mut().enumerate() {
+        *e = ((region + j * PAGE) as u64) | NORMAL_ATTRS | 0b11; // page
+    }
+    L3_VA[i].store(region, Ordering::Relaxed);
+    let l2 = &mut *core::ptr::addr_of_mut!(L2);
+    l2.0[(region / TWO_MIB) % 512] = (t.0.as_ptr() as u64) | 0b11; // table
+    asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb");
+    Some(t)
+}
+
+unsafe fn set_page(va: usize, mapped: bool) -> bool {
+    let Some(t) = l3_for(va) else { return false };
+    t.0[(va % TWO_MIB) / PAGE] = if mapped { (va as u64) | NORMAL_ATTRS | 0b11 } else { 0 };
+    asm!(
+        "dsb ishst",
+        "tlbi vaae1is, {page}",
+        "dsb ish",
+        "isb",
+        page = in(reg) (va >> 12) as u64,
+    );
+    true
+}
+
+/// Arm an unmapped guard page at a task stack's base.
+pub fn protect_stack(slot: usize, base: *mut u8) {
+    let va = base as usize;
+    if slot == 0 || slot >= GUARD_VA.len() || va % PAGE != 0 {
+        return;
+    }
+    unsafe {
+        if set_page(va, false) {
+            GUARD_VA[slot].store(va, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn unprotect_stack(slot: usize) {
+    if slot >= GUARD_VA.len() {
+        return;
+    }
+    let va = GUARD_VA[slot].swap(0, Ordering::Relaxed);
+    if va != 0 {
+        unsafe { set_page(va, true) };
+    }
+}
+
+pub fn unprotect_range(addr: usize, len: usize) {
+    for slot in 0..GUARD_VA.len() {
+        let va = GUARD_VA[slot].load(Ordering::Relaxed);
+        if va >= addr && va < addr + len {
+            unprotect_stack(slot);
+        }
     }
 }
 

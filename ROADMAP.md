@@ -248,7 +248,20 @@ Remaining M7 items, each with the evidence that decided it
   spinners landed on three different cores with no balancing code
   (`spread` on the T3). Explicit balancing only becomes interesting
   once per-core queues exist, i.e. never, per the point above.
-- **MMU memory protection: attempted, reverted, understood.** Page
+- **MMU memory protection: DONE for the guard half.** aarch64 splits
+  the image's 1 GiB block into 2 MiB blocks and those into 4 KiB pages
+  on demand, and arms an unmapped guard page at each task stack's base
+  (stacks are page-aligned on this arch for exactly that reason). A
+  stack overflow now faults instead of corrupting the neighbour, the
+  MMU counterpart of the Cortex-M MPU guards. Verified in QEMU: the
+  suite's overflow case reaches the guard.
+  REMAINING: fault RECOVERY. An EL1 exception runs on the stack that
+  just overflowed, so the handler cannot kill just the offending
+  thread the way armv7em does. The fix is the standard split: threads
+  on SP_EL0, exceptions on SP_EL1 (context switch saves/restores
+  SP_EL0, SPSel set accordingly), after which suite case 018 can run
+  on A-class too.
+  Earlier attempt, for the record: Page
   guards need the image's 1 GiB L1 block split into 2 MiB L2 blocks and
   those into 4 KiB L3 pages. The split alone faults the boot with a
   LEVEL-1 translation fault (esr 0x96000045) once the MMU comes on, so

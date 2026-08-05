@@ -316,8 +316,14 @@ fn sched_tests() {
             HELPER_C.release();
         }
     }
+    // aarch64 HAS the guard (an unmapped page: an overflow faults
+    // instead of corrupting the neighbour) but not yet the recovery:
+    // an EL1 exception runs on the stack that just overflowed, so the
+    // handler cannot kill just the thread until threads move to
+    // SP_EL0 and exceptions keep SP_EL1. Until then the case would
+    // hang rather than report.
     #[cfg(not(all(target_arch = "arm", not(arm_aclass))))]
-    check!(18, "sched-guard-recovery", true, "(skipped: no MPU stack guards here)");
+    check!(18, "sched-guard-recovery", true, "(skipped: guard yes, recovery pending)");
 
     // 017 the suite itself is visible and running in the thread table
     // The suite runs as its boot task OR inside the shell's `suite`
