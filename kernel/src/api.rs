@@ -237,6 +237,62 @@ extern "C" fn api_thread_info(index: u32, out: *mut AbiThreadInfo) -> i32 {
     0
 }
 
+extern "C" fn api_core_info(index: u32, out: *mut thyra_api::AbiCoreInfo) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    #[cfg(feature = "shell")]
+    {
+        let p = crate::platform();
+        let Some(c) = p.cpus.get(index as usize) else {
+            return -1;
+        };
+        let mut info = thyra_api::AbiCoreInfo::default();
+        let n = c.name.len().min(12);
+        info.name[..n].copy_from_slice(&c.name.as_bytes()[..n]);
+        info.name_len = n as u32;
+        let a = c.arch.len().min(12);
+        info.arch[..a].copy_from_slice(&c.arch.as_bytes()[..a]);
+        info.arch_len = a as u32;
+        info.id = c.id as u32;
+        info.cluster = c.cluster.map(|cl| cl as u32).unwrap_or(u32::MAX);
+        info.mhz = c.mhz;
+        info.is_self = (c.id == p.core_id) as u32;
+        // SAFETY: the app vouches for `out`.
+        unsafe { *out = info };
+        return 0;
+    }
+    #[cfg(not(feature = "shell"))]
+    {
+        let _ = index;
+        -1
+    }
+}
+
+/// Peer thread tables come over board-specific transports the kernel
+/// knows nothing about; whoever owns that transport (the AMP bench)
+/// registers the hook. Unset = every peer reports unreachable.
+static PEER_TABLE_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_peer_table_hook(f: fn(u32, u32, &mut AbiThreadInfo) -> i32) {
+    PEER_TABLE_HOOK.store(f as usize, Ordering::Release);
+}
+
+extern "C" fn api_peer_thread_info(core: u32, index: u32, out: *mut AbiThreadInfo) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    match PEER_TABLE_HOOK.load(Ordering::Acquire) {
+        0 => -2,
+        raw => {
+            // SAFETY: stored from a valid fn in `set_peer_table_hook`;
+            // the app vouches for `out`.
+            let f: fn(u32, u32, &mut AbiThreadInfo) -> i32 = unsafe { core::mem::transmute(raw) };
+            f(core, index, unsafe { &mut *out })
+        }
+    }
+}
+
 extern "C" fn api_key_read() -> i32 {
     match console::stdin_try_read() {
         Some(b) => b as i32,
@@ -263,6 +319,8 @@ static TABLE: ThyraApi = ThyraApi {
     sys_info: api_sys_info,
     thread_info: api_thread_info,
     key_read: api_key_read,
+    core_info: api_core_info,
+    peer_thread_info: api_peer_thread_info,
 };
 
 /// The table a loader (or a built-in proof app) hands to an

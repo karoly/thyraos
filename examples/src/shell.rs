@@ -44,7 +44,15 @@ fn chan_init(_: usize) {
     }
     // lscore's peer state comes from asking, not from the core table.
     thyra_kernel::shell::set_peer_probe(probe_peer);
+    // Apps see peer thread tables through the same query protocol.
+    thyra_kernel::api::set_peer_table_hook(peer_table_hook);
 }
+
+/// The ps channels are one producer/consumer pair, but their client
+/// side now has several possible callers (shell commands, and the API
+/// peer-table hook running in an app's thread): one lock serializes
+/// them so request/reply pairing stays intact.
+static PS_CLIENT: thyra_kernel::sync::Mutex<()> = thyra_kernel::sync::Mutex::new(());
 
 /// Ask the peer for its thread table and report only whether it
 /// answered: `lscore`'s evidence, gathered the way `psall` gathers its
@@ -54,6 +62,7 @@ fn probe_peer(_core: u8) -> Option<thyra_kernel::shell::PeerState> {
     if ipc::shared_region().is_none() || task::current_core().0 != 0 {
         return None;
     }
+    let _client = PS_CLIENT.lock();
     let (psq, psr) = ps_channels();
     while psr.try_recv().is_some() {}
     if psq.try_send(PsRequest { _pad: 0 }).is_err() {
@@ -168,6 +177,9 @@ struct PsEntry {
     /// 0 when it cannot measure). Rides along so `lscore`'s probe gets
     /// the number without a second protocol.
     cpu_hz: u32,
+    stack_used: u32,
+    stack_len: u32,
+    run_ticks: u32,
 }
 
 const STATE_NAMES: [&str; 6] = ["ready", "running", "sleeping", "blocked", "exited", "?"];
@@ -224,6 +236,9 @@ fn sysq_main(_: usize) {
             base_prio: 0,
             last: 0,
             cpu_hz,
+            stack_used: 0,
+            stack_len: 0,
+            run_ticks: 0,
         }; 12];
         let mut n = 0;
         sched::threads(|id, name, state, prio, base| {
@@ -238,10 +253,100 @@ fn sysq_main(_: usize) {
             e.base_prio = base;
             n += 1;
         });
+        for e in entries.iter_mut().take(n) {
+            let id = sched::ThreadId::from_index(e.id as usize);
+            if let Some((used, total)) = sched::stack_usage(id) {
+                e.stack_used = used as u32;
+                e.stack_len = total as u32;
+            }
+            e.run_ticks = sched::thread_cpu_ticks(id);
+        }
         for i in 0..n {
             entries[i].last = (i == n - 1) as u8;
             psr.send(entries[i]);
         }
+    }
+}
+
+/// The API's window onto a peer's thread table (`top` renders it).
+/// One ps query per refresh, cached briefly: an app polling all 12
+/// slots costs one round-trip, not twelve.
+struct PeerSnap {
+    at_tick: u32,
+    reachable: bool,
+    present: u16,
+    entries: [thyra_api::AbiThreadInfo; 16],
+}
+
+static PEER_SNAP: Mutex<PeerSnap> = Mutex::new(PeerSnap {
+    at_tick: 0,
+    reachable: false,
+    present: 0,
+    entries: [thyra_api::AbiThreadInfo {
+        name: [0; 24],
+        name_len: 0,
+        state: 5,
+        prio: 0,
+        base_prio: 0,
+        stack_used: 0,
+        stack_len: 0,
+        run_ticks: 0,
+    }; 16],
+});
+
+fn peer_snap_refresh(snap: &mut PeerSnap) {
+    snap.reachable = false;
+    snap.present = 0;
+    let _client = PS_CLIENT.lock();
+    let (psq, psr) = ps_channels();
+    while psr.try_recv().is_some() {}
+    if psq.try_send(PsRequest { _pad: 0 }).is_err() {
+        return;
+    }
+    loop {
+        let Some(e) = psr.recv_timeout(50) else { return };
+        snap.reachable = true;
+        let slot = (e.id as usize).min(15);
+        let out = &mut snap.entries[slot];
+        out.name = [0; 24];
+        let n = (e.name_len as usize).min(PS_NAME_MAX).min(24);
+        out.name[..n].copy_from_slice(&e.name[..n]);
+        out.name_len = n as u32;
+        out.state = e.state as u32;
+        out.prio = e.prio as u32;
+        out.base_prio = e.base_prio as u32;
+        out.stack_used = e.stack_used;
+        out.stack_len = e.stack_len;
+        out.run_ticks = e.run_ticks;
+        snap.present |= 1 << slot;
+        if e.last != 0 {
+            return;
+        }
+    }
+}
+
+fn peer_table_hook(core: u32, slot: u32, out: &mut thyra_api::AbiThreadInfo) -> i32 {
+    if ipc::shared_region().is_none() || task::current_core().0 != 0 || core != 1 {
+        return -2;
+    }
+    let mut snap = PEER_SNAP.lock();
+    let now = timer::ticks();
+    // Slot 0 opens each scan; refresh then, or when the cache went stale.
+    if slot == 0 || now.wrapping_sub(snap.at_tick) > 50 {
+        peer_snap_refresh(&mut snap);
+        snap.at_tick = now;
+    }
+    if !snap.reachable {
+        return -2;
+    }
+    if slot >= 16 {
+        return -1;
+    }
+    if snap.present & (1 << slot) != 0 {
+        *out = snap.entries[slot as usize];
+        0
+    } else {
+        1
     }
 }
 
@@ -254,6 +359,7 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
     if ipc::shared_region().is_none() || task::current_core().0 != 0 {
         return; // single kernel, or already ON the remote core
     }
+    let _client = PS_CLIENT.lock();
     let (psq, psr) = ps_channels();
     while psr.try_recv().is_some() {}
     if psq.try_send(PsRequest { _pad: 0 }).is_err() {

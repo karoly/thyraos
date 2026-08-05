@@ -19,7 +19,7 @@
 
 #![no_std]
 
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Everything an application may call; versioned, append-only.
 #[repr(C)]
@@ -80,6 +80,60 @@ pub struct ThyraApi {
     /// One console key, non-blocking: the byte, or negative when none
     /// is pending.
     pub key_read: extern "C" fn() -> i32,
+
+    // -- 16..17: core topology and peer introspection (v4) -------------------
+    /// Fill `out` for core slot `index` in the board's core table:
+    /// 0 = ok, negative = no such core. `is_self` marks the core the
+    /// calling kernel runs on.
+    pub core_info: extern "C" fn(index: u32, out: *mut AbiCoreInfo) -> i32,
+    /// Like `thread_info`, but for the thread table of another core
+    /// (by core `id` from [`AbiCoreInfo`]): 0 = live data, 1 = slot
+    /// empty, -1 = slot out of range, -2 = that core is not answering
+    /// (stopped, or no transport to it).
+    pub peer_thread_info: extern "C" fn(core: u32, index: u32, out: *mut AbiThreadInfo) -> i32,
+}
+
+/// One core of the SoC, as declared by the board and annotated by the
+/// kernel. `cluster` is `u32::MAX` for cores outside the cluster
+/// topology.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AbiCoreInfo {
+    pub name: [u8; 12],
+    pub name_len: u32,
+    pub arch: [u8; 12],
+    pub arch_len: u32,
+    /// Core id: the value `peer_thread_info` takes.
+    pub id: u32,
+    pub cluster: u32,
+    /// Nominal MHz (0 on emulated targets).
+    pub mhz: u32,
+    pub is_self: u32,
+}
+
+impl Default for AbiCoreInfo {
+    fn default() -> Self {
+        AbiCoreInfo {
+            name: [0; 12],
+            name_len: 0,
+            arch: [0; 12],
+            arch_len: 0,
+            id: 0,
+            cluster: u32::MAX,
+            mhz: 0,
+            is_self: 0,
+        }
+    }
+}
+
+impl AbiCoreInfo {
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len.min(12) as usize]).unwrap_or("?")
+    }
+
+    pub fn arch(&self) -> &str {
+        core::str::from_utf8(&self.arch[..self.arch_len.min(12) as usize]).unwrap_or("?")
+    }
 }
 
 /// System facts for `top`-style apps.
@@ -208,6 +262,28 @@ impl Api {
         match (self.raw.thread_info)(index, &mut out) {
             0 => Some(out),
             _ => None,
+        }
+    }
+
+    /// Core slot `index` of the board's core table.
+    pub fn core_info(&self, index: u32) -> Option<AbiCoreInfo> {
+        let mut out = AbiCoreInfo::default();
+        match (self.raw.core_info)(index, &mut out) {
+            0 => Some(out),
+            _ => None,
+        }
+    }
+
+    /// Thread slot `index` on core `core` (an [`AbiCoreInfo::id`]):
+    /// `Ok(Some)` live, `Ok(None)` empty slot, `Err(())` when the core
+    /// is out of reach (stopped, or no transport).
+    pub fn peer_thread_info(&self, core: u32, index: u32) -> Result<Option<AbiThreadInfo>, ()> {
+        let mut out = AbiThreadInfo::default();
+        match (self.raw.peer_thread_info)(core, index, &mut out) {
+            0 => Ok(Some(out)),
+            1 => Ok(None),
+            -1 => Ok(None),
+            _ => Err(()),
         }
     }
 

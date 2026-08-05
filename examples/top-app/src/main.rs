@@ -1,8 +1,11 @@
 //! `top` for ThyraOS, as a loadable app: a full-screen ANSI monitor
-//! showing every thread with its CPU share (diffed from the kernel's
-//! tick sampling), stack high-water bar, state and priority. Runs in
-//! the foreground until `q`; everything it knows arrived through the
-//! ABI table.
+//! showing every core of the SoC with its cluster, clock and CPU load,
+//! and under each core its thread table (CPU share diffed from the
+//! kernels' tick sampling, stack high-water, state, priority). The
+//! local core's rows come from `thread_info`; every other core's come
+//! from `peer_thread_info`, which the kernel serves through whatever
+//! transport the board wired (shared-SRAM channels on the H745). Runs
+//! until `q`; everything it knows arrived through the ABI table.
 
 #![no_std]
 #![no_main]
@@ -12,14 +15,17 @@ use core::fmt::Write;
 use thyra_api::{AbiThreadInfo, Api, ThyraApi};
 
 const ROWS: usize = 16;
+const MAX_CORES: usize = 4;
 const REFRESH_MS: u32 = 500;
 
 /// One frame of output, printed in a single API call to keep the
-/// console update atomic-ish.
+/// console update atomic-ish. Static: it outgrew the app stack.
 struct Frame {
-    buf: [u8; 3072],
+    buf: [u8; 4096],
     len: usize,
 }
+
+static mut FRAME: Frame = Frame { buf: [0; 4096], len: 0 };
 
 impl core::fmt::Write for Frame {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
@@ -56,6 +62,26 @@ fn state_str(s: u32) -> &'static str {
     }
 }
 
+fn row(f: &mut Frame, i: usize, t: &AbiThreadInfo, share_pm: u32) {
+    let _ = write!(
+        f,
+        "{:>3} {:<17} {}  {:>3}   ",
+        i,
+        t.name(),
+        state_str(t.state),
+        t.prio
+    );
+    bar(f, share_pm);
+    let _ = write!(f, " {:>3}.{} %   ", share_pm / 10, share_pm % 10);
+    if t.stack_len > 0 {
+        bar(f, t.stack_used * 1000 / t.stack_len);
+        let _ = write!(f, " {}/{}", t.stack_used, t.stack_len);
+    } else {
+        let _ = f.write_str("(boot stack)");
+    }
+    let _ = f.write_str("\x1b[K\r\n");
+}
+
 #[no_mangle]
 pub extern "C" fn app_main(raw: *const ThyraApi) {
     // SAFETY: the loader passes the kernel's live table.
@@ -66,7 +92,10 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
     let hz = sys.tick_hz.max(1);
     let slots = (sys.max_threads as usize).min(ROWS);
 
-    let mut prev_run = [0u32; ROWS];
+    // Previous run_ticks per (core slot, thread slot), for the diffs.
+    // Remote shares diff against the LOCAL frame interval: same tick
+    // rate on every core of the boards this runs on today.
+    let mut prev_run = [[0u32; ROWS]; MAX_CORES];
     let mut prev_ticks = sys.ticks;
     api.print("\x1b[2J\x1b[?25l"); // clear once, hide the cursor
 
@@ -83,62 +112,75 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
         let dt = now.wrapping_sub(prev_ticks).max(1);
         prev_ticks = now;
 
-        // Snapshot first, render second.
-        let mut infos: [Option<AbiThreadInfo>; ROWS] = [None; ROWS];
-        let mut share = [0u32; ROWS]; // per-mille of the interval
-        let mut live = 0u32;
-        let mut idle_pm = 0u32;
-        for i in 0..slots {
-            if let Some(t) = api.thread_info(i as u32) {
-                let d = t.run_ticks.wrapping_sub(prev_run[i]).min(dt);
-                prev_run[i] = t.run_ticks;
-                share[i] = d * 1000 / dt;
-                if i == 0 {
-                    // Slot 0 is the idle thread: it feeds the total-CPU
-                    // figure but earns no row of its own.
-                    idle_pm = share[i];
-                    continue;
-                }
-                live += 1;
-                infos[i] = Some(t);
-            }
-        }
-        let busy_pm = 1000 - idle_pm.min(1000);
-
-        let mut f = Frame { buf: [0; 3072], len: 0 };
+        // SAFETY: single-threaded app; one frame at a time.
+        let f = unsafe { &mut *core::ptr::addr_of_mut!(FRAME) };
+        f.len = 0;
         let _ = f.write_str("\x1b[H");
-        let up = now / hz;
-        let _ = write!(f, "thyra-top   up {:>4} s   cpu ", up);
-        bar(&mut f, busy_pm);
-        let _ = write!(
-            f,
-            " {:>3}.{} %   threads {live}   q quits\x1b[K\r\n\x1b[K\r\n",
-            busy_pm / 10,
-            busy_pm % 10
-        );
-        let _ = write!(
-            f,
-            " id name              st  pri   cpu               stack\x1b[K\r\n"
-        );
-        for i in 0..slots {
-            let Some(t) = &infos[i] else { continue };
-            let _ = write!(
-                f,
-                "{:>3} {:<17} {}  {:>3}   ",
-                i,
-                t.name(),
-                state_str(t.state),
-                t.prio
-            );
-            bar(&mut f, share[i]);
-            let _ = write!(f, " {:>3}.{} %   ", share[i] / 10, share[i] % 10);
-            if t.stack_len > 0 {
-                bar(&mut f, t.stack_used * 1000 / t.stack_len);
-                let _ = write!(f, " {}/{}", t.stack_used, t.stack_len);
-            } else {
-                let _ = f.write_str("(boot stack)");
+        let _ = write!(f, "thyra-top   up {:>4} s   q quits\x1b[K\r\n", now / hz);
+
+        for cslot in 0..MAX_CORES as u32 {
+            let Some(core) = api.core_info(cslot) else { break };
+            let this = core.is_self != 0;
+
+            // Snapshot the core's table first, render second.
+            let mut infos: [Option<AbiThreadInfo>; ROWS] = [None; ROWS];
+            let mut reachable = true;
+            for i in 0..slots {
+                let t = if this {
+                    api.thread_info(i as u32)
+                } else {
+                    match api.peer_thread_info(core.id, i as u32) {
+                        Ok(t) => t,
+                        Err(()) => {
+                            reachable = false;
+                            break;
+                        }
+                    }
+                };
+                infos[i] = t;
             }
+
+            let mut share = [0u32; ROWS];
+            let mut idle_pm = 0u32;
+            let prev = &mut prev_run[cslot as usize];
+            for i in 0..slots {
+                if let Some(t) = &infos[i] {
+                    let d = t.run_ticks.wrapping_sub(prev[i]).min(dt);
+                    prev[i] = t.run_ticks;
+                    share[i] = d * 1000 / dt;
+                    if i == 0 {
+                        // Slot 0 is that kernel's idle thread: it feeds
+                        // the core's load figure, earns no row.
+                        idle_pm = share[i];
+                    }
+                }
+            }
+            let busy_pm = if reachable { 1000 - idle_pm.min(1000) } else { 0 };
+
             let _ = f.write_str("\x1b[K\r\n");
+            let _ = write!(f, "c{} {:<6} {:<9}", core.id, core.name(), core.arch());
+            if core.cluster != u32::MAX {
+                let _ = write!(f, " cluster {}", core.cluster);
+            }
+            if core.mhz > 0 {
+                let _ = write!(f, " {:>4} MHz", core.mhz);
+            }
+            if this {
+                let _ = f.write_str("  [this core]");
+            }
+            if !reachable {
+                let _ = f.write_str("   not answering (stopped?)\x1b[K\r\n");
+                continue;
+            }
+            let _ = f.write_str("   cpu ");
+            bar(f, busy_pm);
+            let _ = write!(f, " {:>3}.{} %\x1b[K\r\n", busy_pm / 10, busy_pm % 10);
+            let _ = f.write_str(" id name              st  pri   cpu               stack\x1b[K\r\n");
+            for i in 1..slots {
+                if let Some(t) = &infos[i] {
+                    row(f, i, t, share[i]);
+                }
+            }
         }
         let _ = f.write_str("\x1b[J"); // clear anything below
         api.print(f.as_str());

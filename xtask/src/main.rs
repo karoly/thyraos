@@ -3,7 +3,7 @@
 //!
 //! By default the image carries YOUR application (`apps/app`); `--example
 //! NAME` swaps in a demo from `examples/` instead (a feature switch on
-//! the platform build — no other machinery).
+//! the platform build; no other machinery).
 //!
 //! QEMU platforms boot in the emulator; `disco` flashes an STM32H745I-DISCO
 //! via its ST-LINK mass-storage drive and then tails the serial console.
@@ -42,7 +42,7 @@ struct Platform {
     package: &'static str,
     target: &'static str,
     run: Run,
-    /// Example features this board can satisfy — silicon test benches and
+    /// Example features this board can satisfy: silicon test benches and
     /// the `led`/`button` commands, which need devices the board actually
     /// declares. Listing them per board beats guessing from the run mode.
     example_features: &'static [&'static str],
@@ -197,7 +197,7 @@ fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf
     exec(&mut c);
     let elf = std::fs::read(format!("target/{}/release/{package}", p.target))
         .expect("read app ELF");
-    let blob = tapp::convert(&elf, 6144, 1).unwrap_or_else(|e| {
+    let blob = tapp::convert(&elf, 4096, thyra_api::API_VERSION).unwrap_or_else(|e| {
         eprintln!("tapp conversion failed: {e}");
         exit(1);
     });
@@ -286,7 +286,7 @@ fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load
 }
 
 /// Build the raw image and, if a serial console is attached, push it
-/// straight into the board's RAM through U-Boot — no SD card shuffling.
+/// straight into the board's RAM through U-Boot; no SD card shuffling.
 ///
 /// Sequence: interrupt autoboot, `loady <addr>`, Y-modem the image, `go`.
 /// Set `THYRA_DUOS_TTY` to pick a port explicitly.
