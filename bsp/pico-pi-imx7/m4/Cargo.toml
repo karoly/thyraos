@@ -9,6 +9,7 @@ edition.workspace = true
 [dependencies]
 thyra-kernel = { path = "../../../kernel", features = ["shell"] }
 board-pico-pi-imx7 = { path = "../board" }
+thyra-drivers = { path = "../../../drivers" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em" }
 thyra-examples = { path = "../../../examples", optional = true }
 application = { path = "../../../application", optional = true }

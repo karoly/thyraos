@@ -4,12 +4,11 @@
 //! by `thyra-dtc` into the consts this crate exports (console, GIC,
 //! watchdog, cores including the M4, memory map, and the DDR layout
 //! the A7/M4 pair shares). A typo in the tree fails the build, never
-//! the boot. This file keeps what a tree cannot express: the
-//! non-coherent ring the two cache-incoherent cores talk through.
+//! the boot. Everything this board needs beyond its facts lives in
+//! shared crates (the non-coherent console ring is `drivers::ncring`),
+//! so this file is the generated consts plus the tree itself.
 
 #![no_std]
-
-pub mod ncring;
 
 include!(concat!(env!("OUT_DIR"), "/board_dt.rs"));
 

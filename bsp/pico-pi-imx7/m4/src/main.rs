@@ -16,7 +16,7 @@
 #![no_main]
 
 use board_pico_pi_imx7 as board;
-use board::ncring::NcRing;
+use thyra_drivers::ncring::NcRing;
 use thyra_kernel::BootInfo;
 
 /// Measured via heartbeat cadence against the host clock (module doc).

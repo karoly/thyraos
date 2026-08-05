@@ -121,7 +121,7 @@ stopped and restarted by the A7 through the SRC (`core` shell command,
 the same vocabulary as the DISCO's peer control;
 SP/PC planted at OCRAM_S 0x0018_0000, `SRC_M4RCR` bit 0 clear + bit 3
 set, facts from U-Boot's `imx_bootaux.c`). Its console rides a
-NON-coherent log ring (`board::ncring`): the M4 writes uncached, the
+NON-coherent log ring (`drivers::ncring`): the M4 writes uncached, the
 A7 pumps it with explicit invalidate/clean, head and tail on separate
 cache lines. The M4 core clock is MEASURED at 240 MHz (heartbeat
 cadence against the host clock). Still to come: the MU mailbox as a

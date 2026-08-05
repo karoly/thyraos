@@ -1,12 +1,14 @@
-//! A byte ring for a NON-coherent producer/consumer pair: the M4 writes
-//! uncached, the A7 reads through its enabled D-cache. Unlike the
-//! kernel's `ByteRing` (which assumes coherent or uncached-both-sides
-//! memory), every mutable word here owns a full cache line, and the
-//! consumer does explicit invalidate/clean around its accesses:
+//! A byte ring for a NON-coherent producer/consumer pair: one side
+//! writes uncached (a Cortex-M companion core, a DMA engine), the
+//! other reads through an enabled data cache (an application core).
+//! First user: the i.MX7's M4-to-A7 console. Unlike the kernel's
+//! `ByteRing` (which assumes coherent or uncached-both-sides memory),
+//! every mutable word here owns a full cache line, and the consumer
+//! does explicit invalidate/clean around its accesses:
 //!
-//! - producer owns `head` and the data bytes (M4, uncached: plain
+//! - producer owns `head` and the data bytes (uncached: plain
 //!   volatile writes are immediately visible in DRAM),
-//! - consumer owns `tail` (A7: written through the cache, then CLEANED
+//! - consumer owns `tail` (written through the cache, then CLEANED
 //!   so the producer sees consumed space),
 //! - the consumer INVALIDATES the head line and the data span before
 //!   reading, so it never consumes stale cached bytes.
@@ -48,7 +50,7 @@ impl NcRing {
         unsafe { write_volatile((self.base + off) as *mut u32, v) }
     }
 
-    // ---- consumer side (A7) ------------------------------------------------
+    // ---- consumer side (cached) --------------------------------------------
 
     /// Zero the ring and publish the magic. Call before releasing the
     /// producer core; `clean` writes the lines back to DRAM.
@@ -84,7 +86,7 @@ impl NcRing {
         n
     }
 
-    // ---- producer side (M4, uncached) --------------------------------------
+    // ---- producer side (uncached) ------------------------------------------
 
     /// True once the consumer has initialized the ring: the producer's
     /// boot gate, exactly like the DISCO's log ring.

@@ -145,6 +145,7 @@ dependencies = [
  "application",
  "board-pico-pi-imx7",
  "thyra-arch-armv7em",
+ "thyra-drivers",
  "thyra-examples",
  "thyra-kernel",
 ]
