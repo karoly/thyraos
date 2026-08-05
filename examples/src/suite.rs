@@ -1042,6 +1042,10 @@ fn bounds() -> Bounds {
         "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 15, jitter_us: 100, tick_permille: 20 },
         // i.MX7D A7 @792 MHz with caches on: ctx 4 us (3294 cyc),
         // irq worst 1 us (824 cyc via GIC SGI), jitter < 1 us.
+        // XpressReal T3, A55 @1.5 GHz: ctx 4 us, jitter and tick
+        // deviation below measurement. IRQ latency not yet measured on
+        // aarch64 (the probe is NVIC/GIC-SGI only so far).
+        "xpressreal-t3" => Bounds { ctx_us: 15, irq_us: 50, jitter_us: 100, tick_permille: 20 },
         "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 5, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },

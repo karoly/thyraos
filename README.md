@@ -13,7 +13,7 @@ every feature is proven on silicon through a shell command and a
 | XMC4700 Relax Kit | ARMv7E-M (M4) | second MCU vendor: 144 MHz PLL, driver bench, microSD (read-only), clock self-measured against its 32 kHz crystal, suite green |
 | PICO-PI-IMX7 (i.MX7D) | ARMv7-A (2×A7 + M4) | first A-profile port: U-Boot chainload, caches + PMU measurement, suite 66/66 at 4 µs context switch; the M4 runs its own kernel instance from DDR under A7 lifecycle control (240 MHz, measured) |
 | Milk-V Duo S | RISC-V (T-Head C906) | first RISC-V silicon: boots to the shell over UART0; not yet in the automated matrix |
-| XpressReal T3 (RTD1619B, 4×A55) | ARMv8-A | EL2 boot with own MMU, GICv3, shell, die temperature, GPIO; SMP is roadmap M7 |
+| XpressReal T3 (RTD1619B, 4×A55) | ARMv8-A | EL2 boot with own MMU, GICv3, drivers, MMU stack guards, and **SMP**: one kernel scheduling all four cores; suite 66/66 |
 
 Highlights: preemptive fixed-priority scheduling with priority
 inheritance; AMP with typed cross-core channels, a boot gate, remote

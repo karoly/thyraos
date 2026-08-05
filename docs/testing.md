@@ -76,13 +76,20 @@ but a fence that trips the suite if a change regresses the behavior.
 QEMU targets run the same tests but their timing reflects the host, so
 they get measurement-only fences and no row here.
 
-| Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz |
-|---|---|---|---|
-| Context switch | 11 µs (4478 cyc) | 34 µs (4921 cyc) | 4 µs (3294 cyc) |
-| Interrupt latency (worst) | 1.7 µs (690 cyc, NVIC) | 4.4 µs (634 cyc, NVIC) | 1 µs (824 cyc, GIC SGI) |
-| Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs |
-| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations |
+| Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
+|---|---|---|---|---|
+| Context switch | 11 µs | 34 µs | 4 µs | 4 µs |
+| Interrupt latency (worst) | 1.7 µs (NVIC) | 4.4 µs (NVIC) | 1 µs (GIC SGI) | not yet measured |
+| Jitter under load (worst) | 1 µs | < 1 µs | < 1 µs | < 1 µs |
+| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
+| Soak throughput (5 s) | 38 017 iterations | 11 210 iterations | 92 499 iterations | 116 983 iterations |
+
+Cycle counts behind these: DISCO 4478, XMC 4921, i.MX7 3294 CPU
+cycles for a context switch; the T3's 117 is system-counter ticks
+(aarch64 measures against CNTVCT rather than a CPU cycle counter), so
+compare the microseconds, not the counts. The T3's interrupt latency
+is blank because the probe currently covers the NVIC and the ARMv7-A
+GIC only; extending it to aarch64 SGIs is a small piece of work.
 
 What these mean in practice:
 
@@ -152,14 +159,23 @@ sources.
 
 ## Current matrix
 
-| target | result |
-| --- | --- |
-| QEMU aarch64 | PASS 66/66 |
-| QEMU riscv64 | PASS 66/66 |
-| STM32H745I-DISCO (M7) | PASS 66/66 |
-| XMC4700 Relax Kit | PASS 66/66 |
-| PICO-PI-IMX7 (A7) | PASS 66/66 |
-| Milk-V Duo S, XpressReal T3 | not yet in the automated matrix (their U-Boot consoles can reuse the pico's path) |
+Run `cargo xtask test all`; boards that are not plugged in report SKIP
+and the rest still run. Last full sweep 2026-08-05:
+
+| target | result | notes |
+| --- | --- | --- |
+| QEMU aarch64 | PASS 66/66 | includes case 018 (MMU stack-guard recovery) |
+| QEMU riscv64 | PASS 66/66 | |
+| XpressReal T3 (A55) | PASS 66/66 | first automated run; SMP verified separately (`core start`, `pin`) |
+| STM32H745I-DISCO (M7) | PASS 66/66 | verified earlier this session; board not connected in the last sweep |
+| XMC4700 Relax Kit | PASS 66/66 | verified earlier this session; board not connected in the last sweep |
+| PICO-PI-IMX7 (A7) | PASS 66/66 | verified earlier this session; board not connected in the last sweep |
+| Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once the board is connected |
+
+One harness limitation worth knowing: the U-Boot targets pick the first
+USB-serial port they find, so with several such boards attached at once
+the wrong one can be addressed. Per-platform port selection is the fix
+(`THYRA_DUOS_TTY` already overrides it by hand).
 
 Every row above was verified on the current tree: all five targets at
 66/66, the three boards on real hardware.
