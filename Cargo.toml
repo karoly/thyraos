@@ -31,6 +31,7 @@ members = [
     "bsp/xmc4700-relax/platform",
     "bsp/milkv-duos/platform",
     "bsp/pico-pi-imx7/platform",
+    "bsp/pico-pi-imx7/m4",
     "bsp/qemu-virt-aarch64/platform",
     "bsp/qemu-virt-riscv64/platform",
     "xtask",

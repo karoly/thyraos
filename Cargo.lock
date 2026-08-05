@@ -137,6 +137,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pico-pi-imx7-m4"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "board-pico-pi-imx7",
+ "thyra-arch-armv7em",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
 name = "qemu-virt-aarch64"
 version = "0.1.0"
 dependencies = [

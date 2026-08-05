@@ -37,6 +37,119 @@ fn input_pump() {
 
 fn platform_tasks() {
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+    M4_PUMP.spawn("m4-pump", 3, m4_pump).unwrap();
+}
+
+// ---- Cortex-M4 lifecycle ---------------------------------------------------
+// The M4 kernel image rides inside this one; `m4 start` copies it to
+// DDR, plants SP/PC at the M4 boot location and releases the core via
+// the SRC. Facts from U-Boot's imx_bootaux.c and imx7 imx-regs.h:
+// boot words at OCRAM_S 0x0018_0000, SRC_M4RCR at 0x3039_000C with
+// SW_M4C_NON_SCLR_RST = bit 0 (hold in reset) and ENABLE_M4 = bit 3.
+
+static M4_IMAGE: &[u8] = include_bytes!(env!("THYRA_M4_IMAGE"));
+
+const OCRAM_S: usize = 0x0018_0000;
+const SRC_M4RCR: usize = 0x3039_000C;
+const M4_HOLD_RESET: u32 = 1 << 0;
+const M4_ENABLE: u32 = 1 << 3;
+
+static M4_RING: board::ncring::NcRing =
+    unsafe { board::ncring::NcRing::at(board::M4_LOG_RING) };
+
+fn m4_running() -> bool {
+    let rcr = unsafe { core::ptr::read_volatile(SRC_M4RCR as *const u32) };
+    rcr & M4_ENABLE != 0 && rcr & M4_HOLD_RESET == 0
+}
+
+fn m4_start() {
+    use thyra_arch_armv7a::{dcache_clean, dcache_invalidate};
+    // Ring first: the M4's boot gate is the ring magic.
+    M4_RING.reset(dcache_clean);
+    // Image into its DDR home, written back so the M4 (uncached) sees it.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            M4_IMAGE.as_ptr(),
+            board::M4_IMAGE_ADDR as *mut u8,
+            M4_IMAGE.len(),
+        );
+    }
+    dcache_clean(board::M4_IMAGE_ADDR, M4_IMAGE.len());
+    // Boot words: SP and PC from the image's vector table.
+    unsafe {
+        let sp = core::ptr::read_volatile(board::M4_IMAGE_ADDR as *const u32);
+        let pc = core::ptr::read_volatile((board::M4_IMAGE_ADDR + 4) as *const u32);
+        core::ptr::write_volatile(OCRAM_S as *mut u32, sp);
+        core::ptr::write_volatile((OCRAM_S + 4) as *mut u32, pc);
+    }
+    dcache_clean(OCRAM_S, 8);
+    dcache_invalidate(board::M4_LOG_RING, board::ncring::RING_SIZE);
+    unsafe {
+        let rcr = core::ptr::read_volatile(SRC_M4RCR as *const u32);
+        core::ptr::write_volatile(
+            SRC_M4RCR as *mut u32,
+            (rcr & !M4_HOLD_RESET) | M4_ENABLE,
+        );
+    }
+}
+
+fn m4_stop() {
+    unsafe {
+        let rcr = core::ptr::read_volatile(SRC_M4RCR as *const u32);
+        core::ptr::write_volatile(SRC_M4RCR as *mut u32, rcr | M4_HOLD_RESET);
+    }
+}
+
+thyra_kernel::command!("m4", "m4 [start|stop|restart]: Cortex-M4 lifecycle", |args| {
+    match args.trim() {
+        "" => thyra_kernel::kprintln!(
+            "m4: {} (image {} bytes)",
+            if m4_running() { "running" } else { "held in reset" },
+            M4_IMAGE.len()
+        ),
+        "start" => {
+            if m4_running() {
+                return thyra_kernel::kprintln!("m4: already running (`m4 restart`?)");
+            }
+            m4_start();
+            thyra_kernel::kprintln!("m4: released (console follows via the log ring)");
+        }
+        "stop" => {
+            m4_stop();
+            thyra_kernel::kprintln!("m4: held in reset");
+        }
+        "restart" => {
+            m4_stop();
+            thyra_kernel::sched::sleep_ms(10);
+            m4_start();
+            thyra_kernel::kprintln!("m4: restarted");
+        }
+        _ => thyra_kernel::kprintln!("usage: m4 [start|stop|restart]"),
+    }
+});
+
+/// Forward the M4's console ring to the real UART, line-buffered, with
+/// the cache maintenance the non-coherent link needs.
+static M4_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn m4_pump() {
+    use thyra_arch_armv7a::{dcache_clean, dcache_invalidate};
+    let mut buf = [0u8; 256];
+    let mut line = [0u8; 160];
+    let mut n = 0;
+    loop {
+        let got = M4_RING.drain(dcache_invalidate, dcache_clean, &mut buf);
+        for &b in &buf[..got] {
+            line[n] = b;
+            n += 1;
+            if b == b'\n' || n == line.len() {
+                thyra_kernel::kprint!("m4: ");
+                thyra_kernel::console::emit_raw(&line[..n]);
+                n = 0;
+            }
+        }
+        thyra_kernel::sched::sleep(2);
+    }
 }
 
 fn irq_init() {

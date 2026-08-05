@@ -113,10 +113,19 @@ reset; iterating costs a physical unplug/replug of the USB cable.
 
 ## Status
 
-A7 side boots: console, vectors, preemptive 100 Hz scheduling, the
-`application/` task running, and the interactive shell (including
-`lscore`, `lsmem` and `reboot`) over UART5. The M4 side (`bootaux`) and
-the MU mailbox transport are still to come; see `ROADMAP.md` Phase P3.
+A7 side boots: console, vectors, preemptive 100 Hz scheduling, caches
+on, the interactive shell over UART5, and the full validation suite at
+64/64. The M4 side boots too: its own ThyraOS instance runs from DDR
+(image embedded in the A7's, copied to `M4_IMAGE_ADDR`), started,
+stopped and restarted by the A7 through the SRC (`m4` shell command;
+SP/PC planted at OCRAM_S 0x0018_0000, `SRC_M4RCR` bit 0 clear + bit 3
+set, facts from U-Boot's `imx_bootaux.c`). Its console rides a
+NON-coherent log ring (`board::ncring`): the M4 writes uncached, the
+A7 pumps it with explicit invalidate/clean, head and tail on separate
+cache lines. The M4 core clock is MEASURED at 240 MHz (heartbeat
+cadence against the host clock). Still to come: the MU mailbox as a
+doorbell, cross-core channels (`psall`/`spawn` onto the M4), and the
+validation suite running on the M4 itself.
 
 `lsmem` lists only what has been verified against the SoC device tree or
 the board itself. The i.MX7's remaining on-chip RAMs (OCRAM_S, OCRAM_EPDC,

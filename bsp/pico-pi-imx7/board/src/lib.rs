@@ -35,15 +35,25 @@ pub const LOAD_ADDR: usize = 0x8080_0000;
 pub const WDOG1: MmioNode = MmioNode { base: 0x3028_0000, irq: Some(78), clock_hz: 0 };
 
 // Cores of the part. The A7 clock is what U-Boot reports and the kernel
-// device tree carries; the M4's 200 MHz is its datasheet maximum and it
-// is not running yet (ROADMAP P3).
+// device tree carries; the M4's 240 MHz is MEASURED (heartbeat cadence
+// against the host clock, exact once configured).
+pub mod ncring;
+
+/// Where the A7 places the M4's image before releasing it (DDR; the M4
+/// executes from here through its own bus). Well clear of the A7
+/// kernel at 0x8080_0000.
+pub const M4_IMAGE_ADDR: usize = 0x80A0_0000;
+pub const M4_IMAGE_MAX: usize = 0x0020_0000; // 2 MiB window, stack at its top
+/// The M4-to-A7 console ring (see [`ncring`]).
+pub const M4_LOG_RING: usize = 0x80F0_0000;
+
 thyra_hal::cpus! {
     cluster A7 {
         A7_0 { arch: "armv7-a", mhz: 792 },
         A7_1 { arch: "armv7-a", mhz: 792 },
     }
     solo {
-        M4 { arch: "armv7e-m", mhz: 200 },
+        M4 { arch: "armv7e-m", mhz: 240 },
     }
 }
 

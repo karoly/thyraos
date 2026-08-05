@@ -1,0 +1,23 @@
+[package]
+name = "pico-pi-imx7-m4"
+version.workspace = true
+edition.workspace = true
+
+# The i.MX7D's Cortex-M4, running its own ThyraOS instance from DDR.
+# Started and stopped by the A7 kernel (`m4` shell command), console
+# via the non-coherent log ring the A7 pumps.
+[dependencies]
+thyra-kernel = { path = "../../../kernel", features = ["shell"] }
+board-pico-pi-imx7 = { path = "../board" }
+thyra-arch-armv7em = { path = "../../../arch/armv7em" }
+thyra-examples = { path = "../../../examples", optional = true }
+application = { path = "../../../application", optional = true }
+
+[features]
+default = ["application"]
+application = ["dep:application"]
+examples = ["dep:thyra-examples"]
+
+[[bin]]
+name = "pico-pi-imx7-m4"
+path = "src/main.rs"

@@ -232,10 +232,37 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
     if matches!(p.run, Run::DiscoFlash) {
         packages.push("disco-h745-cm4"); // both AMP images stay in lockstep
     }
+    // The pico's Cortex-M4 kernel builds first (its own target triple)
+    // and rides inside the A7 image, which copies it to DDR and starts
+    // it through the SRC at runtime.
+    let m4_image = if p.arch == "pico" {
+        let mut c = Command::new("cargo");
+        c.env("THYRA_TAPP", &tapp_path);
+        c.env("THYRA_TAPP_TOP", &top_path);
+        c.args(["build", "-p", "pico-pi-imx7-m4", "--target", "thumbv7em-none-eabi"]);
+        if let Some(e) = example {
+            c.args(["--no-default-features", "-F", "examples"]);
+            c.args(["-F", &format!("thyra-examples/{e}")]);
+        }
+        if release {
+            c.arg("--release");
+        }
+        exec(&mut c);
+        let profile = if release { "release" } else { "debug" };
+        let elf = format!("target/thumbv7em-none-eabi/{profile}/pico-pi-imx7-m4");
+        let bin = "target/pico-m4.bin".to_string();
+        exec(&mut objcopy_cmd(&llvm_tool("llvm-objcopy"), [&elf, "-O", "binary", &bin]));
+        Some(std::fs::canonicalize(&bin).expect("m4 image path"))
+    } else {
+        None
+    };
     for package in packages {
         let mut c = Command::new("cargo");
         c.env("THYRA_TAPP", &tapp_path);
         c.env("THYRA_TAPP_TOP", &top_path);
+        if let Some(m4) = &m4_image {
+            c.env("THYRA_M4_IMAGE", m4);
+        }
         c.args(["build", "-p", package, "--target", p.target]);
         if let Some(e) = example {
             // Demo instead of the user's app: swap the application feature.

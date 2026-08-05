@@ -76,6 +76,29 @@ pub fn enable_caches() {
     }
 }
 
+/// Clean D-cache lines covering [addr, addr+len) to DRAM (DCCMVAC).
+/// Steps 32 bytes: the smallest ARMv7-A line, safe on any actual size.
+pub fn dcache_clean(addr: usize, len: usize) {
+    let mut a = addr & !31;
+    while a < addr + len {
+        unsafe { asm!("mcr p15, 0, {}, c7, c10, 1", in(reg) a) };
+        a += 32;
+    }
+    unsafe { asm!("dsb") };
+}
+
+/// Invalidate D-cache lines covering [addr, addr+len) (DCIMVAC): the
+/// next read comes from DRAM. Any dirty local write in range is LOST;
+/// callers own that contract.
+pub fn dcache_invalidate(addr: usize, len: usize) {
+    let mut a = addr & !31;
+    while a < addr + len {
+        unsafe { asm!("mcr p15, 0, {}, c7, c6, 1", in(reg) a) };
+        a += 32;
+    }
+    unsafe { asm!("dsb") };
+}
+
 /// Bring up the GIC and the generic timer at [`timer::TICK_HZ`].
 pub fn init_irqs_and_timer(gicd: usize, gicc: usize) {
     GICD.store(gicd, Ordering::Relaxed);
