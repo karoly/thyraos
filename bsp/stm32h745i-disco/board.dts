@@ -119,6 +119,9 @@
      * the log ring, then the region handed to applications as
      * BootInfo::shared_ipc. */
     constants-usize {
+        /* Flash bank 2: the M4 image's home and vector base (bank 1
+         * holds the M7's; the two are flashed as one combined image). */
+        M4_IMAGE_ADDR = <0x08100000>;
         LOG_RING_OFF = <0x0000>;
         APP_IPC_OFF = <0x1800>;
         /* Within the app IPC region: the M4 boot gate. The M4 image

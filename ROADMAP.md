@@ -219,6 +219,18 @@ built. Ends with SMP ThyraOS on the board that started this project.
 Every driver lands with a shell command or demo that proves it on
 silicon, same as the first nine.
 
+## Parked: mechanism registry for secondary-core images
+
+The DISCO and pico m4 images share their boilerplate half (BootInfo,
+heartbeat, restart-to-vector-base) but differ IN KIND on console
+transport (coherent ByteRing vs non-coherent NcRing), boot gate
+(shared-memory word vs SRC-held reset) and doorbell (EXTI vs MU,
+pending). Collapsing them needs compatible-string mechanism binding
+(`console = "thyra,ncring"` selecting among implemented transports),
+which is premature with two instances. TRIGGER: the third secondary
+core (T3 SMP siblings, the Duo S little C906, or the pico's second
+A7); the two current m4 mains become its first test beds.
+
 ## Completed milestones (history)
 
 - [x] M0 to M1: workspace; UART hello on QEMU aarch64 + riscv64

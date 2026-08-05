@@ -81,8 +81,8 @@ use thyra_examples::spawn_all;
 #[cfg(not(any(feature = "application", feature = "examples")))]
 compile_error!("build through `cargo xtask` (or enable the `app` feature)");
 
-/// Flash bank 2: this image's vector table.
-const VECTOR_BASE: usize = 0x0810_0000;
+/// Flash bank 2 (from the tree): this image's vector table.
+const VECTOR_BASE: usize = board::M4_IMAGE_ADDR;
 
 /// The boot gate: the M7 owns whether this core runs. `reboot` on this
 /// kernel (and the peer's `core stop`) comes back through here, so a

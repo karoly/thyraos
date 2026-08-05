@@ -19,8 +19,9 @@ use board_current as board;
 use thyra_drivers::ncring::NcRing;
 use thyra_kernel::BootInfo;
 
-/// Measured via heartbeat cadence against the host clock (module doc).
-const CPU_HZ: u32 = 240_000_000;
+/// From the tree's core table (the measured 240 MHz lives in
+/// board.dts, stated once): the M4 row by its symbolic id.
+const CPU_HZ: u32 = board::CPUS[board::cpu::M4 as usize].mhz * 1_000_000;
 
 static RING: NcRing = unsafe { NcRing::at(board::M4_LOG_RING) };
 
