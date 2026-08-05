@@ -257,6 +257,9 @@ const ATTR_NORMAL: u64 = 1; // Write-Back, Read/Write-Allocate
 /// # Safety
 /// Call once, early in `kmain`, before any atomic read-modify-write.
 pub fn init_mmu(dram_base: usize, dram_len: usize) {
+    // Before anything can fault: the sync-fault vector switches SP to
+    // this, and a zero here turns any fault into a silent reboot loop.
+    fault_stack_init(0);
     unsafe {
         let table = &mut *core::ptr::addr_of_mut!(L1);
         for (i, e) in table.0.iter_mut().enumerate() {
@@ -367,9 +370,11 @@ unsafe fn set_page(va: usize, mapped: bool) -> bool {
 }
 
 /// Arm an unmapped guard page at a task stack's base.
-pub fn protect_stack(slot: usize, base: *mut u8) {
+pub fn protect_stack(slot: usize, base: *mut u8, len: usize) {
     let va = base as usize;
-    if slot == 0 || slot >= GUARD_VA.len() || va % PAGE != 0 {
+    // A guard must sit BELOW live stack, never over it: a stack of one
+    // page or less would be entirely inside its own guard.
+    if slot == 0 || slot >= GUARD_VA.len() || va % PAGE != 0 || len < 2 * PAGE {
         return;
     }
     unsafe {
@@ -403,6 +408,7 @@ pub fn unprotect_range(addr: usize, len: usize) {
 /// still needs faults to report themselves, otherwise the first bug is a
 /// silent hang with no evidence. Call this first in `kmain`.
 pub fn init_cpu() {
+    fault_stack_init(thyra_kernel::sched::core_id());
     extern "C" {
         static _vector_table: u8;
     }
@@ -648,6 +654,49 @@ const VECTOR_NAMES: [&str; 16] = [
     "lower-EL/a64 sync", "lower-EL/a64 irq", "lower-EL/a64 fiq", "lower-EL/a64 serror",
     "lower-EL/a32 sync", "lower-EL/a32 irq", "lower-EL/a32 fiq", "lower-EL/a32 serror",
 ];
+
+#[no_mangle]
+/// Stack the synchronous-fault handler runs on, one per core: the
+/// faulting thread's own stack may be exactly what went wrong.
+#[repr(align(16))]
+struct FaultStack([u8; 4096 * MAX_CORES_A64]);
+const MAX_CORES_A64: usize = 4;
+static mut FAULT_STACK: FaultStack = FaultStack([0; 4096 * MAX_CORES_A64]);
+/// Top of core 0's fault stack, read by the vector stub. Secondaries
+/// re-point it at their own slot when they come up.
+#[no_mangle]
+static mut _THYRA_FAULT_STACK_TOP: usize = 0;
+
+/// Point this core's fault handling at its own stack slot.
+fn fault_stack_init(core: usize) {
+    unsafe {
+        let base = core::ptr::addr_of_mut!(FAULT_STACK) as usize;
+        let top = base + 4096 * (core.min(MAX_CORES_A64 - 1) + 1);
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(_THYRA_FAULT_STACK_TOP), top & !15);
+    }
+}
+
+/// Synchronous fault at the current EL. Runs on the fault stack, so a
+/// thread that overflowed into its guard page can be reported and
+/// killed with the rest of the system still running: the same
+/// containment policy as the Cortex-M ports.
+#[no_mangle]
+extern "C" fn aarch64_sync_fault(vector: u64, esr: u64, elr: u64, far: u64) -> ! {
+    kprintln!(
+        "\n{} in thread '{}': esr {esr:#010x} (ec {:#04x}), elr {elr:#x}, far {far:#x}",
+        if thyra_kernel::sched::current_is_idle() { "FATAL FAULT" } else { "FAULT" },
+        thyra_kernel::sched::current_name(),
+        esr >> 26
+    );
+    let _ = vector;
+    if thyra_kernel::sched::current_is_idle() {
+        // Nothing to fall back to.
+        crate::park()
+    }
+    // Kill the offending thread and run someone else. This never
+    // returns: the dying thread's registers are abandoned with it.
+    thyra_kernel::sched::fault_exit_current()
+}
 
 #[no_mangle]
 extern "C" fn aarch64_unhandled_exception(vector: u64, esr: u64, elr: u64, far: u64) -> ! {

@@ -80,7 +80,7 @@ pub struct ArchApi {
     pub core_id: fn() -> usize,
     /// Arm a hardware no-access guard at a task stack's base (MPU on
     /// Cortex-M; no-op until MMU support on the A-class/RISC-V ports).
-    pub protect_stack: fn(slot: usize, base: *mut u8),
+    pub protect_stack: fn(slot: usize, base: *mut u8, len: usize),
     /// Disarm slot's stack guard: a freed slot's memory may be reused
     /// for anything (the app pool hands blocks back), and a stale
     /// guard over it faults innocent threads. Found on the XMC: the
@@ -409,7 +409,7 @@ pub unsafe fn spawn_raw(
             .find(|&i| pool[i].state == State::Free)
             .ok_or(SpawnError::NoFreeSlot)?;
         let top = ((stack as usize + stack_len) & !15) as *mut u8;
-        (api.protect_stack)(slot, stack);
+        (api.protect_stack)(slot, stack, stack_len);
         pool[slot] = Tcb {
             name,
             sp: (api.init_stack)(top, thread_trampoline, slot),
@@ -553,6 +553,33 @@ pub fn exit() -> ! {
     });
     // Deferred-switch arches pass through here for a few instructions
     // until the pended switch fires; direct-switch arches never do.
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Kill the thread that just faulted and run someone else. Called from
+/// an arch fault handler on a dedicated stack, so the dying thread's
+/// own stack (which may be exactly what went wrong) is not touched:
+/// its registers are abandoned with it, joiners wake, and the slot is
+/// reapable. Never returns.
+pub fn fault_exit_current() -> ! {
+    with_irqs_off(|| unsafe {
+        let cur = current_idx();
+        let joiners = tcb(cur).join_waiters;
+        tcb(cur).join_waiters = 0;
+        for i in 0..MAX_THREADS {
+            if joiners & (1 << i) != 0 {
+                tcb(i).state = State::Ready;
+            }
+        }
+        // A faulted thread may well have died holding a lock; the
+        // system keeps running either way, which is the point.
+        tcb(cur).held_locks = 0;
+        tcb(cur).state = State::Exited;
+        schedule_locked();
+    });
+    // The switch above does not come back to this stack.
     loop {
         core::hint::spin_loop();
     }

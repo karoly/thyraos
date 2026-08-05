@@ -228,7 +228,7 @@ pub unsafe fn context_switch(save: *mut *mut u8, load: *mut u8) {
 }
 
 /// No MPU/MMU protection wired yet on this port.
-pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
 pub fn unprotect_stack(_slot: usize) {}
 pub fn unprotect_range(_addr: usize, _len: usize) {}
 

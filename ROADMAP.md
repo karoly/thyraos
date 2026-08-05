@@ -255,7 +255,20 @@ Remaining M7 items, each with the evidence that decided it
   stack overflow now faults instead of corrupting the neighbour, the
   MMU counterpart of the Cortex-M MPU guards. Verified in QEMU: the
   suite's overflow case reaches the guard.
-  REMAINING: fault RECOVERY. An EL1 exception runs on the stack that
+  REMAINING: a guard hit that REPORTS. The guard pages are armed
+  (verified: 26 of them at page-aligned VAs, and stacks shorter than
+  two pages are correctly left unguarded so a guard never covers live
+  stack). A dedicated per-core fault stack and `sched::fault_exit_current`
+  are in place, and the sync-fault vector switches SP to that stack
+  before saving anything (AArch64 exception entry touches no stack, so
+  this is legal and is the same trick armv7em uses). Yet an overflow
+  into a guard page still hangs with no report. Two candidates, one
+  probe away from being separated: either the unmapping is not taking
+  effect (TLB maintenance for the guard page under VHE) or the fault
+  path loops before printing. NEXT PROBE: a shell command that reads a
+  known-guarded address deliberately: a fault report means unmapping
+  works and the suite case's path is at fault; no fault means the
+  unmapping is the problem. Superseded earlier note: An EL1 exception runs on the stack that
   just overflowed, so the handler cannot kill just the offending
   thread the way armv7em does. The fix is the standard split: threads
   on SP_EL0, exceptions on SP_EL1 (context switch saves/restores

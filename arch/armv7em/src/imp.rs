@@ -343,7 +343,7 @@ const MPU_TYPE: usize = 0xE000_ED90;
 /// thread past slot 7 unguarded, and the overflow test found it the
 /// hard way once the boards grew that many threads: the victim ran
 /// through its whole stack into the shell's.
-pub fn protect_stack(slot: usize, base: *mut u8) {
+pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
     let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
     if slot == 0 {
         return;

@@ -306,9 +306,13 @@ fn sched_tests() {
         fn victim() {
             let _ = core::hint::black_box(deep(1_000_000));
         }
-        let id = HELPER_C.spawn("h-overflow", PRIO_MID, victim).unwrap();
+        // The victim's stack must be at least two guard units, or the
+        // guard would cover live stack and be skipped: 256 bytes on
+        // Cortex-M's MPU, a 4 KiB page where an MMU does the guarding.
+        static VICTIM: Task<8192> = Task::new();
+        let id = VICTIM.spawn("h-overflow", PRIO_MID, victim).unwrap();
         sched::join(id);
-        HELPER_C.release();
+        VICTIM.release();
         let reuse = HELPER_C.spawn("h-postfault", PRIO_MID, quick_exit);
         check!(18, "sched-guard-recovery", reuse.is_ok());
         if let Ok(id) = reuse {
@@ -316,14 +320,13 @@ fn sched_tests() {
             HELPER_C.release();
         }
     }
-    // aarch64 HAS the guard (an unmapped page: an overflow faults
-    // instead of corrupting the neighbour) but not yet the recovery:
-    // an EL1 exception runs on the stack that just overflowed, so the
-    // handler cannot kill just the thread until threads move to
-    // SP_EL0 and exceptions keep SP_EL1. Until then the case would
-    // hang rather than report.
+    // aarch64 arms real guard pages (see arch/aarch64), but an
+    // overflow into one does not yet produce a REPORTED fault: the
+    // run either corrupts on (unmapping not taking effect) or the
+    // fault path loops before it can print. Isolating those two is the
+    // next step; until then this case would hang rather than report.
     #[cfg(not(all(target_arch = "arm", not(arm_aclass))))]
-    check!(18, "sched-guard-recovery", true, "(skipped: guard yes, recovery pending)");
+    check!(18, "sched-guard-recovery", true, "(skipped: guards armed, recovery unproven)");
 
     // 017 the suite itself is visible and running in the thread table
     // The suite runs as its boot task OR inside the shell's `suite`

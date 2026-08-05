@@ -37,7 +37,7 @@ mod stub {
     pub fn init_cpu(_vector_table: usize) {}
     pub fn irq_register(_irq: usize, _handler: fn()) {}
     pub fn irq_enable(_irq: usize) {}
-    pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+    pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
     pub fn unprotect_stack(_slot: usize) {}
     pub fn unprotect_range(_addr: usize, _len: usize) {}
     pub fn dcache_clean(_addr: usize, _len: usize) {}

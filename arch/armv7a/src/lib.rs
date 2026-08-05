@@ -29,7 +29,7 @@ mod stub {
         0
     }
     pub fn irq_restore(_flags: usize) {}
-    pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+    pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
     pub fn unprotect_stack(_slot: usize) {}
     pub fn unprotect_range(_addr: usize, _len: usize) {}
     pub unsafe fn init_stack(

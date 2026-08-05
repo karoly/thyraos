@@ -24,7 +24,7 @@ _vector_table:
     ventry  _unh_1              // current EL, SP0: IRQ
     ventry  _unh_2              // current EL, SP0: FIQ
     ventry  _unh_3              // current EL, SP0: SError
-    ventry  _unh_4              // current EL, SPx: sync (kernel fault)
+    ventry  _sync_spx           // current EL, SPx: sync (fault recovery)
     ventry  _irq_spx            // current EL, SPx: IRQ
     ventry  _fiq_spx            // current EL, SPx: FIQ (GIC Group 0)
     ventry  _unh_7              // current EL, SPx: SError
@@ -37,8 +37,25 @@ _vector_table:
     ventry  _unh_14             // lower EL, aarch32: FIQ
     ventry  _unh_15             // lower EL, aarch32: SError
 
+// Synchronous faults (a stack overflow hitting its MMU guard page, a
+// bad access, an undefined instruction). AArch64 exception ENTRY uses
+// no stack at all (ELR/SPSR go to system registers), so the handler is
+// free to move SP to a dedicated fault stack BEFORE saving anything:
+// that is what lets a thread which just overflowed its stack be
+// reported and killed instead of faulting again inside the handler.
+// The Rust side does not return for a thread fault; it schedules away.
+_sync_spx:
+    ldr     x0, =_THYRA_FAULT_STACK_TOP
+    ldr     x0, [x0]
+    mov     sp, x0
+    mov     x0, #4
+    mrs     x1, esr_el1
+    mrs     x2, elr_el1
+    mrs     x3, far_el1
+    b       aarch64_sync_fault
+
 // Full-context interrupt path: save x0-x30 + ELR/SPSR (272-byte frame),
-// call the Rust handler, restore, eret. Instantiated twice — IRQ carries
+// call the Rust handler, restore, eret. Instantiated twice: IRQ carries
 // Group 1 interrupts, FIQ carries Group 0.
 .macro exc_path name, handler
 \name:

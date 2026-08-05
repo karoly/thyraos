@@ -39,7 +39,7 @@ mod stub {
 pub use stub::*;
 
 /// Stack-guard hook: no hardware watchpoint/MMU wiring yet on this arch.
-pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
     pub fn unprotect_stack(_slot: usize) {}
 pub fn unprotect_range(_addr: usize, _len: usize) {}
 
