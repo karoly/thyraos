@@ -116,7 +116,7 @@ fn active_exception() -> usize {
 pub const NUM_IRQS: usize = 112;
 
 /// NVIC interrupt slots (exceptions 16..). Every slot funnels into
-/// [`irq_dispatch`], which reads the active number from IPSR — no per-IRQ
+/// [`irq_dispatch`], which reads the active number from IPSR; no per-IRQ
 /// assembly stubs needed.
 #[link_section = ".vector_table.interrupts"]
 #[export_name = "_irq_vectors"]
@@ -163,7 +163,7 @@ unsafe extern "C" fn irq_dispatch() {
         // (the peripheral still asserts), so report it and mask the line:
         // one diagnostic beats a livelock, and the rest of the system
         // keeps running.
-        kprintln!("\nspurious IRQ {irq} with no handler — masking that line");
+        kprintln!("\nspurious IRQ {irq} with no handler; masking that line");
         write_volatile(
             (NVIC_ICER + 4 * (irq / 32)) as *mut u32,
             1 << (irq % 32),
@@ -174,7 +174,7 @@ unsafe extern "C" fn irq_dispatch() {
 }
 
 /// Default handler for any vector without a dedicated one. Reports what
-/// fired — a silent `loop {}` here costs hours of debugging, as the
+/// fired; a silent `loop {}` here costs hours of debugging, as the
 /// UsageFault that had no handler proved.
 unsafe extern "C" fn unhandled() {
     let n = active_exception();
@@ -344,7 +344,7 @@ pub fn protect_stack(slot: usize, base: *mut u8) {
         write_volatile(MPU_RNR as *mut u32, slot as u32);
         write_volatile(MPU_RBAR as *mut u32, base as u32 & !255);
         // ENABLE | SIZE=7 (2^8 = 256 B) | AP=000 (no access, even
-        // privileged) | XN — any touch inside the guard traps, and the
+        // privileged) | XN: any touch inside the guard traps, and the
         // guard is wider than any plausible single stack frame so an
         // overflow can't stride across it into the neighbor below.
         write_volatile(MPU_RASR as *mut u32, 1 | (7 << 1) | (1 << 28));
@@ -366,12 +366,12 @@ pub fn protect_stack(slot: usize, base: *mut u8) {
 // the faulting instruction. The thread dies cleanly (joiners wake, slot
 // reapable); everything else keeps running.
 // Fault entry shims. Crucial detail: MSP may point into (or below) a
-// no-access guard region when a stack overflow faults — if the handler
+// no-access guard region when a stack overflow faults; if the handler
 // itself pushed there, the core would LOCK UP. So the very first thing is
 // to move MSP onto a dedicated handler stack; only then run Rust. The
 // handler returns the MSP to resume with (a fabricated frame that lands
 // the dying thread in the kernel's exit path on a second, separate
-// stack); unrecoverable cases never return. EXC_RETURN rides in r4 — the
+// stack); unrecoverable cases never return. EXC_RETURN rides in r4; the
 // interrupted thread is being killed, so clobbering its r4 is fine.
 global_asm!(
     r#"
@@ -428,7 +428,7 @@ extern "C" {
 }
 
 /// Stack the fault handlers execute on (MSP is retargeted here before any
-/// handler code pushes — the faulting thread's SP may be unusable).
+/// handler code pushes; the faulting thread's SP may be unusable).
 #[repr(align(8))]
 struct HandlerStack(#[allow(dead_code)] [u8; 1024]);
 #[no_mangle]
@@ -489,7 +489,7 @@ unsafe fn fault_common(kind: &str) -> u32 {
     }
 
     kprintln!(
-        "\n{kind} in thread '{}': cfsr {cfsr:#010x}, mmfar {mmfar:#010x} — terminating thread",
+        "\n{kind} in thread '{}': cfsr {cfsr:#010x}, mmfar {mmfar:#010x}: terminating thread",
         thyra_kernel::sched::current_name()
     );
     write_volatile(SCB_CFSR as *mut u32, cfsr); // W1C

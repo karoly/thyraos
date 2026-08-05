@@ -88,12 +88,46 @@ pub fn reboot() -> ! {
 pub fn restart(vector_base: usize) -> ! {
     #[cfg(target_arch = "arm")]
     unsafe {
+        // "As if freshly reset" is a promise about peripheral state too.
+        // Both halves were learned on silicon:
+        // - The previous life's MPU stack guards fault the fresh
+        //   startup's .bss/.data writes (DACCVIOL exactly on a guard).
+        // - A doorbell IRQ latched while parked fires before the fresh
+        //   kernel registers its handler; the spurious-IRQ path then
+        //   masks the line and every later cross-core wakeup is lost.
+        core::arch::asm!("cpsid i");
+        const MPU_CTRL: *mut u32 = 0xE000_ED94 as *mut u32;
+        const SYST_CSR: *mut u32 = 0xE000_E010 as *mut u32;
+        const SCB_ICSR: *mut u32 = 0xE000_ED04 as *mut u32;
+        const NVIC_ICER: usize = 0xE000_E180;
+        const NVIC_ICPR: usize = 0xE000_E280;
+        core::ptr::write_volatile(MPU_CTRL, 0);
+        core::ptr::write_volatile(SYST_CSR, 0);
+        for i in 0..8 {
+            core::ptr::write_volatile((NVIC_ICER + 4 * i) as *mut u32, 0xFFFF_FFFF);
+            core::ptr::write_volatile((NVIC_ICPR + 4 * i) as *mut u32, 0xFFFF_FFFF);
+        }
+        // Pending SYSTEM exceptions are not in the NVIC: a stale PendSV
+        // would run the context-switch handler the instant the fresh
+        // kernel enables interrupts, before a scheduler exists.
+        core::ptr::write_volatile(SCB_ICSR, (1 << 27) | (1 << 25)); // PENDSVCLR | PENDSTCLR
+        core::arch::asm!("dsb", "isb");
         let sp = core::ptr::read_volatile(vector_base as *const u32);
         let entry = core::ptr::read_volatile((vector_base + 4) as *const u32);
+        // A real reset enters on MSP, privileged, no FP context. This
+        // restart is called from a THREAD, which runs on PSP: without
+        // CONTROL=0 the fresh boot would keep running on the dead
+        // thread's stack, inside the very .bss it is zeroing.
+        // A real reset also clears PRIMASK; the cold-boot path never
+        // executes a `cpsie` because it never needed one. Safe here:
+        // every interrupt source above is disabled and unpended.
         core::arch::asm!(
-            "cpsid i",
+            "msr control, {zero}",
+            "isb",
             "msr msp, {sp}",
+            "cpsie i",
             "bx {entry}",
+            zero = in(reg) 0u32,
             sp = in(reg) sp,
             entry = in(reg) entry,
             options(noreturn),

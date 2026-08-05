@@ -209,6 +209,9 @@ fn measured_cached() -> u32 {
 #[task(name = "sysq", prio = 3, stack = 4096, on = worker_placement())]
 fn sysq_main(_: usize) {
     let (psq, psr) = ps_channels();
+    // Drop queries that piled up while this kernel was dead; their
+    // askers gave up long ago.
+    while psq.try_recv().is_some() {}
     loop {
         let _ = psq.recv();
         let cpu_hz = measured_cached();
@@ -289,6 +292,10 @@ fn ctl_main(_: usize) {
     let Some((ctlq, ctlr, ctld)) = ctl_channels() else {
         return;
     };
+    // Requests queued while this kernel was dead are history, not
+    // orders: acting on a stale RESTART would loop the core forever.
+    while ctlq.try_recv().is_some() {}
+    while ctld.try_recv().is_some() {}
     loop {
         let rq = ctlq.recv();
         if rq.version != CTL_VERSION {
@@ -400,29 +407,51 @@ thyra_kernel::command!("spawn", "spawn <path>: run a .tapp on the peer core", |a
     {
         return kprintln!("peer control channel not ready");
     }
-    // Name first, then the file, chunked; backpressure comes from the
-    // channel itself.
+    // Name first, then the file, chunked. Backpressure comes from the
+    // channel, but bounded: a peer that stops consuming must never
+    // wedge this shell (learned on silicon, the hard way).
+    fn push(ctld: &crate::comm::CtlDataChan, mut d: CtlData) -> bool {
+        for _ in 0..300 {
+            match ctld.try_send(d) {
+                Ok(()) => return true,
+                Err(back) => d = back,
+            }
+            sched::sleep(1);
+        }
+        false
+    }
     let mut d = CtlData { len: 0, last: 0, data: [0; CTL_CHUNK] };
     let nb = name.as_bytes();
     d.len = nb.len().min(CTL_CHUNK) as u8;
     d.data[..d.len as usize].copy_from_slice(&nb[..d.len as usize]);
-    ctld.send(d);
+    if !push(ctld, d) {
+        return kprintln!("peer is not consuming (is c1 running?)");
+    }
+    let mut stalled = false;
     let streamed = with_volume(path, |vol, inner| {
         vol.read_with(inner, |chunk| {
             for part in chunk.chunks(CTL_CHUNK) {
                 let mut d = CtlData { len: part.len() as u8, last: 0, data: [0; CTL_CHUNK] };
                 d.data[..part.len()].copy_from_slice(part);
-                ctld.send(d);
+                if !push(ctld, d) {
+                    stalled = true;
+                    return false;
+                }
             }
             true
         })
     });
+    if stalled {
+        return kprintln!("peer stopped consuming mid-transfer");
+    }
     match streamed {
         Err(msg) => return kprintln!("{word}: {msg}"),
         Ok(Err(e)) => return kprintln!("{word}: {e:?}"),
         Ok(Ok(_)) => {}
     }
-    ctld.send(CtlData { len: 0, last: 1, data: [0; CTL_CHUNK] });
+    if !push(ctld, CtlData { len: 0, last: 1, data: [0; CTL_CHUNK] }) {
+        return kprintln!("peer stopped consuming mid-transfer");
+    }
     match ctlr.recv_timeout(500) {
         Some(r) if r.status == ST_OK => {
             kprintln!("{name} running on the peer as thread {} (its psall row)", r.value)

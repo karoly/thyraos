@@ -124,12 +124,26 @@ extern "C" fn kmain() -> ! {
         irq_register: thyra_arch_armv7em::irq_register,
         ipc_notify: ring_cm7,
         app_tasks: spawn_all,
-        platform_tasks: no_platform_tasks,
+        platform_tasks,
         sched_api: thyra_arch_armv7em::SCHED_API,
     })
 }
 
-fn no_platform_tasks() {}
+/// Boot-time proof that the scheduler, SysTick and IPC wakeups work on
+/// this (possibly soft-restarted) core: sleep across ticks, then report.
+static HEARTBEAT: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+
+fn heartbeat() {
+    thyra_kernel::kprintln!("cm4: heartbeat task running");
+    let t0 = thyra_kernel::timer::ticks();
+    thyra_kernel::sched::sleep_ms(500);
+    let dt = thyra_kernel::timer::ticks().wrapping_sub(t0);
+    thyra_kernel::kprintln!("cm4: alive (slept 500 ms = {dt} ticks)");
+}
+
+fn platform_tasks() {
+    HEARTBEAT.spawn("heartbeat", 1, heartbeat).unwrap();
+}
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {

@@ -11,7 +11,7 @@ number.
 
 - **Console**: USART3 → ST-LINK V3E virtual COM, **460800 8N1**
   (`picocom -b 460800 /dev/ttyACM0`).
-- **Flash**: `cargo xtask run disco [--example NAME]` — builds both
+- **Flash**: `cargo xtask run disco [--example NAME]` builds both
   images, combines them (bank1 + 0xFF pad + bank2), copies to the
   `DIS_H745XI` mass-storage drive, and verifies the programmer consumed
   the file. Reset: reflash, or the black B2 button.
@@ -20,8 +20,8 @@ number.
   shared SRAM before the boot handshake.
 - **Cross-core**: SRAM3 (`0x3004_0000` CM7 / `0x1004_0000` CM4), MPU-mapped
   non-cacheable; EXTI software lines 0/1 are the doorbells.
-- **Verified pin facts**: LEDs by silkscreen label — `LD6` = PI13,
-  `LD7` = PJ2 — `B1` USER button = PC13 (active high), I2C4 on PD12/PD13
+- **Verified pin facts**: LEDs by silkscreen label (`LD6` = PI13,
+  `LD7` = PJ2), `B1` USER button = PC13 (active high), I2C4 on PD12/PD13
   with WM8994 @0x1a and FT5336 @0x38. From the M5.2 wave: Arduino D5 =
   PA8 = TIM1_CH1 (AF1, the PWM bench pin), PA4 = DAC1_OUT1 =
   ADC1_INP18 (routed nowhere, hence the wireless DAC loopback), eMMC
@@ -29,6 +29,25 @@ number.
   QSPI NOR id path CLK=PF10/AF9, NCS=PG6/AF10, IO0=PD11/AF9,
   IO1=PF9/AF10. Neither LED pin reaches any timer (LTDC only), which
   is why the PWM proof samples PA8 instead of dimming an LED.
+- **Core lifecycle (AMP control)**: the CM4 holds in a boot gate
+  (shared-SRAM slot, offsets in `board.dts`) until the CM7 releases it;
+  `core` / `core stop` / `core start` / `core restart` drive it from the
+  shell. Stopping restarts the peer into the held gate via a soft
+  restart (`armv7em::restart`): jump to the reset vector after undoing
+  everything a real reset would undo. Each item on that list was a
+  silicon-found bug: MPU stack guards fault the fresh .bss zeroing,
+  a doorbell IRQ pending from the old life gets masked as spurious
+  before the handler exists, a stale PendSV would context-switch with
+  no scheduler, thread mode must leave PSP for MSP, and PRIMASK must
+  end clear because the cold-boot path never executes `cpsie`. The
+  `heartbeat` task proves scheduler+SysTick on every CM4 boot.
+- **Peer control channel**: versioned request/reply + data channels in
+  shared SRAM (`comm.rs`): `spawn /mnt/emmc0/<app>` streams a .tapp
+  into the CM4's own loader (it picks the address; the CM7 never knows
+  the peer's memory map), `rkill <id>` kills by `psall` row. Servers
+  drain stale requests at boot so a queued restart cannot loop a fresh
+  kernel; the sender's pushes are bounded so a dead peer cannot wedge
+  the shell.
 - **Storage**: 4 GB Micron eMMC (`sdinfo`/`sdread`), MT25TL01G QSPI
   NOR (`flashid`). There is no µSD slot on this board.
 - **RTC**: the LSE 32.768 kHz crystal is fitted and starts; time
