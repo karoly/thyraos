@@ -1,0 +1,42 @@
+/dts-v1/;
+
+/* QEMU virt, aarch64 flavor. Fixed in practice; once the runtime FDT
+ * parser consumes QEMU's own tree, this becomes the fallback it is
+ * verified against. clock-mhz 0 = emulated, lscore measures. */
+
+/ {
+    model = "QEMU virt (aarch64)";
+
+    cpus {
+        cluster-0 {
+            label = "CPU";
+            core-0 { label = "CPU_0"; arch = "armv8-a"; };
+        };
+    };
+
+    /* PL011, pre-initialized by QEMU (clock informational). */
+    serial@9000000 {
+        compatible = "arm,pl011";
+        reg = <0x09000000 0x1000>;
+        interrupts = <33>;
+        clock-frequency = <24000000>;
+        reg-shift = <0>;
+        thyra,export = "CONSOLE";
+    };
+
+    gicd@8000000 {
+        compatible = "thyra,mmio";
+        reg = <0x08000000 0x10000>;
+        thyra,export = "GICD";
+    };
+    gicc@8010000 {
+        compatible = "thyra,mmio";
+        reg = <0x08010000 0x10000>;
+        thyra,export = "GICC";
+    };
+
+    /* RAM as launched (-m 512M). */
+    memory-map {
+        m-ram { label = "RAM"; kind = "dram"; reg = <0x40000000 0x20000000>; };
+    };
+};

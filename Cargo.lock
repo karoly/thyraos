@@ -27,6 +27,7 @@ dependencies = [
 name = "board-milkv-duos"
 version = "0.1.0"
 dependencies = [
+ "thyra-dtc",
  "thyra-hal",
 ]
 
@@ -42,6 +43,7 @@ dependencies = [
 name = "board-qemu-virt-aarch64"
 version = "0.1.0"
 dependencies = [
+ "thyra-dtc",
  "thyra-hal",
 ]
 
@@ -49,6 +51,7 @@ dependencies = [
 name = "board-qemu-virt-riscv64"
 version = "0.1.0"
 dependencies = [
+ "thyra-dtc",
  "thyra-hal",
 ]
 
@@ -75,6 +78,7 @@ name = "board-xpressreal-t3"
 version = "0.1.0"
 dependencies = [
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-hal",
 ]
 

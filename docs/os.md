@@ -46,9 +46,8 @@ boot contract, multi-core control, and what porting actually costs.
 
 ## Boards and the device tree
 
-Hardware is described **once, as data**: every hardware-verified board
-(the DISCO, the XMC4700, the PICO-PI-IMX7) has a `board.dts` as the
-single source of its wiring, compiled by `dtc/` from the board crate's
+Hardware is described **once, as data**: EVERY board has a `board.dts`
+as the single source of its wiring, compiled by `dtc/` from the board crate's
 `build.rs` into named consts, and also into a real DTB the platform
 hands the kernel, so `/dt` shows the same tree the build consumed. A
 typo'd tree fails the build, never the boot. Even the owned-device
@@ -58,10 +57,11 @@ compiler with identical single-ownership semantics on every board, so
 a dts board crate is two lines (`#![no_std]` and
 `thyra_hal::board_from_dts!()`, its build.rs one call to
 `thyra_dtc::build_board()`) unless the board has something genuinely
-unique to add (a composed constant, say). Pin syntax covers two vendor dialects: STM32
-letter banks (`PB10.7`) and numeric ports (`P3.6`, `P1.5.2`). The
-remaining boards (Duo S, T3) still declare consts by hand and migrate
-the same way.
+unique to add (a composed constant, say). Pin
+dialects: STM32 letter banks (`PB10.7`), numeric ports (`P3.6`,
+`P1.5.2`), and flat GPIO indices (`G62`, the RTD16xx style). The Duo S
+and T3 trees were migrated blind from their hand-written consts and
+await hardware re-verification.
 
 - `hal::dt` is the vendor-neutral vocabulary: `UartNode`, `PinRef`
   (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with

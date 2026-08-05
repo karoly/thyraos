@@ -1,0 +1,94 @@
+/dts-v1/;
+
+/* XpressReal T3 (Realtek RTD1619B, 4x Cortex-A55): the board as data.
+ * Peripheral syscons sit on rbus at 0x9800_0000. Pin syntax: flat-GPIO
+ * dialect, G<index> (82 ISO GPIOs, one controller). */
+
+/ {
+    model = "XpressReal T3";
+    thyra,driver-family = "rtd16xx";
+
+    cpus {
+        cluster-0 {
+            label = "A55";
+            core-0 { label = "A55_0"; arch = "armv8-a"; clock-mhz = <1500>; };
+            core-1 { label = "A55_1"; arch = "armv8-a"; clock-mhz = <1500>; };
+            core-2 { label = "A55_2"; arch = "armv8-a"; clock-mhz = <1500>; };
+            core-3 { label = "A55_3"; arch = "armv8-a"; clock-mhz = <1500>; };
+        };
+    };
+
+    /* UART0 -> 40-pin header pin 8 TX, pin 10 RX, pin 6 GND, 3.3 V,
+     * 460800 8N1. Synopsys DW 16550, 32-bit spacing. */
+    serial@98007800 {
+        compatible = "snps,dw-apb-uart";
+        reg = <0x98007800 0x400>;
+        interrupts = <68>;
+        clock-frequency = <27000000>;
+        reg-shift = <2>;
+        thyra,export = "CONSOLE";
+    };
+
+    /* GICv3: distributor, and one 128 KiB redistributor frame pair per
+     * core at GICR + N * 0x20000. */
+    gicd@ff100000 {
+        compatible = "thyra,mmio";
+        reg = <0xff100000 0x10000>;
+        thyra,export = "GICD";
+    };
+    gicr@ff140000 {
+        compatible = "thyra,mmio";
+        reg = <0xff140000 0x80000>;
+        thyra,export = "GICR";
+    };
+
+    /* SCPU wrapper syscon; the thermal sensor lives at +0xb00. */
+    syscon@9801d000 {
+        compatible = "thyra,mmio";
+        reg = <0x9801d000 0x1000>;
+        thyra,export = "SCPU_WRAPPER";
+    };
+    thermal@9801db00 {
+        compatible = "thyra,mmio";
+        reg = <0x9801db00 0x100>;
+        thyra,export = "THERMAL";
+    };
+
+    /* ISO GPIO: 82 pins in three banks of 32, at iso + 0x100. */
+    gpio@98007100 {
+        compatible = "thyra,mmio";
+        reg = <0x98007100 0x100>;
+        thyra,export = "GPIO";
+    };
+
+    /* Silkscreen labels. LED2 is ACTIVE-LOW on the board (verified):
+     * the vendor tree marks the SSD_LED net active-high, but that net
+     * drives the LED through an inverting transistor stage (Q4). The
+     * button is pressed-low (bias-pull-up, switch to ground). */
+    leds {
+        led-0 { label = "LED1"; gpios = "G62"; };
+        led-1 { label = "LED2"; gpios = "G47"; active-low; };
+    };
+
+    buttons {
+        button-0 { label = "User_KEY"; gpios = "G26"; active-low; };
+    };
+
+    /* 2 GiB LPDDR4 in two channels at different rates (2666/3201);
+     * banks carved from ~4 GiB of address space per bdinfo, channel
+     * attribution not exposed, hence one rate string. */
+    memory-map {
+        m-dram0 { label = "DRAM0"; kind = "dram"; reg = <0x00040000 0x7ffc0000>; speed = "LPDDR4-2666/3201"; };
+        m-dram1 { label = "DRAM1"; kind = "dram"; reg = <0x80020000 0x080e0000>; speed = "LPDDR4-2666/3201"; };
+        m-dram2 { label = "DRAM2"; kind = "dram"; reg = <0x8a100000 0x0defc000>; speed = "LPDDR4-2666/3201"; };
+        m-dram3 { label = "DRAM3"; kind = "dram"; reg = <0x98200000 0x00df0000>; speed = "LPDDR4-2666/3201"; };
+        m-dram4 { label = "DRAM4"; kind = "dram"; reg = <0x99000000 0x07000000>; speed = "LPDDR4-2666/3201"; };
+        m-dram5 { label = "DRAM5"; kind = "dram"; reg = <0xa0200000 0x5ee00000>; speed = "LPDDR4-2666/3201"; };
+    };
+
+    constants-usize {
+        /* Chainload entry: clear of U-Boot's relocation at 0x03f6_0000
+         * and its stack/FDT/page tables from 0x7f13_xxxx up. */
+        LOAD_ADDR = <0x10000000>;
+    };
+};

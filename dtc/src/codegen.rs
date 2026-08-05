@@ -41,9 +41,19 @@ fn err(msg: impl Into<String>) -> CodegenError {
 /// "PB10.7" → PinRef literal text.
 fn pin_ref(spec: &str) -> Result<String, CodegenError> {
     let spec = spec.trim();
+    // Flat-GPIO dialect: `G62` is controller-wide index 62 (port 0),
+    // the RTD16xx style; indices may exceed a port's 16 lines.
+    if let Some(idx) = spec.strip_prefix('G') {
+        let pin: u8 = idx
+            .parse()
+            .map_err(|_| err(format!("pin '{spec}': bad flat index")))?;
+        return Ok(format!(
+            "thyra_hal::dt::PinRef {{ port: 0, pin: {pin}, af: 0 }}"
+        ));
+    }
     let rest = spec
         .strip_prefix('P')
-        .ok_or_else(|| err(format!("pin '{spec}': expected P<bank><line>[.<af>]")))?;
+        .ok_or_else(|| err(format!("pin '{spec}': expected P<bank><line>[.<af>] or G<index>")))?;
     let first = rest
         .chars()
         .next()
@@ -132,6 +142,7 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
             "constants-u32" => gen_consts(node, &mut out, "u32")?,
             "constants-usize" => gen_consts(node, &mut out, "usize")?,
             "constants-u8" => gen_consts(node, &mut out, "u8")?,
+            "constants-u64" => gen_consts(node, &mut out, "u64")?,
             _ => gen_device(node, &mut out)?,
         }
     }
