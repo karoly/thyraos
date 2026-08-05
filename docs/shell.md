@@ -31,12 +31,11 @@ shell walks the section. `help` lists everything present in the image.
 | command | does |
 | --- | --- |
 | `help` | list every command in this image |
-| `ps` / `stacks` | thread table / per-thread stack high-water marks |
+| `ps` / `stacks` | thread table (every reachable core on AMP boards) / per-thread stack high-water marks |
 | `uptime`, `ticks` | time since boot |
 | `lscore` / `lsmem` | cores (with **measured** clock, peers probed live) / memory map |
-| `kill <id>` | terminate a thread (idle is protected) |
+| `kill [cN] <id>` | terminate a thread, on this core or a peer (ids from `ps`; idle is protected) |
 | `reboot` | reset via the platform hook (on an AMP secondary: restart just that core's image) |
-| `overflow` | sacrificial thread overflows its stack into the MPU guard; the kernel survives |
 | `heartbeat`, `echo` | tick liveness, argument echo |
 
 ## The path tree (examples shell)
@@ -59,11 +58,9 @@ core with cluster, load, and thread table.
 
 | command | does |
 | --- | --- |
-| `psall` | thread tables of every core (peers answer over shared-memory channels) |
 | `connect` | interactive shell ON the peer core (`exit` or ctrl-d returns) |
 | `core [start\|stop\|restart]` | peer-core lifecycle (DISCO: CM4 via the boot gate; pico: M4 via the SRC) |
 | `spawn /mnt/<vol>/<app>` | run a loadable app ON the peer (streamed to its loader) |
-| `rkill <id>` | kill a peer thread by its `psall` row |
 | `prime <n>` | ask the worker core to compute (round-trip demo) |
 
 ## Validation and measurement
@@ -73,7 +70,7 @@ core with cluster, load, and thread table.
 | `suite` | run all 64 validation cases (see [testing.md](testing.md)); `suite soak` runs a 60 s soak |
 | `memlat <hex-addr> <hex-len>` | dependent-read memory latency in cycles per access (writes to the region) |
 | `ptest` | quick self-test of every kernel primitive |
-| `app` / `apprun` | ABI-table proof app / run an embedded loadable app |
+| `app` | run the linked-in ABI-table proof app |
 
 ## Driver benches (per board)
 

@@ -25,7 +25,7 @@ boot contract, multi-core control, and what porting actually costs.
   stack (a guard-hit SP could lock the core otherwise) and recover by
   rewriting the faulting thread's stacked PC into the thread-exit path;
   the offender dies reported and reaped, everything else keeps running.
-  Try `overflow` in the shell.
+  The validation suite's guard-recovery case proves it on every run.
 - **Cross-core contract**: everything inter-core (log ring, channels,
   doorbells, the remote shell) bottoms out on some mutually addressable
   RAM. Single-kernel targets degrade gracefully at runtime (peer features
@@ -112,7 +112,7 @@ tree, and the console core can do to a peer what it can do to itself:
   peer can never wedge the console.
 - **Remote spawn**: `spawn /mnt/<vol>/<app>` streams a loadable app over the
   channel into the peer's own loader (the peer picks the address; the
-  sender never knows its memory map). `rkill <id>` kills by `psall` row.
+  sender never knows its memory map); `kill c1 <id>` reaches it there.
 
 ## Porting notes (what a new vendor actually costs)
 

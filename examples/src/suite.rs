@@ -290,6 +290,35 @@ fn sched_tests() {
         HELPER_C.release();
     }
 
+    // 018 MPU stack-guard recovery (formerly the `overflow` command):
+    // a sacrificial thread recurses into its guard; the fault handler
+    // kills it, join returns, the slot recycles, nothing else notices.
+    #[cfg(all(target_arch = "arm", not(arm_aclass)))]
+    {
+        fn deep(n: u32) -> u32 {
+            let pad = core::hint::black_box([n; 24]);
+            if n == 0 {
+                pad[0]
+            } else {
+                pad[0].wrapping_add(deep(n - 1))
+            }
+        }
+        fn victim() {
+            let _ = core::hint::black_box(deep(1_000_000));
+        }
+        let id = HELPER_C.spawn("h-overflow", PRIO_MID, victim).unwrap();
+        sched::join(id);
+        HELPER_C.release();
+        let reuse = HELPER_C.spawn("h-postfault", PRIO_MID, quick_exit);
+        check!(18, "sched-guard-recovery", reuse.is_ok());
+        if let Ok(id) = reuse {
+            sched::join(id);
+            HELPER_C.release();
+        }
+    }
+    #[cfg(not(all(target_arch = "arm", not(arm_aclass))))]
+    check!(18, "sched-guard-recovery", true, "(skipped: no MPU stack guards here)");
+
     // 017 the suite itself is visible and running in the thread table
     // The suite runs as its boot task OR inside the shell's `suite`
     // command; both are legitimate hosts.
@@ -1306,6 +1335,51 @@ fn soak_tests() {
     soak_run(5, 110);
 }
 
+// ---- app loader ------------------------------------------------------------
+
+/// The embedded hello app (the same bytes every image carries for the
+/// DISCO's mkfs): the loader's contract test rides on it.
+static HELLO_APP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
+
+fn loader_tests() {
+    // 019 load, run, kill, reap, reload: the full lifecycle twice, so
+    // block recycling is proven, with awkward chunk sizes on purpose.
+    for round in 0..2 {
+        let mut ld = thyra_kernel::loader::Loader::new();
+        let mut ferr = None;
+        for chunk in HELLO_APP.chunks(97) {
+            if let Err(e) = ld.feed(chunk) {
+                ferr = Some(e);
+                break;
+            }
+        }
+        if let Some(e) = ferr {
+            return check!(19, "loader-lifecycle", false, "feed failed {e:?} (round {round})");
+        }
+        match ld.finish("h-app", 3) {
+            Err(e) => return check!(19, "loader-lifecycle", false, "finish {e:?} (round {round})"),
+            Ok(tid) => {
+                sched::sleep(5); // let it reach its steady state
+                if sched::kill(tid).is_err() {
+                    return check!(19, "loader-lifecycle", false, "kill refused (round {round})");
+                }
+                sched::sleep(1);
+                if thyra_kernel::loader::reap() == 0 {
+                    return check!(19, "loader-lifecycle", false, "nothing reaped (round {round})");
+                }
+            }
+        }
+    }
+    check!(19, "loader-lifecycle", daemon_note(HELLO_APP));
+}
+
+/// The embedded app must self-describe as a daemon for this test's
+/// kill-based teardown to be fair; true today, asserted so a future
+/// hello change fails loudly here instead of wedging the suite.
+fn daemon_note(blob: &[u8]) -> bool {
+    blob.len() > 36 && blob[32] & 1 == 1
+}
+
 // ---- memory latency probe --------------------------------------------------
 
 thyra_kernel::command!("memlat", "memlat <hex-addr> <hex-len>: dependent-read cyc/access", |args| {
@@ -1384,6 +1458,7 @@ fn run_all() {
     pool_tests();
     swtimer_tests();
     api_tests();
+    loader_tests();
     timing_tests();
     soak_tests();
 

@@ -1,5 +1,5 @@
 //! The kernel shell (feature `thyra-kernel/shell`) plus this example's
-//! value-added commands: cross-core `psall`, `prime` computed by the
+//! value-added commands: the cross-core `ps` view, `prime` computed by the
 //! worker core, and the STM32H7 driver test bench (`temp`, `now`,
 //! `i2cscan`, `crc`, `dmatest`).
 //!
@@ -46,6 +46,9 @@ fn chan_init(_: usize) {
     thyra_kernel::shell::set_peer_probe(probe_peer);
     // Apps see peer thread tables through the same query protocol.
     thyra_kernel::api::set_peer_table_hook(peer_table_hook);
+    // `ps` shows every reachable core; `kill cN <id>` reaches peers.
+    thyra_kernel::shell::set_ps_all(ps_all);
+    thyra_kernel::shell::set_peer_kill(peer_kill);
 }
 
 /// The ps channels are one producer/consumer pair, but their client
@@ -55,7 +58,7 @@ fn chan_init(_: usize) {
 static PS_CLIENT: thyra_kernel::sync::Mutex<()> = thyra_kernel::sync::Mutex::new(());
 
 /// Ask the peer for its thread table and report only whether it
-/// answered: `lscore`'s evidence, gathered the way `psall` gathers its
+/// answered: `lscore`'s evidence, gathered the way `ps` gathers its
 /// rows. Only the console core owns the query direction.
 fn probe_peer(_core: u8) -> Option<thyra_kernel::shell::PeerState> {
     use thyra_kernel::shell::PeerState;
@@ -73,7 +76,7 @@ fn probe_peer(_core: u8) -> Option<thyra_kernel::shell::PeerState> {
         None => Some(PeerState::Silent),
         Some(mut e) => {
             let measured_hz = e.cpu_hz;
-            // Drain the full response so the next psall starts clean.
+            // Drain the full response so the next query starts clean.
             while e.last == 0 {
                 match psr.recv_timeout(100) {
                     Some(next) => e = next,
@@ -350,7 +353,8 @@ fn peer_table_hook(core: u32, slot: u32, out: &mut thyra_api::AbiThreadInfo) -> 
     }
 }
 
-thyra_kernel::command!("psall", "thread table, all cores", |_| {
+/// The every-core thread table, plugged into the kernel's `ps`.
+fn ps_all() {
     kprintln!("  core id name                 state     prio");
     let here = task::current_core();
     sched::threads(|id, name, state, prio, base| {
@@ -383,12 +387,12 @@ thyra_kernel::command!("psall", "thread table, all cores", |_| {
             }
         }
     }
-});
+}
 
 // ---- peer control ----------------------------------------------------------
 // The other half of "all cores under the RTOS": the console core can do
 // to a peer what it can do to itself. Server below, clients (`spawn`,
-// `rkill`; `core` is board policy and lives in the bench) further down.
+// `kill cN`; `core` is board policy and lives in the bench) further down.
 
 /// Serves control requests on the peer core. Exits immediately on
 /// single-kernel systems, freeing its slot.
@@ -573,17 +577,10 @@ thyra_kernel::command!("spawn", "spawn <path>: run a loadable app on the peer co
     }
 });
 
-thyra_kernel::command!("rkill", "rkill <id>: terminate a thread on the peer core", |args| {
-    use crate::comm::*;
-    let Ok(id) = args.trim().parse::<u32>() else {
-        return kprintln!("usage: rkill <id> (ids from psall's c1 rows)");
-    };
-    match ctl_ask(OP_KILL, id) {
-        None => kprintln!("no peer, or it did not answer"),
-        Some(r) if r.status == ST_OK => kprintln!("thread {id} killed on the peer"),
-        Some(_) => kprintln!("peer refused (bad id, or a protected thread)"),
-    }
-});
+/// Peer-kill transport for the kernel's `kill cN <id>` form.
+fn peer_kill(_core: u8, id: u32) -> bool {
+    matches!(ctl_ask(crate::comm::OP_KILL, id), Some(r) if r.status == crate::comm::ST_OK)
+}
 
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
@@ -710,36 +707,9 @@ fn print_prop(data: &[u8]) {
 static HELLO_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
 static TOP_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP_TOP"));
 
-thyra_kernel::command!("apprun", "apprun [top]: load an embedded app (top runs foreground)", |args| {
-    let (blob, name) = match args.trim() {
-        "top" => (TOP_TAPP, "top"),
-        _ => (HELLO_TAPP, "hello"),
-    };
-    let mut ld = thyra_kernel::loader::Loader::new();
-    // Feed in awkward chunk sizes on purpose: the loader must not care.
-    for chunk in blob.chunks(97) {
-        if let Err(e) = ld.feed(chunk) {
-            return kprintln!("load: {e:?}");
-        }
-    }
-    let daemon = ld.is_daemon();
-    match ld.finish(name, 2) {
-        Ok(tid) => {
-            if daemon {
-                sched::sleep_ms(200); // start-up output first, prompt after
-            }
-            kprintln!("loaded {} bytes at a fresh base, thread {}", blob.len(), tid.index());
-            if !daemon {
-                sched::join(tid);
-                thyra_kernel::loader::reap();
-            }
-        }
-        Err(e) => kprintln!("load: {e:?}"),
-    }
-});
 
 /// The command fallback: an unrecognized word is looked up on the
-/// mounted volumes and, if it is a TAPP file, executed: programs on
+/// mounted volumes and, if it is a TAP2 app image, executed: programs on
 /// disk ARE commands. Foreground by default (the app owns the console
 /// until it exits); a trailing `&` backgrounds it. Paths resolve
 /// against the working directory, so `cd /mnt/emmc0` then `top` works.

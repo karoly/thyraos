@@ -15,7 +15,7 @@ bounds, and soak.
 
 ## The harness
 
-`examples/src/suite.rs` (`--example suite`) runs 64 cases at boot and
+`examples/src/suite.rs` (`--example suite`) runs 66 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
@@ -43,7 +43,7 @@ SKIP; the exit code reflects the matrix.
 
 | ids | category |
 | --- | --- |
-| 001..017 | scheduler: spawn/join/kill lifecycle, strict priority, preemption on readying, sleep accuracy, yield sharing, notifications, thread-table exhaustion and recovery |
+| 001..018 | scheduler: spawn/join/kill lifecycle, strict priority, preemption on readying, sleep accuracy, yield sharing, notifications, thread-table exhaustion, MPU guard recovery |
 | 020..026 | semaphores: counts, blocking wakeup, priority-ordered wakeup, token conservation, timed acquire |
 | 030..032 | mutex: contention, and the Mars-Pathfinder priority-inversion scenario with inheritance measured |
 | 040..044 | event flags: any/all, consume-on-wait, timeout, wake-all |
@@ -51,6 +51,7 @@ SKIP; the exit code reflects the matrix.
 | 060..063 | byte rings: order, overflow drop policy, timeout |
 | 070..072 | pools: exact exhaustion, refill on drop |
 | 080..083 | software timers: one-shot, periodic + cancel, monotonicity |
+| 019 | app loader: load, run, kill, reap, reload (block recycling proven) |
 | 090..098 | ABI table: version/size, handle-pool recycling, bad handles, out-of-range indices, core table |
 | 100..104 | timing (below) |
 | 110 | soak: mixed workload with post-run leak/invariant checks; `suite soak` runs a 60 s version |

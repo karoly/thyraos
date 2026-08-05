@@ -74,7 +74,24 @@ command!("uptime", "time since boot", |_| {
     kprintln!("up {} s ({} ticks at {} Hz)", t / timer::TICK_HZ as u32, t, timer::TICK_HZ);
 });
 
-command!("ps", "thread table (this core)", |_| {
+/// Registered by whoever owns a cross-core transport: replaces `ps`
+/// output with the every-core view (the bench registers the old
+/// `psall` body here). Unset = local table only.
+static PS_ALL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_ps_all(f: fn()) {
+    PS_ALL.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
+command!("ps", "thread table (all reachable cores)", |_| {
+    match PS_ALL.load(core::sync::atomic::Ordering::Acquire) {
+        0 => {}
+        raw => {
+            // SAFETY: stored from a valid fn in `set_ps_all`.
+            let f: fn() = unsafe { core::mem::transmute(raw) };
+            return f();
+        }
+    }
     kprintln!("  id name                 state     prio");
     sched::threads(|id, name, state, prio, base| {
         if prio == base {
@@ -219,13 +236,45 @@ command!("reboot", "reset the SoC", |_| {
     (crate::platform().reboot)()
 });
 
-command!("kill", "kill <id>: terminate a thread", |args| {
-    match args.parse::<usize>() {
-        Err(_) => kprintln!("usage: kill <id>"),
-        Ok(id) => match sched::kill(sched::ThreadId::from_index(id)) {
-            Ok(()) => kprintln!("thread {id} killed"),
-            Err(e) => kprintln!("kill {id}: {e}"),
+/// Peer kill, registered alongside [`set_ps_all`] by the transport
+/// owner: `fn(core, thread) -> answered`.
+static PEER_KILL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_peer_kill(f: fn(u8, u32) -> bool) {
+    PEER_KILL.store(f as usize, core::sync::atomic::Ordering::Release);
+}
+
+command!("kill", "kill [cN] <id>: terminate a thread (ids from ps)", |args| {
+    let mut w = args.split_whitespace();
+    match (w.next(), w.next()) {
+        (Some(core), Some(id)) if core.starts_with('c') => {
+            let (Ok(core), Ok(id)) = (core[1..].parse::<u8>(), id.parse::<u32>()) else {
+                return kprintln!("usage: kill [cN] <id>");
+            };
+            if core as usize == crate::task::current_core().0 as usize {
+                return kprintln!("that is this core; plain `kill {id}`");
+            }
+            match PEER_KILL.load(core::sync::atomic::Ordering::Acquire) {
+                0 => kprintln!("no transport to core {core} in this image"),
+                raw => {
+                    // SAFETY: stored from a valid fn in `set_peer_kill`.
+                    let f: fn(u8, u32) -> bool = unsafe { core::mem::transmute(raw) };
+                    if f(core, id) {
+                        kprintln!("thread {id} killed on c{core}");
+                    } else {
+                        kprintln!("c{core} refused or did not answer");
+                    }
+                }
+            }
+        }
+        (Some(id), None) => match id.parse::<usize>() {
+            Err(_) => kprintln!("usage: kill [cN] <id>"),
+            Ok(id) => match sched::kill(sched::ThreadId::from_index(id)) {
+                Ok(()) => kprintln!("thread {id} killed"),
+                Err(e) => kprintln!("kill {id}: {e}"),
+            },
         },
+        _ => kprintln!("usage: kill [cN] <id>"),
     }
 });
 
@@ -247,32 +296,6 @@ command!("exit", "close this shell session", |_| {
 fn take_exit_request() -> bool {
     EXIT_REQUESTED.swap(false, core::sync::atomic::Ordering::AcqRel)
 }
-
-static VICTIM: Task<2048> = Task::new();
-
-fn deep(n: u32) -> u32 {
-    let pad = core::hint::black_box([n; 24]);
-    if n == 0 {
-        pad[0]
-    } else {
-        pad[0].wrapping_add(deep(n - 1))
-    }
-}
-
-command!("overflow", "(test) a victim thread overflows its stack guard", |_| {
-    kprintln!("spawning a sacrificial thread that recurses into its stack guard...");
-    fn victim_main() {
-        let _ = core::hint::black_box(deep(1_000_000));
-    }
-    match VICTIM.spawn("victim", 3, victim_main) {
-        Ok(id) => {
-            sched::join(id);
-            VICTIM.release();
-            kprintln!("victim terminated and reaped; the kernel never blinked");
-        }
-        Err(e) => kprintln!("spawn failed: {e:?}"),
-    }
-});
 
 // ---- the shell task --------------------------------------------------------
 

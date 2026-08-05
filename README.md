@@ -4,7 +4,7 @@ A real-time operating system written from scratch in Rust: no external
 dependencies, not even in the proc macros. One portable kernel core
 runs on four architectures (ARMv7E-M, ARMv7-A, ARMv8-A, RISC-V), and
 every feature is proven on silicon through a shell command and a
-64-case validation suite before it counts as done.
+66-case validation suite before it counts as done.
 
 | target | arch | status |
 | --- | --- | --- |

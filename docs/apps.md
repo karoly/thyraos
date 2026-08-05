@@ -125,9 +125,10 @@ name.
   name; `kill <id>` ends it and the loader reclaims the block.
 - **On a peer core**: `spawn /mnt/<vol>/myapp` streams the file over
   the AMP control channel into the OTHER core's loader (its own base
-  choice, its own pool); `rkill` stops it there.
-- **QEMU / no media**: `apprun` runs a build-time embedded copy of the
-  same bytes, exercising the identical loader path.
+  choice, its own pool); `kill c1 <id>` stops it there.
+- **No media?** The validation suite's loader-lifecycle case exercises
+  the identical path with a build-time embedded copy on every target,
+  QEMU included.
 
 ## Building an OS image that can load apps
 
