@@ -199,7 +199,9 @@ extern "C" fn kmain(dtb: usize) -> ! {
     thyra_kernel::main(&BootInfo {
         arch: "armv7a",
         platform: "pico-pi-imx7",
-        dtb,
+        // U-Boot's `go` passes no tree (boot.s sends 0); the board's
+        // own compiled tree fills in so /dt is never empty.
+        dtb: if dtb != 0 { dtb } else { board::DTB.as_ptr() as usize },
         irq_init,
         sync_code: thyra_arch_armv7a::sync_code,
         idle: thyra_arch_armv7a::wait_for_interrupt,

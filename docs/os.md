@@ -46,13 +46,17 @@ boot contract, multi-core control, and what porting actually costs.
 
 ## Boards and the device tree
 
-Hardware is described **once, as data**, and for the DISCO that data
-now lives in a `.dts` file: `bsp/stm32h745i-disco/board.dts` is the
-single source of the board's wiring, compiled by `dtc/` from the board
-crate's `build.rs` into the same named consts the crate always
-exported. A typo'd tree fails the build, never the boot; the crate
-keeps only the behavioral layer (`take_*` ownership). Remaining boards
-still declare consts by hand and can migrate the same way.
+Hardware is described **once, as data**: every hardware-verified board
+(the DISCO, the XMC4700, the PICO-PI-IMX7) has a `board.dts` as the
+single source of its wiring, compiled by `dtc/` from the board crate's
+`build.rs` into named consts, and also into a real DTB the platform
+hands the kernel, so `/dt` shows the same tree the build consumed. A
+typo'd tree fails the build, never the boot; the crates keep only what
+a tree cannot express (the `take_*` ownership layer, the pico's
+non-coherent ring). Pin syntax covers two vendor dialects: STM32
+letter banks (`PB10.7`) and numeric ports (`P3.6`, `P1.5.2`). The
+remaining boards (Duo S, T3) still declare consts by hand and migrate
+the same way.
 
 - `hal::dt` is the vendor-neutral vocabulary: `UartNode`, `PinRef`
   (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with

@@ -44,16 +44,39 @@ fn pin_ref(spec: &str) -> Result<String, CodegenError> {
     let rest = spec
         .strip_prefix('P')
         .ok_or_else(|| err(format!("pin '{spec}': expected P<bank><line>[.<af>]")))?;
-    let bank = rest
+    let first = rest
         .chars()
         .next()
-        .filter(|c| c.is_ascii_uppercase())
-        .ok_or_else(|| err(format!("pin '{spec}': bad bank letter")))?;
-    let port = bank as u8 - b'A';
-    let rest = &rest[1..];
-    let (line, af) = match rest.split_once('.') {
-        Some((l, a)) => (l, a.parse::<u8>().map_err(|_| err(format!("pin '{spec}': bad af")))?),
-        None => (rest, 0),
+        .ok_or_else(|| err(format!("pin '{spec}': empty")))?;
+    // Two vendor dialects, told apart by the bank: a letter is the
+    // STM32 style (`PB10.7` = bank B line 10, AF7); a digit is the
+    // numeric-port style (`P3.6` or `P1.5.2` = port.pin[.alt]), used
+    // by the XMC and i.MX families.
+    let (port, line, af) = if first.is_ascii_uppercase() {
+        let rest_after = &rest[1..];
+        let (l, a) = match rest_after.split_once('.') {
+            Some((l, a)) => {
+                (l, a.parse::<u8>().map_err(|_| err(format!("pin '{spec}': bad af")))?)
+            }
+            None => (rest_after, 0),
+        };
+        (first as u8 - b'A', l, a)
+    } else if first.is_ascii_digit() {
+        let mut parts = rest.split('.');
+        let port: u8 = parts
+            .next()
+            .and_then(|p| p.parse().ok())
+            .ok_or_else(|| err(format!("pin '{spec}': bad port")))?;
+        let line = parts
+            .next()
+            .ok_or_else(|| err(format!("pin '{spec}': numeric style needs P<port>.<pin>")))?;
+        let af = match parts.next() {
+            Some(a) => a.parse::<u8>().map_err(|_| err(format!("pin '{spec}': bad alt")))?,
+            None => 0,
+        };
+        (port, line, af)
+    } else {
+        return Err(err(format!("pin '{spec}': bad bank")));
     };
     let pin: u8 = line.parse().map_err(|_| err(format!("pin '{spec}': bad line")))?;
     if pin > 15 {
@@ -155,6 +178,28 @@ fn gen_device(node: &Node, out: &mut String) -> Result<(), CodegenError> {
 fn gen_cpus(node: &Node, out: &mut String) -> Result<(), CodegenError> {
     out.push_str("thyra_hal::cpus! {\n");
     for cluster in &node.children {
+        // A child named `solo` holds cores outside the cluster topology
+        // (a companion MCU like the i.MX7's M4): same macro form.
+        if cluster.name == "solo" {
+            out.push_str("    solo { ");
+            let mut first = true;
+            for core in &cluster.children {
+                let name = core
+                    .str_prop("label")
+                    .ok_or_else(|| err(format!("core '{}': label required", core.name)))?;
+                let arch = core
+                    .str_prop("arch")
+                    .ok_or_else(|| err(format!("core '{name}': arch required")))?;
+                let mhz = core.cell("clock-mhz").unwrap_or(0);
+                if !first {
+                    out.push_str(", ");
+                }
+                first = false;
+                out.push_str(&format!("{name} {{ arch: \"{arch}\", mhz: {mhz} }}"));
+            }
+            out.push_str(" }\n");
+            continue;
+        }
         let label = cluster
             .str_prop("label")
             .ok_or_else(|| err(format!("cluster '{}': label required", cluster.name)))?;

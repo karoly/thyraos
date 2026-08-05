@@ -5,3 +5,6 @@ edition.workspace = true
 
 [dependencies]
 thyra-hal = { path = "../../../hal" }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../dtc" }

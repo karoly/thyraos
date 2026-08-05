@@ -34,6 +34,7 @@ dependencies = [
 name = "board-pico-pi-imx7"
 version = "0.1.0"
 dependencies = [
+ "thyra-dtc",
  "thyra-hal",
 ]
 
@@ -65,6 +66,7 @@ name = "board-xmc4700-relax"
 version = "0.1.0"
 dependencies = [
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-hal",
 ]
 

@@ -74,7 +74,7 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::main(&BootInfo {
         arch: "armv7em",
         platform: "pico-pi-imx7/m4",
-        dtb: 0,
+        dtb: board::DTB.as_ptr() as usize,
         irq_init,
         sync_code: thyra_arch_armv7em::sync_code,
         idle: thyra_arch_armv7em::wait_for_interrupt,

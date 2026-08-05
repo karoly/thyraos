@@ -1,0 +1,76 @@
+/dts-v1/;
+
+/* Infineon XMC4700 Relax Kit: the board's wiring as data, compiled by
+ * thyra-dtc into the consts the board crate exports. Every fact here
+ * is silicon-verified (see the board README for the war stories).
+ * Pin syntax: numeric-port dialect, P<port>.<pin>[.<alt>]. */
+
+/ {
+    model = "XMC4700 Relax Kit";
+
+    cpus {
+        cluster-0 {
+            label = "CM4";
+            core-0 { label = "CM4_0"; arch = "armv7e-m"; clock-mhz = <144>; };
+        };
+    };
+
+    /* USIC0_CH0 -> the on-board J-Link virtual COM, 115200 8N1.
+     * clock-frequency mirrors PERIPH_HZ below: the ROM's boot clock,
+     * MEASURED at 36.6 MHz (not the documented 24), used only as the
+     * fallback when the PLL bring-up fails. TX is P1.5 ALT2; RX P1.4
+     * feeds input mux DX0B (CONSOLE_DX0_SOURCE). */
+    serial@40030000 {
+        compatible = "infineon,usic-uart";
+        reg = <0x40030000 0x200>;
+        clock-frequency = <36600000>;
+        reg-shift = <0>;
+        pins = "P1.5.2", "P1.4";
+        thyra,export = "CONSOLE";
+        thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
+    };
+
+    /* microSD slot on the SDMMC (board manual Table 9). These pins are
+     * HARDWARE-controlled (HWSEL = HW0), not ALT-muxed: the alt digit
+     * is deliberately absent. Order: CLK, CMD, DAT0..DAT3. */
+    pins {
+        SD_CLK = "P3.6";
+        SD_CMD = "P3.5";
+        SD_DAT0 = "P4.0";
+        SD_DAT1 = "P1.6";
+        SD_DAT2 = "P1.7";
+        SD_DAT3 = "P4.1";
+    };
+
+    /* Silkscreen labels, never colours. Buttons sit on the analog port
+     * P15: the GPIO driver must clear their PDISC bits or they read a
+     * constant level forever. */
+    leds {
+        led-0 { label = "LED1"; gpios = "P5.9"; };
+        led-1 { label = "LED2"; gpios = "P5.8"; };
+    };
+
+    buttons {
+        button-0 { label = "BUTTON1"; gpios = "P15.13"; active-low; };
+        button-1 { label = "BUTTON2"; gpios = "P15.12"; active-low; };
+    };
+
+    /* XMC4700-F144K2048: 2 MiB flash, 352 KiB SRAM in three blocks. */
+    memory-map {
+        m-flash  { label = "FLASH";  kind = "flash"; reg = <0x08000000 0x200000>; };
+        m-psram  { label = "PSRAM1"; kind = "sram";  reg = <0x10000000 0x10000>; speed = "code"; };
+        m-dsram1 { label = "DSRAM1"; kind = "sram";  reg = <0x20000000 0x20000>; speed = "system"; };
+        m-dsram2 { label = "DSRAM2"; kind = "sram";  reg = <0x20020000 0x20000>; speed = "comm"; };
+    };
+
+    constants-u32 {
+        /* Boot-ROM clock, MEASURED on silicon (tick counting + baud
+         * scanning agreed on 36.6 MHz); the PLL path replaces it with
+         * 144 MHz at runtime. */
+        PERIPH_HZ = <36600000>;
+    };
+
+    constants-u8 {
+        CONSOLE_DX0_SOURCE = <1>; /* DX0B */
+    };
+};
