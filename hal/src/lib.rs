@@ -98,3 +98,20 @@ pub trait Rng {
         }
     }
 }
+
+/// Everything a dts-described board crate contains: the generated
+/// consts (including the owned-device layer when the tree names its
+/// driver family) and the tree itself as a DTB for `BootInfo::dtb`.
+/// `env!`/`include!` resolve at the expansion site, so OUT_DIR is the
+/// invoking board crate's build output.
+#[macro_export]
+macro_rules! board_from_dts {
+    () => {
+        include!(concat!(env!("OUT_DIR"), "/board_dt.rs"));
+
+        /// The board tree as a flattened device tree blob: platforms
+        /// hand its address to the kernel as `BootInfo::dtb`, so `/dt`
+        /// shows this board exactly as a firmware-passed tree would.
+        pub const DTB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/board.dtb"));
+    };
+}

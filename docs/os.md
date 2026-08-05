@@ -55,8 +55,10 @@ typo'd tree fails the build, never the boot. Even the owned-device
 layer is generated: the tree names its driver family
 (`thyra,driver-family`) and `take_led`/`take_button` come out of the
 compiler with identical single-ownership semantics on every board, so
-a dts board crate contains no hand-written code unless the board has
-something genuinely unique (a composed constant, say). Pin syntax covers two vendor dialects: STM32
+a dts board crate is two lines (`#![no_std]` and
+`thyra_hal::board_from_dts!()`, its build.rs one call to
+`thyra_dtc::build_board()`) unless the board has something genuinely
+unique to add (a composed constant, say). Pin syntax covers two vendor dialects: STM32
 letter banks (`PB10.7`) and numeric ports (`P3.6`, `P1.5.2`). The
 remaining boards (Duo S, T3) still declare consts by hand and migrate
 the same way.

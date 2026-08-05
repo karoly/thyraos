@@ -306,3 +306,22 @@ fn parse_body(lx: &mut Lexer, name: String) -> Result<Node, ParseError> {
 
 #[cfg(test)]
 mod tests;
+
+/// The whole board-crate build step as one call: every dts board's
+/// `build.rs` is `fn main() { thyra_dtc::build_board() }`. Reads
+/// `../board.dts`, writes the generated consts and the DTB into
+/// OUT_DIR for `thyra_hal::board_from_dts!` to include.
+pub fn build_board() {
+    let dts = "../board.dts";
+    println!("cargo:rerun-if-changed={dts}");
+    let src = std::fs::read_to_string(dts).expect("read board.dts");
+    let tree = parse(&src).unwrap_or_else(|e| panic!("{e}"));
+    let code = codegen::board_consts(&tree).unwrap_or_else(|e| panic!("{e}"));
+    let out_dir = std::env::var("OUT_DIR").unwrap();
+    let out = std::path::Path::new(&out_dir);
+    std::fs::write(out.join("board_dt.rs"), code).expect("write generated consts");
+    // The same tree as a real FDT, so the runtime /dt view is
+    // identical whether a board's tree came from firmware or the build.
+    let blob = dtb::to_dtb(&tree).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(out.join("board.dtb"), blob).expect("write dtb");
+}
