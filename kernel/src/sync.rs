@@ -211,6 +211,25 @@ impl Semaphore {
         }
     }
 
+    /// Like [`Semaphore::acquire`], but give up after `ticks` timer
+    /// ticks: bounded blocking for callers that must not wait forever
+    /// (a peer that may be dead, a device that may be absent). Polls at
+    /// tick granularity like the other timed waits, so a timed
+    /// acquirer does not join the priority-ordered waiter set; it
+    /// competes for the count once per tick.
+    pub fn acquire_timeout(&self, ticks: u32) -> bool {
+        let deadline = crate::timer::ticks().wrapping_add(ticks);
+        loop {
+            if self.try_acquire() {
+                return true;
+            }
+            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+                return false;
+            }
+            sched::sleep(1);
+        }
+    }
+
     pub fn release(&self) {
         sched::with_irqs_off(|| unsafe {
             let mask = self.waiters.get();

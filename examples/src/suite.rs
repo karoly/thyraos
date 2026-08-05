@@ -379,6 +379,35 @@ fn sem_tests() {
         "prio {winner} woke first"
     );
 
+    // 025 timed acquire expires on schedule when no token comes
+    let t0 = timer::ticks();
+    let got = SEM2.acquire_timeout(3);
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(
+        25,
+        "sem-acquire-timeout-expires",
+        !got && (3..=4).contains(&dt),
+        "got={got} after {dt}"
+    );
+
+    // 026 timed acquire succeeds when a release arrives mid-wait
+    fn releases_after_2() {
+        sched::sleep(2);
+        SEM2.release();
+    }
+    let id = HELPER_C.spawn("h-late-rel", PRIO_MID, releases_after_2).unwrap();
+    let t0 = timer::ticks();
+    let got = SEM2.acquire_timeout(10);
+    let dt = timer::ticks().wrapping_sub(t0);
+    sched::join(id);
+    HELPER_C.release();
+    check!(
+        26,
+        "sem-acquire-timeout-succeeds",
+        got && (2..=4).contains(&dt),
+        "got={got} after {dt}"
+    );
+
     // 024 tokens are conserved under contention
     fn churn() {
         for _ in 0..50 {
