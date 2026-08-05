@@ -124,6 +124,12 @@ pub fn measure_cpu_hz() -> u32 {
     (platform().measure_cpu_hz)()
 }
 
+/// The platform string recorded at boot ("stm32h745i-disco/cm7", ...).
+#[cfg(feature = "shell")]
+pub fn platform_name() -> &'static str {
+    platform().platform
+}
+
 /// Reboot this kernel through the platform hook. On a secondary AMP
 /// core the hook may restart just that core's image rather than the
 /// SoC, which is what makes remote lifecycle control possible.
@@ -208,7 +214,8 @@ pub fn main(boot_info: &BootInfo) -> ! {
         ));
     }
 
-    // We are the idle thread now.
+    // We are the idle thread now; from here on, spawns preempt.
+    sched::set_live();
     loop {
         (boot_info.idle)();
     }

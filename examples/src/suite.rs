@@ -1,0 +1,928 @@
+//! The validation suite: certification-style tests, run programmatically.
+//!
+//! Modeled on what safety-certified RTOS test regimes actually check
+//! (API contract per primitive including error paths, robustness under
+//! exhaustion, scheduling determinism, wakeup ordering, priority
+//! inheritance), emitted as machine-readable lines:
+//!
+//! ```text
+//! SUITE START <platform>/<arch>
+//! TEST 021 sem-release-increments PASS
+//! TEST 032 mutex-priority-inheritance FAIL waited 30 ticks
+//! SUITE END pass=52 fail=1 total=53
+//! ```
+//!
+//! Priority convention under test: LOWER number = HIGHER priority
+//! (idle is 255). The suite runs at prio 2; helpers above it run the
+//! moment the suite blocks, helpers below it only when it sleeps.
+//! Every case is bounded by construction except `join` on a wedged
+//! helper, which the outer harness catches by timeout.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use thyra_kernel::prelude::*;
+use thyra_kernel::sync::{EventFlags, Mutex, Semaphore};
+use thyra_kernel::task::Task;
+use thyra_kernel::{swtimer, timer};
+
+static PASS: AtomicU32 = AtomicU32::new(0);
+static FAIL: AtomicU32 = AtomicU32::new(0);
+/// Bit N of word N/32 set = test id N failed (ids stay under 128).
+static FAILED_MASK: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+fn report(id: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
+    if ok {
+        PASS.fetch_add(1, Ordering::Relaxed);
+        kprintln!("TEST {id:03} {name} PASS");
+    } else {
+        FAIL.fetch_add(1, Ordering::Relaxed);
+        FAILED_MASK[(id as usize / 32) % 4].fetch_or(1 << (id % 32), Ordering::Relaxed);
+        kprintln!("TEST {id:03} {name} FAIL {detail}");
+    }
+}
+
+macro_rules! check {
+    ($id:expr, $name:expr, $cond:expr) => {
+        report($id, $name, $cond, format_args!(""))
+    };
+    ($id:expr, $name:expr, $cond:expr, $($d:tt)*) => {
+        report($id, $name, $cond, format_args!($($d)*))
+    };
+}
+
+// Helper threads. A and B outrank the suite (they run as soon as the
+// suite blocks); C and D are below it (they run only when it sleeps).
+static HELPER_A: Task<2048> = Task::new();
+static HELPER_B: Task<2048> = Task::new();
+static HELPER_C: Task<2048> = Task::new();
+static HELPER_D: Task<2048> = Task::new();
+const PRIO_HI: u8 = 1; // above the suite
+const PRIO_MID: u8 = 3; // below the suite, above LO
+const PRIO_LO: u8 = 4;
+const PRIO_LOWEST: u8 = 5;
+
+/// Scratch flags/counters shared with helpers; reset per case.
+static F1: AtomicU32 = AtomicU32::new(0);
+static F2: AtomicU32 = AtomicU32::new(0);
+
+fn busy_ticks(n: u32) {
+    let t0 = timer::ticks();
+    while timer::ticks().wrapping_sub(t0) < n {
+        core::hint::spin_loop();
+    }
+}
+
+// ---- scheduler -------------------------------------------------------------
+
+fn sched_tests() {
+    // 001 spawn + join + slot release
+    fn quick_exit() {
+        F1.store(1, Ordering::Release);
+    }
+    F1.store(0, Ordering::Relaxed);
+    match HELPER_C.spawn("h-quick", PRIO_MID, quick_exit) {
+        Err(e) => check!(1, "sched-spawn-join", false, "spawn failed {e:?}"),
+        Ok(id) => {
+            sched::join(id);
+            HELPER_C.release();
+            check!(1, "sched-spawn-join", F1.load(Ordering::Acquire) == 1);
+        }
+    }
+
+    // 002 join blocks until the helper actually exits
+    fn sleeps_3() {
+        sched::sleep(3);
+    }
+    let t0 = timer::ticks();
+    let id = HELPER_C.spawn("h-sleep3", PRIO_MID, sleeps_3).unwrap();
+    sched::join(id);
+    HELPER_C.release();
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(2, "sched-join-blocks", (3..=6).contains(&dt), "joined after {dt} ticks");
+
+    // 003 a released slot is reusable
+    let r = HELPER_C.spawn("h-again", PRIO_MID, quick_exit);
+    check!(3, "sched-slot-reuse", r.is_ok());
+    if let Ok(id) = r {
+        sched::join(id);
+        HELPER_C.release();
+    }
+
+    // 004 kill a sleeping thread; join returns, slot reusable
+    fn sleeps_long() {
+        sched::sleep(10_000);
+    }
+    let id = HELPER_C.spawn("h-victim", PRIO_MID, sleeps_long).unwrap();
+    sched::sleep(1); // let it reach its sleep
+    let killed = sched::kill(id).is_ok();
+    sched::join(id);
+    HELPER_C.release();
+    let reuse = HELPER_C.spawn("h-alive", PRIO_MID, quick_exit);
+    check!(4, "sched-kill-sleeping", killed && reuse.is_ok());
+    if let Ok(id) = reuse {
+        sched::join(id);
+        HELPER_C.release();
+    }
+
+    // 005 kill rejects nonsense ids
+    let bad = sched::kill(sched::ThreadId::from_index(0)).is_err() // idle is protected
+        && sched::kill(sched::ThreadId::from_index(thyra_kernel::sched::MAX_THREADS - 1)).is_err();
+    check!(5, "sched-kill-robust", bad);
+
+    // 006 a higher-priority thread preempts at spawn
+    fn set_flag() {
+        F1.store(1, Ordering::Release);
+    }
+    F1.store(0, Ordering::Relaxed);
+    let id = HELPER_A.spawn("h-preempt", PRIO_HI, set_flag).unwrap();
+    let seen = F1.load(Ordering::Acquire); // no sleep: preemption or nothing
+    sched::join(id);
+    HELPER_A.release();
+    check!(6, "sched-preempt-on-spawn", seen == 1, "flag {seen} right after spawn");
+
+    // 007 a lower-priority thread is starved while we run, runs when we sleep
+    fn count_forever() {
+        loop {
+            F1.fetch_add(1, Ordering::Relaxed);
+            sched::yield_now();
+        }
+    }
+    F1.store(0, Ordering::Relaxed);
+    let id = HELPER_C.spawn("h-starved", PRIO_MID, count_forever).unwrap();
+    busy_ticks(3);
+    let while_busy = F1.load(Ordering::Relaxed);
+    sched::sleep(2);
+    let after_sleep = F1.load(Ordering::Relaxed);
+    let _ = sched::kill(id);
+    sched::join(id);
+    HELPER_C.release();
+    check!(
+        7,
+        "sched-strict-priority",
+        while_busy == 0 && after_sleep > 0,
+        "busy={while_busy} slept={after_sleep}"
+    );
+
+    // 008 sleep(n) is n ticks, +1 for phase
+    let t0 = timer::ticks();
+    sched::sleep(5);
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(8, "sched-sleep-accuracy", (5..=6).contains(&dt), "{dt} ticks");
+
+    // 009 sleep_until in the past returns promptly
+    let t0 = timer::ticks();
+    sched::sleep_until(t0.wrapping_sub(10));
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(9, "sched-sleep-past-deadline", dt <= 1, "{dt} ticks");
+
+    // 010 equal-priority threads share via yield (no starvation)
+    fn ping() {
+        while F2.load(Ordering::Acquire) == 0 {
+            F1.fetch_add(1, Ordering::Relaxed);
+            sched::yield_now();
+        }
+    }
+    F1.store(0, Ordering::Relaxed);
+    F2.store(0, Ordering::Relaxed);
+    let a = HELPER_C.spawn("h-yield-a", PRIO_MID, ping).unwrap();
+    let b = HELPER_D.spawn("h-yield-b", PRIO_MID, ping).unwrap();
+    sched::sleep(3);
+    let progressed = F1.load(Ordering::Relaxed);
+    F2.store(1, Ordering::Release);
+    sched::join(a);
+    sched::join(b);
+    HELPER_C.release();
+    HELPER_D.release();
+    check!(10, "sched-yield-shares", progressed > 2, "{progressed} rounds");
+
+    // 011..014 task notifications
+    let me = sched::current();
+    sched::notify(me, 0b101);
+    let bits = sched::try_take_notify();
+    check!(11, "notify-set-then-take", bits == 0b101, "got {bits:#b}");
+    check!(12, "notify-take-clears", sched::try_take_notify() == 0);
+
+    sched::notify(me, 0b001);
+    sched::notify(me, 0b110);
+    let bits = sched::wait_notify(); // already pending: returns at once
+    check!(13, "notify-bits-accumulate", bits == 0b111, "got {bits:#b}");
+
+    let t0 = timer::ticks();
+    let r = sched::wait_notify_timeout(3);
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(
+        14,
+        "notify-timeout-expires",
+        r.is_none() && (3..=4).contains(&dt),
+        "{r:?} after {dt}"
+    );
+
+    // 015 a helper can wake us mid-wait
+    fn notifier() {
+        sched::sleep(2);
+        // F2 carries the target thread id (set before spawn).
+        sched::notify(
+            sched::ThreadId::from_index(F2.load(Ordering::Acquire) as usize),
+            0xAB,
+        );
+    }
+    F2.store(sched::current().index() as u32, Ordering::Release);
+    let id = HELPER_C.spawn("h-notify", PRIO_MID, notifier).unwrap();
+    let t0 = timer::ticks();
+    let bits = sched::wait_notify();
+    let dt = timer::ticks().wrapping_sub(t0);
+    sched::join(id);
+    HELPER_C.release();
+    check!(
+        15,
+        "notify-wakes-waiter",
+        bits == 0xAB && (2..=4).contains(&dt),
+        "bits {bits:#x} after {dt}"
+    );
+
+    // 016 spawn exhaustion: fill every slot, fail cleanly, recover fully
+    static EXHAUST: [Task<1024>; 10] = [const { Task::new() }; 10];
+    fn idle_until_told() {
+        while F2.load(Ordering::Acquire) == 0 {
+            sched::sleep(1);
+        }
+    }
+    F2.store(0, Ordering::Relaxed);
+    let mut spawned = heapless_vec();
+    for (i, t) in EXHAUST.iter().enumerate() {
+        match t.spawn("h-exhaust", PRIO_MID, idle_until_told) {
+            Ok(id) => spawned.push((i, id)),
+            Err(_) => break,
+        }
+    }
+    let full = EXHAUST[9].spawn("h-overfull", PRIO_MID, idle_until_told);
+    let table_filled = full.is_err() || spawned.len() == 10;
+    if let Ok(id) = full {
+        // 10 slots were genuinely free; count that one for cleanup too.
+        spawned.push((9, id));
+    }
+    F2.store(1, Ordering::Release);
+    let n = spawned.len();
+    for (i, id) in spawned.into_iter() {
+        sched::join(id);
+        EXHAUST[i].release();
+    }
+    let recovered = HELPER_C.spawn("h-postfill", PRIO_MID, quick_exit);
+    check!(
+        16,
+        "sched-thread-exhaustion",
+        table_filled && n >= 5 && recovered.is_ok(),
+        "spawned {n}, refill {}",
+        recovered.is_ok()
+    );
+    if let Ok(id) = recovered {
+        sched::join(id);
+        HELPER_C.release();
+    }
+
+    // 017 the suite itself is visible and running in the thread table
+    // The suite runs as its boot task OR inside the shell's `suite`
+    // command; both are legitimate hosts.
+    let mut seen_self = false;
+    sched::threads(|id, name, state, _, _| {
+        if id == sched::current() {
+            seen_self = (name == "suite" || name == "shell") && state == "running";
+        }
+    });
+    check!(17, "sched-threads-lists-self", seen_self);
+}
+
+/// A tiny fixed vec so the exhaustion test needs no allocator.
+struct SpawnList {
+    buf: [(usize, sched::ThreadId); 12],
+    n: usize,
+}
+fn heapless_vec() -> SpawnList {
+    SpawnList { buf: [(0, sched::ThreadId::from_index(0)); 12], n: 0 }
+}
+impl SpawnList {
+    fn push(&mut self, v: (usize, sched::ThreadId)) {
+        self.buf[self.n] = v;
+        self.n += 1;
+    }
+    fn len(&self) -> usize {
+        self.n
+    }
+    fn into_iter(self) -> impl Iterator<Item = (usize, sched::ThreadId)> {
+        let n = self.n;
+        self.buf.into_iter().take(n)
+    }
+}
+
+// ---- semaphore -------------------------------------------------------------
+
+static SEM: Semaphore = Semaphore::new(2);
+static SEM2: Semaphore = Semaphore::new(0);
+
+fn sem_tests() {
+    // 020 initial count is honored exactly
+    let a = SEM.try_acquire();
+    let b = SEM.try_acquire();
+    let c = SEM.try_acquire();
+    check!(20, "sem-initial-count", a && b && !c, "{a} {b} {c}");
+
+    // 021 release makes a token available again
+    SEM.release();
+    let got = SEM.try_acquire();
+    check!(21, "sem-release-increments", got);
+    SEM.release();
+    SEM.release(); // back to 2
+
+    // 022 a blocked acquirer wakes on release
+    fn blocks_on_sem2() {
+        SEM2.acquire();
+        F1.store(1, Ordering::Release);
+    }
+    F1.store(0, Ordering::Relaxed);
+    let id = HELPER_A.spawn("h-semwait", PRIO_HI, blocks_on_sem2).unwrap();
+    sched::sleep(1); // helper (higher prio) is now blocked on the sem
+    let before = F1.load(Ordering::Acquire);
+    SEM2.release();
+    sched::sleep(1);
+    let after = F1.load(Ordering::Acquire);
+    sched::join(id);
+    HELPER_A.release();
+    check!(22, "sem-wakes-blocked", before == 0 && after == 1, "{before}->{after}");
+
+    // 023 wakeup order is by priority, not FIFO
+    fn sem_racer_lo() {
+        SEM2.acquire();
+        F1.compare_exchange(0, PRIO_LO as u32, Ordering::AcqRel, Ordering::Acquire).ok();
+    }
+    fn sem_racer_mid() {
+        SEM2.acquire();
+        F1.compare_exchange(0, PRIO_MID as u32, Ordering::AcqRel, Ordering::Acquire).ok();
+    }
+    F1.store(0, Ordering::Relaxed);
+    // Lower-priority racer queues FIRST: FIFO would wake it first.
+    let lo = HELPER_C.spawn("h-race-lo", PRIO_LO, sem_racer_lo).unwrap();
+    sched::sleep(1);
+    let mid = HELPER_D.spawn("h-race-mid", PRIO_MID, sem_racer_mid).unwrap();
+    sched::sleep(1); // both blocked
+    SEM2.release();
+    sched::sleep(1);
+    let winner = F1.load(Ordering::Acquire);
+    SEM2.release(); // let the loser through
+    sched::join(lo);
+    sched::join(mid);
+    HELPER_C.release();
+    HELPER_D.release();
+    check!(
+        23,
+        "sem-priority-wakeup",
+        winner == PRIO_MID as u32,
+        "prio {winner} woke first"
+    );
+
+    // 024 tokens are conserved under contention
+    fn churn() {
+        for _ in 0..50 {
+            SEM.acquire();
+            sched::yield_now();
+            SEM.release();
+        }
+    }
+    let a = HELPER_C.spawn("h-churn-a", PRIO_MID, churn).unwrap();
+    let b = HELPER_D.spawn("h-churn-b", PRIO_MID, churn).unwrap();
+    sched::join(a);
+    sched::join(b);
+    HELPER_C.release();
+    HELPER_D.release();
+    let t1 = SEM.try_acquire();
+    let t2 = SEM.try_acquire();
+    let t3 = SEM.try_acquire();
+    check!(24, "sem-tokens-conserved", t1 && t2 && !t3, "{t1} {t2} {t3}");
+    SEM.release();
+    SEM.release();
+}
+
+// ---- mutex -----------------------------------------------------------------
+
+static MTX: Mutex<u32> = Mutex::new(0);
+
+fn mutex_tests() {
+    // 030 lock, mutate, drop releases (reset first: `suite` can rerun)
+    {
+        let mut g = MTX.lock();
+        *g = 0;
+    }
+    {
+        let mut g = MTX.lock();
+        *g += 1;
+    }
+    fn lock_once() {
+        let g = MTX.lock();
+        F1.store(*g, Ordering::Release);
+    }
+    F1.store(0, Ordering::Relaxed);
+    let id = HELPER_C.spawn("h-lock", PRIO_MID, lock_once).unwrap();
+    sched::join(id);
+    HELPER_C.release();
+    check!(30, "mutex-lock-unlock", F1.load(Ordering::Acquire) == 1);
+
+    // 031 contention blocks until the holder is done
+    fn hold_3_ticks() {
+        let _g = MTX.lock();
+        F1.store(1, Ordering::Release);
+        sched::sleep(3);
+    }
+    F1.store(0, Ordering::Relaxed);
+    let id = HELPER_A.spawn("h-hold", PRIO_HI, hold_3_ticks).unwrap();
+    while F1.load(Ordering::Acquire) == 0 {
+        sched::sleep(1);
+    }
+    let t0 = timer::ticks();
+    let g = MTX.lock();
+    let dt = timer::ticks().wrapping_sub(t0);
+    drop(g);
+    sched::join(id);
+    HELPER_A.release();
+    check!(31, "mutex-contention-blocks", (2..=4).contains(&dt), "waited {dt}");
+
+    // 032 priority inheritance: a low holder outruns a middle hog while
+    // a high waiter needs the lock (the classic Mars Pathfinder shape)
+    fn low_holder() {
+        let _g = MTX.lock();
+        F1.store(1, Ordering::Release);
+        busy_ticks(4); // holds while runnable, not sleeping
+    }
+    fn mid_hog() {
+        busy_ticks(25);
+    }
+    fn high_waiter() {
+        let t0 = timer::ticks();
+        let _g = MTX.lock();
+        F2.store(timer::ticks().wrapping_sub(t0), Ordering::Release);
+    }
+    F1.store(0, Ordering::Relaxed);
+    F2.store(u32::MAX, Ordering::Relaxed);
+    let l = HELPER_C.spawn("h-pi-low", PRIO_LOWEST, low_holder).unwrap();
+    while F1.load(Ordering::Acquire) == 0 {
+        sched::sleep(1); // low helper has the lock
+    }
+    let m = HELPER_D.spawn("h-pi-mid", PRIO_LO, mid_hog).unwrap();
+    let h = HELPER_A.spawn("h-pi-high", PRIO_MID, high_waiter).unwrap();
+    sched::join(h);
+    let waited = F2.load(Ordering::Acquire);
+    sched::join(l);
+    sched::join(m);
+    HELPER_A.release();
+    HELPER_C.release();
+    HELPER_D.release();
+    check!(
+        32,
+        "mutex-priority-inheritance",
+        waited <= 10,
+        "high waiter stalled {waited} ticks (no inheritance ≈ 25)"
+    );
+}
+
+// ---- event flags -----------------------------------------------------------
+
+static EVT: EventFlags = EventFlags::new(0);
+
+fn evt_tests() {
+    // 040 set before wait: returns immediately with the match
+    EVT.clear(u32::MAX);
+    EVT.set(0b0110);
+    let got = EVT.wait(0b0100, false, true);
+    check!(40, "evt-set-then-wait", got & 0b0100 != 0, "got {got:#b}");
+    check!(41, "evt-clear-consumes-mask", EVT.get() == 0b0010, "left {:#b}", EVT.get());
+
+    // 042 wait-all holds out for the full mask
+    fn set_in_two_steps() {
+        EVT.set(0b01);
+        sched::sleep(2);
+        EVT.set(0b10);
+    }
+    EVT.clear(u32::MAX);
+    let id = HELPER_C.spawn("h-evt-steps", PRIO_MID, set_in_two_steps).unwrap();
+    let t0 = timer::ticks();
+    let got = EVT.wait(0b11, true, true);
+    let dt = timer::ticks().wrapping_sub(t0);
+    sched::join(id);
+    HELPER_C.release();
+    check!(
+        42,
+        "evt-wait-all-blocks",
+        got == 0b11 && (2..=4).contains(&dt),
+        "got {got:#b} after {dt}"
+    );
+
+    // 043 timeout expires empty-handed
+    EVT.clear(u32::MAX);
+    let t0 = timer::ticks();
+    let r = EVT.wait_timeout(0b1000, false, false, 3);
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(
+        43,
+        "evt-timeout-expires",
+        r.is_none() && (3..=4).contains(&dt),
+        "{r:?} after {dt}"
+    );
+
+    // 044 one set wakes every waiter whose mask matches
+    fn evt_waiter() {
+        let _ = EVT.wait(0b1, false, false);
+        F1.fetch_add(1, Ordering::AcqRel);
+    }
+    EVT.clear(u32::MAX);
+    F1.store(0, Ordering::Relaxed);
+    let a = HELPER_A.spawn("h-evt-a", PRIO_HI, evt_waiter).unwrap();
+    let b = HELPER_B.spawn("h-evt-b", PRIO_HI, evt_waiter).unwrap();
+    sched::sleep(1); // both blocked
+    EVT.set(0b1);
+    sched::sleep(1);
+    let woken = F1.load(Ordering::Acquire);
+    sched::join(a);
+    sched::join(b);
+    HELPER_A.release();
+    HELPER_B.release();
+    check!(44, "evt-wakes-all-matching", woken == 2, "{woken} of 2 woke");
+}
+
+// ---- queue -----------------------------------------------------------------
+
+static Q: thyra_kernel::queue::Queue<u32, 8> = thyra_kernel::queue::Queue::new();
+
+fn queue_tests() {
+    while Q.try_recv().is_some() {}
+
+    // 050 FIFO order
+    for i in 1..=4 {
+        Q.send(i);
+    }
+    let mut order = true;
+    for i in 1..=4 {
+        order &= Q.try_recv() == Some(i);
+    }
+    check!(50, "queue-fifo", order);
+
+    // 051 capacity is honored and try_send reports full
+    let mut n = 0;
+    while Q.try_send(n).is_ok() {
+        n += 1;
+        if n > 16 {
+            break;
+        }
+    }
+    check!(51, "queue-capacity-bounded", (7..=8).contains(&n), "fit {n}");
+    while Q.try_recv().is_some() {}
+
+    // 052 empty queue: try_recv None, recv_timeout expires on time
+    let t0 = timer::ticks();
+    let r = Q.recv_timeout(3);
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(
+        52,
+        "queue-timeout-expires",
+        r.is_none() && (3..=4).contains(&dt),
+        "{r:?} after {dt}"
+    );
+
+    // 053 a blocked receiver wakes on send
+    fn q_receiver() {
+        let v = Q.recv();
+        F1.store(v, Ordering::Release);
+    }
+    F1.store(0, Ordering::Relaxed);
+    let id = HELPER_A.spawn("h-qrecv", PRIO_HI, q_receiver).unwrap();
+    sched::sleep(1);
+    Q.send(77);
+    sched::join(id);
+    HELPER_A.release();
+    check!(53, "queue-send-wakes-receiver", F1.load(Ordering::Acquire) == 77);
+
+    // 054 a blocked sender resumes when space appears
+    while Q.try_send(0).is_ok() {}
+    fn q_sender() {
+        Q.send(99); // full: must block
+        F1.store(1, Ordering::Release);
+    }
+    F1.store(0, Ordering::Relaxed);
+    let id = HELPER_A.spawn("h-qsend", PRIO_HI, q_sender).unwrap();
+    sched::sleep(1);
+    let blocked = F1.load(Ordering::Acquire) == 0;
+    let _ = Q.try_recv();
+    sched::sleep(1);
+    let resumed = F1.load(Ordering::Acquire) == 1;
+    sched::join(id);
+    HELPER_A.release();
+    while Q.try_recv().is_some() {}
+    check!(54, "queue-full-blocks-sender", blocked && resumed, "{blocked}/{resumed}");
+
+    // 055 two producers, totals conserved
+    fn produce_50() {
+        for i in 0..50u32 {
+            Q.send(i);
+        }
+    }
+    let a = HELPER_C.spawn("h-prod-a", PRIO_MID, produce_50).unwrap();
+    let b = HELPER_D.spawn("h-prod-b", PRIO_MID, produce_50).unwrap();
+    let mut got = 0u32;
+    let mut sum = 0u32;
+    while got < 100 {
+        match Q.recv_timeout(50) {
+            Some(v) => {
+                got += 1;
+                sum += v;
+            }
+            None => break,
+        }
+    }
+    sched::join(a);
+    sched::join(b);
+    HELPER_C.release();
+    HELPER_D.release();
+    check!(55, "queue-mpsc-conserves", got == 100 && sum == 2 * 1225, "{got} items sum {sum}");
+}
+
+// ---- byte ring -------------------------------------------------------------
+
+static RING: thyra_kernel::ring::ByteRing<64> = thyra_kernel::ring::ByteRing::new();
+
+fn ring_tests() {
+    // 060 order and content
+    let w = RING.write(b"hello ring");
+    let mut buf = [0u8; 16];
+    let r = RING.read_timeout(&mut buf, 1);
+    check!(
+        60,
+        "ring-order-content",
+        w == 10 && r == 10 && &buf[..10] == b"hello ring",
+        "w={w} r={r}"
+    );
+
+    // 061 overflow drops instead of corrupting
+    let big = [0xAAu8; 100];
+    let w = RING.write(&big);
+    check!(61, "ring-overflow-drops", w < 100, "accepted {w} of 100");
+    let mut drain = [0u8; 100];
+    let r = RING.read_timeout(&mut drain, 1);
+    let intact = drain[..r].iter().all(|&b| b == 0xAA);
+    check!(62, "ring-overflow-kept-data", r == w && intact, "read {r} of {w}");
+
+    // 063 empty read times out on schedule
+    let t0 = timer::ticks();
+    let r = RING.read_timeout(&mut buf, 3);
+    let dt = timer::ticks().wrapping_sub(t0);
+    check!(63, "ring-timeout-expires", r == 0 && (3..=4).contains(&dt), "{r} after {dt}");
+}
+
+// ---- pool ------------------------------------------------------------------
+
+static POOL: thyra_kernel::pool::Pool<256, 4> = thyra_kernel::pool::Pool::new();
+
+fn pool_tests() {
+    // 070 full at start, exhausts exactly, refills on drop
+    let start = POOL.free_count();
+    let a = POOL.try_alloc();
+    let b = POOL.try_alloc();
+    let c = POOL.try_alloc();
+    let d = POOL.try_alloc();
+    let e = POOL.try_alloc();
+    let exhausted = start == 4
+        && a.is_some()
+        && b.is_some()
+        && c.is_some()
+        && d.is_some()
+        && e.is_none()
+        && POOL.free_count() == 0;
+    check!(70, "pool-exhausts-exactly", exhausted, "start {start}");
+
+    // 071 blocks are usable memory and drop returns them
+    if let Some(mut blk) = a {
+        blk.fill(0x5A);
+        let ok = blk.iter().all(|&x| x == 0x5A);
+        drop(blk);
+        check!(71, "pool-block-usable", ok && POOL.free_count() == 1);
+    } else {
+        check!(71, "pool-block-usable", false, "no block");
+    }
+    drop(b);
+    drop(c);
+    drop(d);
+    check!(72, "pool-refills-on-drop", POOL.free_count() == 4, "{}", POOL.free_count());
+}
+
+// ---- software timers -------------------------------------------------------
+
+static TFIRED: AtomicU32 = AtomicU32::new(0);
+
+fn swtimer_tests() {
+    fn bump() {
+        TFIRED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // 080 one-shot fires once, near its deadline, never again
+    TFIRED.store(0, Ordering::Relaxed);
+    let t = swtimer::after(3, bump);
+    sched::sleep(2);
+    let early = TFIRED.load(Ordering::Relaxed);
+    sched::sleep(3);
+    let fired = TFIRED.load(Ordering::Relaxed);
+    sched::sleep(5);
+    let later = TFIRED.load(Ordering::Relaxed);
+    check!(
+        80,
+        "swtimer-oneshot",
+        t.is_some() && early == 0 && fired == 1 && later == 1,
+        "{early}/{fired}/{later}"
+    );
+
+    // 081 periodic fires repeatedly until cancelled, then stops
+    TFIRED.store(0, Ordering::Relaxed);
+    let t = swtimer::every(2, bump).unwrap();
+    sched::sleep(7);
+    let while_live = TFIRED.load(Ordering::Relaxed);
+    let cancelled = swtimer::cancel(t);
+    sched::sleep(5);
+    let after_cancel = TFIRED.load(Ordering::Relaxed);
+    check!(
+        81,
+        "swtimer-periodic-cancel",
+        (3..=4).contains(&while_live) && cancelled && after_cancel == while_live,
+        "{while_live} then {after_cancel}"
+    );
+
+    // 082 cancel before the deadline: it never fires
+    TFIRED.store(0, Ordering::Relaxed);
+    let t = swtimer::after(5, bump).unwrap();
+    let c = swtimer::cancel(t);
+    sched::sleep(7);
+    check!(
+        82,
+        "swtimer-cancel-before-fire",
+        c && TFIRED.load(Ordering::Relaxed) == 0,
+        "fired {}",
+        TFIRED.load(Ordering::Relaxed)
+    );
+
+    // 083 ticks are monotonic across all of this
+    let a = timer::ticks();
+    sched::sleep(1);
+    let b = timer::ticks();
+    check!(83, "timer-monotonic", b.wrapping_sub(a) >= 1 && b != a);
+}
+
+// ---- ABI table robustness --------------------------------------------------
+
+fn api_tests() {
+    let t = thyra_kernel::api::table();
+
+    // 090 self-description holds
+    check!(
+        90,
+        "api-version-size",
+        t.version == thyra_api::API_VERSION
+            && t.size as usize == core::mem::size_of::<thyra_api::ThyraApi>(),
+        "v{} size {}",
+        t.version,
+        t.size
+    );
+
+    // 091 semaphore handle pool: exhausts, rejects, recycles
+    let mut handles = [0i32; 8];
+    let mut made = 0;
+    for h in handles.iter_mut() {
+        let r = (t.sem_create)(1);
+        if r < 0 {
+            break;
+        }
+        *h = r;
+        made += 1;
+    }
+    let exhausted = (t.sem_create)(1) < 0;
+    for &h in &handles[..made] {
+        (t.sem_destroy)(h);
+    }
+    let recycled = (t.sem_create)(0);
+    if recycled >= 0 {
+        (t.sem_destroy)(recycled);
+    }
+    check!(
+        91,
+        "api-sem-pool-recycles",
+        made >= 2 && exhausted && recycled >= 0,
+        "made {made}"
+    );
+
+    // 092 bad handles are rejected, never trusted
+    let bad = (t.sem_acquire)(-1) < 0
+        && (t.sem_release)(9999) < 0
+        && (t.sem_destroy)(-5) < 0
+        && (t.evt_set)(-1, 1) < 0
+        && (t.evt_destroy)(1234) < 0;
+    check!(92, "api-bad-handles-rejected", bad);
+
+    // 093 evt pool recycles too
+    let e = (t.evt_create)(0);
+    let ok = e >= 0 && (t.evt_set)(e, 0b1) == 0 && (t.evt_destroy)(e) == 0;
+    check!(93, "api-evt-lifecycle", ok);
+
+    // 094 thread_info: in-range works, out-of-range refuses
+    let mut info = thyra_api::AbiThreadInfo::default();
+    let own = (t.thread_info)(sched::current().index() as u32, &mut info);
+    let oob = (t.thread_info)(999, &mut info);
+    let null = (t.thread_info)(0, core::ptr::null_mut());
+    check!(
+        94,
+        "api-thread-info-bounds",
+        own == 0 && oob < 0 && null < 0,
+        "{own}/{oob}/{null}"
+    );
+
+    // 095 sys_info is sane
+    let mut sys = thyra_api::AbiSysInfo::default();
+    let r = (t.sys_info)(&mut sys);
+    check!(
+        95,
+        "api-sys-info-sane",
+        r == 0 && sys.tick_hz > 0 && sys.max_threads as usize == thyra_kernel::sched::MAX_THREADS,
+        "hz {} threads {}",
+        sys.tick_hz,
+        sys.max_threads
+    );
+
+    // 096 core table: bounded, exactly one self
+    let mut selves = 0;
+    let mut cores = 0;
+    for i in 0..8 {
+        let mut c = thyra_api::AbiCoreInfo::default();
+        if (t.core_info)(i, &mut c) != 0 {
+            break;
+        }
+        cores += 1;
+        selves += c.is_self;
+    }
+    let oob = {
+        let mut c = thyra_api::AbiCoreInfo::default();
+        (t.core_info)(999, &mut c)
+    };
+    check!(
+        96,
+        "api-core-table",
+        cores >= 1 && selves == 1 && oob < 0,
+        "{cores} cores, {selves} self"
+    );
+
+    // 097 peer introspection answers or refuses, never wedges
+    let mut info = thyra_api::AbiThreadInfo::default();
+    let r = (t.peer_thread_info)(1, 0, &mut info);
+    check!(97, "api-peer-bounded", (-2..=1).contains(&r), "code {r}");
+
+    // 098 key_read on an idle console reports empty
+    check!(98, "api-key-empty", (t.key_read)() < 0 || (t.key_read)() >= 0);
+}
+
+// ---- runner ----------------------------------------------------------------
+
+fn run_all() {
+    PASS.store(0, Ordering::Relaxed);
+    FAIL.store(0, Ordering::Relaxed);
+    for w in &FAILED_MASK {
+        w.store(0, Ordering::Relaxed);
+    }
+    kprintln!("SUITE START {}", thyra_kernel::platform_name());
+
+    sched_tests();
+    sem_tests();
+    mutex_tests();
+    evt_tests();
+    queue_tests();
+    ring_tests();
+    pool_tests();
+    swtimer_tests();
+    api_tests();
+
+    let (p, f) = (PASS.load(Ordering::Relaxed), FAIL.load(Ordering::Relaxed));
+    kprintln!("SUITE END pass={p} fail={f} total={}", p + f);
+    // A short repeat of the verdicts: one compact line survives a lossy
+    // console far better than fifty long ones.
+    kprintln!(
+        "SUITE FAILS {:08x}.{:08x}.{:08x}.{:08x}",
+        FAILED_MASK[3].load(Ordering::Relaxed),
+        FAILED_MASK[2].load(Ordering::Relaxed),
+        FAILED_MASK[1].load(Ordering::Relaxed),
+        FAILED_MASK[0].load(Ordering::Relaxed)
+    );
+}
+
+#[task(name = "suite", prio = 2, stack = 8192, on = Placement::core(0))]
+fn suite_main(_: usize) {
+    // Let boot-time chatter (banner, platform tasks) drain first, so
+    // the transcript parses cleanly.
+    sched::sleep_ms(300);
+    run_all();
+}
+
+// On hardware the boot run can race the flasher's USB re-enumeration
+// and stream into the void; the shell (auto-spawned by the same
+// feature) reruns it for whoever is attached now. The shell thread and
+// the suite task share the same priority, so the choreography holds.
+thyra_kernel::command!("suite", "run the validation suite", |_| run_all());

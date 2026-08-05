@@ -15,7 +15,7 @@
 //!
 //! **Blocking-loop contract** (because of the deferred model): after
 //! marking the current thread non-runnable and calling the scheduler, code
-//! must LEAVE the irq-off section and retry its condition in a fresh one —
+//! must LEAVE the irq-off section and retry its condition in a fresh one;
 //! on a deferred arch the suspend only happens once interrupts re-enable.
 //! See [`sleep`], [`join`], and the loops in [`crate::sync`].
 
@@ -196,7 +196,7 @@ pub(crate) fn current_idx() -> usize {
 }
 
 /// Mark the current thread Blocked and pick a successor. Deferred-switch
-/// arches suspend only after the critical section ends — see the module
+/// arches suspend only after the critical section ends; see the module
 /// docs' blocking-loop contract.
 ///
 /// # Safety
@@ -210,6 +210,15 @@ pub(crate) unsafe fn block_current() {
 ///
 /// # Safety
 /// Caller must hold the irq-off critical section; `i` must be Blocked.
+/// False until the boot context becomes the idle thread: spawns before
+/// that must not reschedule (there is no valid thread context to switch
+/// away from yet); spawns after it preempt like any other readying.
+static LIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_live() {
+    LIVE.store(true, Ordering::Release);
+}
+
 pub(crate) unsafe fn unblock(i: usize) {
     tcb(i).state = State::Ready;
     schedule_locked();
@@ -264,11 +273,19 @@ pub unsafe fn spawn_raw(
             stack_len,
             ..FREE_TCB
         };
+        // Readying a thread is readying a thread: if it outranks the
+        // caller it runs NOW, exactly as an unblock would arrange (the
+        // suite's sched-preempt-on-spawn found the old lazy behavior on
+        // every target). Boot-time spawns stay lazy: the first switch
+        // belongs to the tick after the boot context becomes idle.
+        if LIVE.load(Ordering::Acquire) {
+            schedule_locked();
+        }
         Ok(ThreadId(slot))
     })
 }
 
-/// True once `id`'s slot has been reaped (post-join) or never used —
+/// True once `id`'s slot has been reaped (post-join) or never used,
 /// i.e. the stack is certainly no longer referenced.
 pub(crate) fn slot_is_free(id: usize) -> bool {
     if id >= MAX_THREADS {
@@ -278,7 +295,7 @@ pub(crate) fn slot_is_free(id: usize) -> bool {
 }
 
 /// Stack high-water mark for `id`: `(bytes_ever_used, total)`. Works by
-/// scanning for the first non-zero byte from the bottom of the stack —
+/// scanning for the first non-zero byte from the bottom of the stack;
 /// stacks start zeroed (static BSS), so untouched depth stays zero. The
 /// scan runs without masking IRQs (read-only, approximate by nature).
 /// Returns None for the idle thread (its boot stack isn't tracked) and
@@ -312,7 +329,7 @@ pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
 /// Forcibly terminate a thread. Refused for the idle thread, the caller,
 /// and threads blocked on a resource (their wait-queue membership would
 /// dangle). The slot is reaped immediately; any joiners wake and observe
-/// it Free. Held locks are NOT released — like any forced kill, use for
+/// it Free. Held locks are NOT released; like any forced kill, use for
 /// runaway compute, not for threads deep in kernel objects.
 pub fn kill(id: ThreadId) -> Result<(), &'static str> {
     with_irqs_off(|| unsafe {
@@ -479,7 +496,7 @@ pub fn sleep(nticks: u32) {
 
 /// Block until the absolute tick `deadline` (from [`timer::ticks`]);
 /// returns immediately if it already passed. The primitive that makes
-/// drift-free periodic scheduling possible — see [`timer::Periodic`].
+/// drift-free periodic scheduling possible; see [`timer::Periodic`].
 pub fn sleep_until(deadline: u32) {
     with_irqs_off(|| unsafe {
         if timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
@@ -498,7 +515,7 @@ pub fn sleep_ms(ms: u32) {
     sleep(ticks);
 }
 
-/// Block for (at least) `d` — `Duration`-friendly sugar over [`sleep_ms`].
+/// Block for (at least) `d`: `Duration`-friendly sugar over [`sleep_ms`].
 pub fn sleep_for(d: core::time::Duration) {
     sleep_ms(d.as_millis().min(u32::MAX as u128) as u32);
 }

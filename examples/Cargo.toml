@@ -13,6 +13,7 @@ thyra-api = { path = "../api" }
 board-current = { path = "../bsp/current" }
 
 [features]
+suite = ["thyra-kernel/shell"]
 # Exactly one example must be selected (xtask does this via --example NAME;
 # the default is multicore). Selecting several is a compile error on purpose.
 hello = []

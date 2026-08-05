@@ -38,6 +38,9 @@ mod channel;
 #[cfg(feature = "shell")]
 mod shell;
 
+#[cfg(feature = "suite")]
+mod suite;
+
 #[cfg(feature = "hal-demo")]
 mod hal_demo;
 
@@ -53,8 +56,8 @@ pub fn spawn_all(core: thyra_kernel::task::CoreId, cluster: thyra_kernel::task::
     thyra_kernel::task::spawn_registered(core, cluster);
 }
 
-#[cfg(not(any(feature = "hello", feature = "pingpong", feature = "multicore", feature = "mutex", feature = "lifecycle", feature = "channel", feature = "shell", feature = "hal-demo")))]
+#[cfg(not(any(feature = "hello", feature = "pingpong", feature = "multicore", feature = "mutex", feature = "lifecycle", feature = "channel", feature = "shell", feature = "suite", feature = "hal-demo")))]
 compile_error!(
     "select an example: build with `cargo xtask run <arch> --example <name>` \
-     or pass `-F thyra-examples/<name>` (hello, pingpong, multicore, mutex, lifecycle, channel, shell, hal-demo)"
+     or pass `-F thyra-examples/<name>` (hello, pingpong, multicore, mutex, lifecycle, channel, shell, suite, hal-demo)"
 );
