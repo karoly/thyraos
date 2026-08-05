@@ -1391,6 +1391,27 @@ fn timing_tests() {
         );
     }
 
+    // 109 the scheduler's ready bitmask still agrees with the thread
+    // table after heavy churn. `pick` walks the mask instead of the
+    // table, which is what makes table size free, but it means the
+    // mask IS the ready set as far as dispatch is concerned: a bit
+    // that drifts strands a runnable thread forever or dispatches a
+    // dead slot, and neither announces itself. So churn hard through
+    // every path that moves a thread between states, then recompute
+    // the set from the table and compare.
+    {
+        let mut churned = true;
+        for _ in 0..50 {
+            churned &= soak_iteration();
+        }
+        check!(
+            109,
+            "sched-ready-mask-consistent",
+            churned && sched::ready_mask_sane(),
+            "churn ok {churned}"
+        );
+    }
+
     // 107 critical-section cost: what the kernel pays to enter and
     // leave `with_irqs_off`: on a multi-core image that means masking
     // interrupts AND taking the big kernel lock, on a single-core one
@@ -1500,7 +1521,12 @@ fn soak_invariants() -> bool {
         }
         a && b && !c
     };
-    tokens && Q.try_recv().is_none() && POOL.free_count() == 4
+    // The ready bitmask is scheduler bookkeeping, and five seconds of
+    // mixed workload is the best chance we get to catch it drifting.
+    tokens
+        && Q.try_recv().is_none()
+        && POOL.free_count() == 4
+        && sched::ready_mask_sane()
 }
 
 fn soak_run(seconds: u32, report_id: u32) {

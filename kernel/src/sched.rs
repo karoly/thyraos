@@ -193,6 +193,73 @@ const fn idle_of(core: usize) -> usize {
     core
 }
 
+/// Slots in [`State::Ready`], one bit each. `pick` walks this instead
+/// of the whole table, so table size stops being a per-dispatch cost.
+/// It was: growing `MAX_THREADS` from 12 to 16 to make room for four
+/// cores cost the DISCO ~500 cycles per context switch, and all three
+/// single-core boards showed the same shape (+30 % to +40 % on context
+/// switch, -21 % to -23 % on soak) once SMP landed.
+///
+/// Every write goes through [`set_state`], [`set_state_in`] or
+/// [`free_slot`], because a bit that drifts from the table is not a
+/// slowdown but a fault: a missing bit strands a runnable thread
+/// forever, a stale one dispatches a dead slot. [`ready_mask_sane`]
+/// recomputes it from the table and suite case 109 checks it after
+/// heavy churn.
+static READY_MASK: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn mask_set(i: usize, ready: bool) {
+    if ready {
+        READY_MASK.fetch_or(1 << i, Ordering::Relaxed);
+    } else {
+        READY_MASK.fetch_and(!(1 << i), Ordering::Relaxed);
+    }
+}
+
+/// Change a slot's state, keeping [`READY_MASK`] in step.
+///
+/// # Safety
+/// Caller holds the irq-off critical section.
+#[inline]
+unsafe fn set_state(i: usize, s: State) {
+    (*POOL.0.get())[i].state = s;
+    mask_set(i, matches!(s, State::Ready));
+}
+
+/// As [`set_state`], for callers that already hold the pool borrow.
+#[inline]
+fn set_state_in(pool: &mut [Tcb; MAX_THREADS], i: usize, s: State) {
+    pool[i].state = s;
+    mask_set(i, matches!(s, State::Ready));
+}
+
+/// Retire a slot back to [`FREE_TCB`], keeping the mask in step.
+///
+/// # Safety
+/// Caller holds the irq-off critical section.
+#[inline]
+unsafe fn free_slot(i: usize) {
+    (*POOL.0.get())[i] = FREE_TCB;
+    mask_set(i, false);
+}
+
+/// Recompute the ready set from the table and compare: the mask is an
+/// optimization, and an optimization that can silently disagree with
+/// the thing it summarizes needs a way to be caught disagreeing.
+pub fn ready_mask_sane() -> bool {
+    with_irqs_off(|| unsafe {
+        let pool = &*POOL.0.get();
+        let mut want = 0usize;
+        for (i, t) in pool.iter().enumerate() {
+            if matches!(t.state, State::Ready) {
+                want |= 1 << i;
+            }
+        }
+        want == READY_MASK.load(Ordering::Relaxed)
+    })
+}
+
 static INITED: AtomicBool = AtomicBool::new(false);
 static CORES: AtomicUsize = AtomicUsize::new(1);
 static CURRENT: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
@@ -405,7 +472,7 @@ pub fn init_smp(api: ArchApi, cores: usize) {
         for c in 0..cores {
             let i = idle_of(c);
             pool[i].name = "idle";
-            pool[i].state = if c == 0 { State::Running } else { State::Ready };
+            set_state_in(pool, i, if c == 0 { State::Running } else { State::Ready });
             pool[i].prio = IDLE_PRIO;
             pool[i].base_prio = IDLE_PRIO;
             pool[i].affinity = 1 << c; // an idle thread never migrates
@@ -481,7 +548,7 @@ pub(crate) fn current_idx_on(core: usize) -> usize {
 /// # Safety
 /// Caller must hold the irq-off critical section.
 pub(crate) unsafe fn block_current() {
-    tcb(current_idx()).state = State::Blocked;
+    set_state(current_idx(), State::Blocked);
     schedule_locked();
 }
 
@@ -499,7 +566,7 @@ pub(crate) fn set_live() {
 }
 
 pub(crate) unsafe fn unblock(i: usize) {
-    tcb(i).state = State::Ready;
+    set_state(i, State::Ready);
     kick_for(i);
     schedule_locked();
 }
@@ -559,6 +626,7 @@ pub unsafe fn spawn_raw(
             stack_len,
             ..FREE_TCB
         };
+        mask_set(slot, true); // the Tcb above is built Ready
         // Readying a thread is readying a thread: if it outranks the
         // caller it runs NOW, exactly as an unblock would arrange (the
         // suite's sched-preempt-on-spawn found the old lazy behavior on
@@ -636,9 +704,10 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
                 debug_assert!(pool[i].held_locks == 0 || pool[i].state == State::Ready);
                 let joiners = pool[i].join_waiters;
                 pool[i] = FREE_TCB;
+                mask_set(i, false);
                 for j in 0..MAX_THREADS {
                     if joiners & (1 << j) != 0 {
-                        pool[j].state = State::Ready;
+                        set_state_in(pool, j, State::Ready);
                     }
                 }
                 for c in 0..core_count() {
@@ -681,10 +750,10 @@ pub fn exit() -> ! {
         tcb(cur).join_waiters = 0;
         for i in 0..MAX_THREADS {
             if joiners & (1 << i) != 0 {
-                tcb(i).state = State::Ready;
+                set_state(i, State::Ready);
             }
         }
-        tcb(cur).state = State::Exited;
+        set_state(cur, State::Exited);
         schedule_locked();
     });
     // Deferred-switch arches pass through here for a few instructions
@@ -706,13 +775,13 @@ pub fn fault_exit_current() -> ! {
         tcb(cur).join_waiters = 0;
         for i in 0..MAX_THREADS {
             if joiners & (1 << i) != 0 {
-                tcb(i).state = State::Ready;
+                set_state(i, State::Ready);
             }
         }
         // A faulted thread may well have died holding a lock; the
         // system keeps running either way, which is the point.
         tcb(cur).held_locks = 0;
-        tcb(cur).state = State::Exited;
+        set_state(cur, State::Exited);
         schedule_locked();
     });
     // The switch above does not come back to this stack.
@@ -735,7 +804,7 @@ pub fn join(id: ThreadId) {
         let done = with_irqs_off(|| unsafe {
             match tcb(id).state {
                 State::Exited => {
-                    *tcb(id) = FREE_TCB;
+                    free_slot(id);
                     true
                 }
                 State::Free => true, // already reaped (racing joiner)
@@ -770,7 +839,7 @@ pub fn try_reap(id: ThreadId) -> bool {
         match tcb(id.0).state {
             State::Exited => {
                 (arch().unwrap().unprotect_stack)(id.0);
-                *tcb(id.0) = FREE_TCB;
+                free_slot(id.0);
                 true
             }
             State::Free => true,
@@ -800,7 +869,7 @@ pub fn app_thread_gone(id: ThreadId, base: usize, len: usize) -> bool {
             State::Free => true,
             State::Exited if inside => {
                 (arch().unwrap().unprotect_stack)(id.0);
-                *tcb(id.0) = FREE_TCB;
+                free_slot(id.0);
                 true
             }
             _ => !inside,
@@ -815,7 +884,7 @@ pub fn sleep(nticks: u32) {
     }
     with_irqs_off(|| unsafe {
         let cur = current_idx();
-        tcb(cur).state = State::Sleeping;
+        set_state(cur, State::Sleeping);
         tcb(cur).wake_at = timer::ticks().wrapping_add(nticks);
         schedule_locked();
     });
@@ -830,7 +899,7 @@ pub fn sleep_until(deadline: u32) {
             return; // already due
         }
         let cur = current_idx();
-        tcb(cur).state = State::Sleeping;
+        set_state(cur, State::Sleeping);
         tcb(cur).wake_at = deadline;
         schedule_locked();
     });
@@ -977,7 +1046,7 @@ pub unsafe fn secondary_start(core: usize) {
     let i = idle_of(core);
     lock_acquire(core);
     let pool = &mut *POOL.0.get();
-    pool[i].state = State::Running;
+    set_state_in(pool, i, State::Running);
     pool[i].on_core = core as u8;
     CURRENT[core].store(i, Ordering::Relaxed);
     PREV[core].store(i, Ordering::Relaxed);
@@ -1002,6 +1071,7 @@ pub fn on_tick(now: u32) {
         for (i, t) in pool.iter_mut().enumerate() {
             if t.state == State::Sleeping && now.wrapping_sub(t.wake_at) as i32 >= 0 {
                 t.state = State::Ready;
+                mask_set(i, true);
                 woke = Some(i);
             }
         }
@@ -1054,21 +1124,35 @@ pub fn pendsv_swap(cur_sp: *mut u8) -> *mut u8 {
 unsafe fn pick(pool: &[Tcb; MAX_THREADS], cur: usize, core: usize) -> usize {
     let mut best = idle_of(core);
     let mut best_prio = u16::MAX;
-    for off in 1..=MAX_THREADS {
-        let i = (cur + off) % MAX_THREADS;
+
+    // The candidates are the Ready slots, plus the current thread if
+    // it is still Running: it stays in the running to keep its slice,
+    // which is what lets an unchanged decision return `cur`. A thread
+    // Running on ANOTHER core is deliberately absent, and that is what
+    // makes one shared ready set safe for every core to scan.
+    let mut cand = READY_MASK.load(Ordering::Relaxed);
+    if matches!(pool[cur].state, State::Running) {
+        cand |= 1 << cur;
+    }
+
+    // Rotate so the walk starts just after `cur`. The old full-table
+    // scan got round-robin among equal priorities for free by counting
+    // from `cur + 1`; iterating set bits ascending would instead always
+    // favour low slot numbers and starve the others.
+    let start = (cur + 1) % MAX_THREADS;
+    const SLOTS: usize = (1 << MAX_THREADS) - 1;
+    let mut rot = ((cand >> start) | (cand << (MAX_THREADS - start))) & SLOTS;
+
+    while rot != 0 {
+        let bit = rot.trailing_zeros() as usize;
+        rot &= rot - 1; // clear the lowest set bit
+        let i = (bit + start) % MAX_THREADS;
         let t = &pool[i];
-        // Affinity: 0 means "anywhere". A thread Running elsewhere is
-        // not available to this core, which is what makes the same
-        // ready list safe for every core to scan.
+        // Affinity: 0 means "anywhere".
         if t.affinity != 0 && t.affinity & (1 << core) == 0 {
             continue;
         }
-        let runnable = match t.state {
-            State::Ready => true,
-            State::Running => i == cur,
-            _ => false,
-        };
-        if runnable && (t.prio as u16) < best_prio {
+        if (t.prio as u16) < best_prio {
             best = i;
             best_prio = t.prio as u16;
         }
@@ -1091,10 +1175,10 @@ pub(crate) unsafe fn schedule_locked() {
         return;
     }
     if pool[cur].state == State::Running {
-        pool[cur].state = State::Ready;
+        set_state_in(pool, cur, State::Ready);
         pool[cur].on_core = NO_CORE;
     }
-    pool[next].state = State::Running;
+    set_state_in(pool, next, State::Running);
     pool[next].on_core = me as u8;
 
     if api.deferred_switch {
