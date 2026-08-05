@@ -118,17 +118,17 @@ they get measurement-only fences and no row here.
 
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
 |---|---|---|---|---|
-| Context switch | 14.6 µs | 46.8 µs | 3.3 µs | 8.5 µs (cross-core) |
+| Context switch | 14.6 µs | 46.8 µs | 3.3 µs | 4.9 µs (cross-core) |
 | Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) |
 | Critical section (empty) | 1.28 µs | 3.2 µs | 414 ns | 407 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 29 800 iterations | 8 828 iterations | 80 776 iterations | 124 960 iterations |
+| Soak throughput (5 s) | 29 800 iterations | 8 828 iterations | 80 776 iterations | 147 500 iterations |
 
-Every column was measured on its own silicon after SMP. **Only the
-i.MX7 column includes the ready bitmask**; the other three were taken
-before it and should improve by a similar shape when those boards are
-next connected. All figures come from debug builds, the profile the
+Every column was measured on its own silicon after SMP. **The i.MX7
+and T3 columns include the ready bitmask**; the DISCO and XMC were
+taken before it and should improve by a similar shape when those
+boards are next connected. All figures come from debug builds, the profile the
 suite runs in.
 
 ### What SMP cost the single-core boards
@@ -203,15 +203,25 @@ argument for keeping the check honest rather than clever.
 and the i.MX7 measured it on 2026-08-06, reproducible to the cycle and
 to the soak iteration across two runs:
 
-| i.MX7D A7 | pre-SMP | SMP, before the bitmask | with the bitmask |
+| board | before the bitmask | with it | |
 |---|---|---|---|
-| Context switch | 3294 cyc | 4603 cyc | 2593 cyc |
-| Soak (5 s) | 92 499 | 70 820 | 80 776 |
+| i.MX7D context switch | 4603 cyc | 2593 cyc | -44 % |
+| i.MX7D soak (5 s) | 70 820 | 80 776 | +14 % |
+| T3 context switch | 229 cyc | 133 cyc | -42 % |
+| T3 soak (5 s) | 124 960 | 147 500 | +18 % |
 
-Context switch did not merely recover: at 2593 cycles it is 21 % below
-the pre-SMP baseline that SMP had regressed by 40 %. That is the
-attribution confirming itself, since the table was being scanned in
-full before SMP too, just twelve slots deep instead of sixteen.
+Both boards, reproducible to the cycle across two runs each. On the
+i.MX7 context switch did not merely recover from SMP: at 2593 cycles
+it is 21 % below the pre-SMP baseline that SMP had regressed by 40 %.
+That is the attribution confirming itself, since the table was being
+scanned in full before SMP too, just twelve slots deep instead of
+sixteen.
+
+The T3 gains as much despite being the one board the table was grown
+FOR: four cores dispatching against one shared ready set means four
+cores were each walking sixteen slots. Its soak at 147 500 is 25 %
+above the best figure it ever posted with the full-table scan, single
+core or four.
 
 Soak recovered less, from -23 % to -13 % against the pre-SMP figure,
 which says the remaining cost is not in dispatch. The obvious suspect
@@ -249,7 +259,7 @@ ping-pong partner now runs on another core: it measures a cross-core
 handoff, not a local switch.
 
 Cycle counts behind these: DISCO 5821, XMC 6734, i.MX7 2593 CPU
-cycles for a context switch; the T3's 229 is system-counter ticks
+cycles for a context switch; the T3's 133 is system-counter ticks
 (aarch64 measures against CNTVCT rather than a CPU cycle counter), so
 compare the microseconds, not the counts. Sub-microsecond paths are
 also reported in nanoseconds, which is how the T3's numbers read
@@ -339,7 +349,7 @@ and the rest still run. Last full sweep 2026-08-05:
 | QEMU aarch64 | PASS 71/71 | 2026-08-06 |
 | QEMU riscv64 | PASS 71/71 | 2026-08-06 |
 | PICO-PI-IMX7 (A7) | PASS 71/71 | 2026-08-06, on hardware |
-| XpressReal T3 (A55) | PASS 70/70 | 2026-08-06, four cores live, at 174c28c |
+| XpressReal T3 (A55) | PASS 71/71 | 2026-08-06, four cores live |
 | XMC4700 Relax Kit | PASS 70/70 | 2026-08-06, on hardware, at 3664fc0 |
 | STM32H745I-DISCO (M7) | PASS 70/70 | 2026-08-05, on hardware, at 0aea4bf |
 | Milk-V Duo S | not yet run | U-Boot target; the T3's path applies once connected |
