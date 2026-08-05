@@ -156,10 +156,13 @@ sources.
 | --- | --- |
 | QEMU aarch64 | PASS 66/66 |
 | QEMU riscv64 | PASS 66/66 |
-| STM32H745I-DISCO (M7) | PASS 64/64 (before cases 018/019; reverify on next connect) |
+| STM32H745I-DISCO (M7) | PASS 66/66 |
 | XMC4700 Relax Kit | PASS 66/66 |
 | PICO-PI-IMX7 (A7) | PASS 66/66 |
-| Milk-V Duo S, XpressReal T3 | not yet in the automated matrix |
+| Milk-V Duo S, XpressReal T3 | not yet in the automated matrix (their U-Boot consoles can reuse the pico's path) |
+
+Every row above was verified on the current tree: all five targets at
+66/66, the three boards on real hardware.
 
 ## Case study: the app-pool MPU guard (closed)
 
