@@ -38,6 +38,7 @@ mod stub {
     pub fn irq_register(_irq: usize, _handler: fn()) {}
     pub fn irq_enable(_irq: usize) {}
     pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+    pub fn unprotect_stack(_slot: usize) {}
     pub fn dcache_clean(_addr: usize, _len: usize) {}
     pub fn dcache_invalidate(_addr: usize, _len: usize) {}
 }
@@ -51,6 +52,7 @@ pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi
     init_stack,
     context_switch,
     protect_stack,
+    unprotect_stack,
     deferred_switch: true,
 };
 

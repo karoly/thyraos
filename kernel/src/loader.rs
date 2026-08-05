@@ -298,10 +298,19 @@ impl Loader {
         crate::sync_code(base, self.blob_len as usize);
 
         let entry = base + self.entry_off as usize;
-        // Stack at the block's top, 16-aligned both ends.
+        // Stack at the block's top. Its BASE must be 256-aligned, not
+        // merely 16: an MPU stack guard is a 256-byte region and the
+        // architecture requires such a region to be 256-aligned, so an
+        // unaligned base makes the guard cover the 256 bytes BELOW the
+        // stack, i.e. this app's own bss. (Found on the XMC, whose pool
+        // lands at an address where that bites; every M-class board was
+        // exposed.) Rounding down grows the stack by under 256 bytes.
         let block_end = (block.as_ptr() as usize + APP_BLOCK) & !15;
-        let stack_len = (self.stack_len as usize) & !15;
-        let stack_base = block_end - stack_len;
+        let stack_base = (block_end - ((self.stack_len as usize) & !15)) & !255;
+        let stack_len = block_end - stack_base;
+        if stack_base < base + self.blob_len as usize + self.bss_len as usize {
+            return Err(LoadError::TooBig);
+        }
         let mut running = RUNNING.lock();
         let slot_idx = running
             .iter()

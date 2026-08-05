@@ -10,7 +10,7 @@ changes.
   `JLinkExe` (loadbin to `0x0C000000`, the *uncached* flash alias) and
   falls back to probe-rs. probe-rs alone cannot attach to an **erased**
   XMC: its attach breakpoints the reset vector, which reads 0xFFFFFFFF.
-- **Clock**: **144 MHz**, configured by `platform/src/clocks.rs` (12 MHz
+- **Clock**: **144 MHz**, configured by `m4/src/clocks.rs` (12 MHz
   crystal ÷2 ×48 = 288 MHz VCO, ÷2 → fSYS; flash wait states first, then
   the K2 step-up 24→48→72→96→120→144 MHz from Infineon's own sequence).
   Bounded waits fall back to the boot clock rather than hanging.

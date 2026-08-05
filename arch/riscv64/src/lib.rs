@@ -40,6 +40,7 @@ pub use stub::*;
 
 /// Stack-guard hook: no hardware watchpoint/MMU wiring yet on this arch.
 pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+    pub fn unprotect_stack(_slot: usize) {}
 
 /// The scheduler hooks bundled for `BootInfo::sched_api`.
 pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi {
@@ -48,6 +49,7 @@ pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi
     init_stack,
     context_switch,
     protect_stack,
+    unprotect_stack,
     deferred_switch: false,
 };
 

@@ -758,7 +758,9 @@ fn test_platform(p: &Platform, release: bool) -> String {
             // priority 1 for up to ~10 s and distorts jitter numbers
             // (seen as suite fails 81/104 when triggered too early).
             std::thread::sleep(std::time::Duration::from_secs(12));
-            serial_suite(115_200, 3)
+            // Merge rounds generously: even "clean" debug probes have
+            // turned lossy after a replug (seen on the XMC's J-Link).
+            serial_suite(115_200, 8)
         }
         Run::UBoot { load_addr } => {
             let Some(tty) = console_port() else {

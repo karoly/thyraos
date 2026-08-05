@@ -229,6 +229,7 @@ pub unsafe fn context_switch(save: *mut *mut u8, load: *mut u8) {
 
 /// No MPU/MMU protection wired yet on this port.
 pub fn protect_stack(_slot: usize, _base: *mut u8) {}
+pub fn unprotect_stack(_slot: usize) {}
 
 /// Registered IRQ handlers, indexed by GIC intid (SGIs and PPIs are
 /// 0..31, SPIs from 32). Same one-slot-per-line model as armv7em.

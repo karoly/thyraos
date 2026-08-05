@@ -373,6 +373,20 @@ pub fn protect_stack(slot: usize, base: *mut u8) {
     }
 }
 
+/// Disarm the guard for a freed slot (see the kernel's reap paths):
+/// the region number is the slot, so one RASR clear does it.
+pub fn unprotect_stack(slot: usize) {
+    let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
+    if slot == 0 || slot >= dregion {
+        return;
+    }
+    unsafe {
+        write_volatile(MPU_RNR as *mut u32, slot as u32);
+        write_volatile(MPU_RASR as *mut u32, 0);
+        asm!("dsb", "isb");
+    }
+}
+
 // MemManage recovery: a tiny shim hands the Rust handler the exception
 // frame pointer; the handler rewrites the stacked PC so the faulting
 // thread "returns" into the kernel's thread-exit path instead of retrying

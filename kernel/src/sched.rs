@@ -75,6 +75,11 @@ pub struct ArchApi {
     /// Arm a hardware no-access guard at a task stack's base (MPU on
     /// Cortex-M; no-op until MMU support on the A-class/RISC-V ports).
     pub protect_stack: fn(slot: usize, base: *mut u8),
+    /// Disarm slot's stack guard: a freed slot's memory may be reused
+    /// for anything (the app pool hands blocks back), and a stale
+    /// guard over it faults innocent threads. Found on the XMC: the
+    /// suite's second loader round hit round one's leftover guard.
+    pub unprotect_stack: fn(slot: usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -444,6 +449,7 @@ pub fn try_reap(id: ThreadId) -> bool {
     with_irqs_off(|| unsafe {
         match tcb(id.0).state {
             State::Exited => {
+                (arch().unwrap().unprotect_stack)(id.0);
                 *tcb(id.0) = FREE_TCB;
                 true
             }
@@ -473,6 +479,7 @@ pub fn app_thread_gone(id: ThreadId, base: usize, len: usize) -> bool {
         match t.state {
             State::Free => true,
             State::Exited if inside => {
+                (arch().unwrap().unprotect_stack)(id.0);
                 *tcb(id.0) = FREE_TCB;
                 true
             }
