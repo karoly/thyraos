@@ -117,7 +117,8 @@ A7 side boots: console, vectors, preemptive 100 Hz scheduling, caches
 on, the interactive shell over UART5, and the full validation suite at
 64/64. The M4 side boots too: its own ThyraOS instance runs from DDR
 (image embedded in the A7's, copied to `M4_IMAGE_ADDR`), started,
-stopped and restarted by the A7 through the SRC (`m4` shell command;
+stopped and restarted by the A7 through the SRC (`core` shell command,
+the same vocabulary as the DISCO's peer control;
 SP/PC planted at OCRAM_S 0x0018_0000, `SRC_M4RCR` bit 0 clear + bit 3
 set, facts from U-Boot's `imx_bootaux.c`). Its console rides a
 NON-coherent log ring (`board::ncring`): the M4 writes uncached, the

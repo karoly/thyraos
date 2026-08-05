@@ -100,31 +100,35 @@ fn m4_stop() {
     }
 }
 
-thyra_kernel::command!("m4", "m4 [start|stop|restart]: Cortex-M4 lifecycle", |args| {
+// Same command vocabulary as every AMP board (`core start|stop|
+// restart`): the DISCO drives its CM4 through a shared-SRAM boot gate,
+// this board drives its M4 through the SRC. One UX, per-board
+// mechanism.
+thyra_kernel::command!("core", "core [start|stop|restart]: M4 core lifecycle", |args| {
     match args.trim() {
         "" => thyra_kernel::kprintln!(
-            "m4: {} (image {} bytes)",
+            "M4 {} (image {} bytes)",
             if m4_running() { "running" } else { "held in reset" },
             M4_IMAGE.len()
         ),
         "start" => {
             if m4_running() {
-                return thyra_kernel::kprintln!("m4: already running (`m4 restart`?)");
+                return thyra_kernel::kprintln!("M4 already running (`core restart`?)");
             }
             m4_start();
-            thyra_kernel::kprintln!("m4: released (console follows via the log ring)");
+            thyra_kernel::kprintln!("M4 released (console follows via the log ring)");
         }
         "stop" => {
             m4_stop();
-            thyra_kernel::kprintln!("m4: held in reset");
+            thyra_kernel::kprintln!("M4 held in reset");
         }
         "restart" => {
             m4_stop();
             thyra_kernel::sched::sleep_ms(10);
             m4_start();
-            thyra_kernel::kprintln!("m4: restarted");
+            thyra_kernel::kprintln!("M4 restarted");
         }
-        _ => thyra_kernel::kprintln!("usage: m4 [start|stop|restart]"),
+        _ => thyra_kernel::kprintln!("usage: core [start|stop|restart]"),
     }
 });
 

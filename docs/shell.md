@@ -61,7 +61,7 @@ core with cluster, load, and thread table.
 | --- | --- |
 | `psall` | thread tables of every core (peers answer over shared-memory channels) |
 | `connect` | interactive shell ON the peer core (`exit` or ctrl-d returns) |
-| `core [start\|stop\|restart]` | peer lifecycle through the boot gate |
+| `core [start\|stop\|restart]` | peer-core lifecycle (DISCO: CM4 via the boot gate; pico: M4 via the SRC) |
 | `spawn /mnt/<vol>/<app>` | run a loadable app ON the peer (streamed to its loader) |
 | `rkill <id>` | kill a peer thread by its `psall` row |
 | `prime <n>` | ask the worker core to compute (round-trip demo) |
