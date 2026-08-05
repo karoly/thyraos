@@ -22,7 +22,7 @@ use thyra_drivers::stm32_usart::Stm32Usart;
 use thyra_kernel::ipc::ByteRing;
 use thyra_kernel::{sched, BootInfo};
 
-use board_stm32h745i_disco as board;
+use board_current as board;
 
 const LOG_RING: usize = board::SHARED_SRAM.base + board::LOG_RING_OFF;
 const SHARED_IPC: usize = board::SHARED_SRAM.base + board::APP_IPC_OFF;

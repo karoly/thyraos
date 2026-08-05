@@ -8,7 +8,7 @@
 use thyra_drivers::uart16550::Uart16550;
 use thyra_kernel::BootInfo;
 
-use board_qemu_virt_riscv64 as board;
+use board_current as board;
 
 static UART: Uart16550 =
     unsafe { Uart16550::new(board::CONSOLE.mmio.base, board::CONSOLE.reg_shift as usize) };

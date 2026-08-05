@@ -14,69 +14,6 @@ dependencies = [
 name = "board-current"
 version = "0.1.0"
 dependencies = [
- "board-milkv-duos",
- "board-pico-pi-imx7",
- "board-qemu-virt-aarch64",
- "board-qemu-virt-riscv64",
- "board-stm32h745i-disco",
- "board-xmc4700-relax",
- "board-xpressreal-t3",
-]
-
-[[package]]
-name = "board-milkv-duos"
-version = "0.1.0"
-dependencies = [
- "thyra-dtc",
- "thyra-hal",
-]
-
-[[package]]
-name = "board-pico-pi-imx7"
-version = "0.1.0"
-dependencies = [
- "thyra-dtc",
- "thyra-hal",
-]
-
-[[package]]
-name = "board-qemu-virt-aarch64"
-version = "0.1.0"
-dependencies = [
- "thyra-dtc",
- "thyra-hal",
-]
-
-[[package]]
-name = "board-qemu-virt-riscv64"
-version = "0.1.0"
-dependencies = [
- "thyra-dtc",
- "thyra-hal",
-]
-
-[[package]]
-name = "board-stm32h745i-disco"
-version = "0.1.0"
-dependencies = [
- "thyra-drivers",
- "thyra-dtc",
- "thyra-hal",
-]
-
-[[package]]
-name = "board-xmc4700-relax"
-version = "0.1.0"
-dependencies = [
- "thyra-drivers",
- "thyra-dtc",
- "thyra-hal",
-]
-
-[[package]]
-name = "board-xpressreal-t3"
-version = "0.1.0"
-dependencies = [
  "thyra-drivers",
  "thyra-dtc",
  "thyra-hal",
@@ -88,7 +25,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-stm32h745i-disco",
  "thyra-arch-armv7em",
  "thyra-drivers",
  "thyra-examples",
@@ -101,7 +37,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-stm32h745i-disco",
  "thyra-arch-armv7em",
  "thyra-drivers",
  "thyra-examples",
@@ -121,7 +56,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-milkv-duos",
  "thyra-arch-riscv64",
  "thyra-drivers",
  "thyra-examples",
@@ -134,7 +68,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-pico-pi-imx7",
  "thyra-arch-armv7a",
  "thyra-drivers",
  "thyra-examples",
@@ -147,7 +80,7 @@ name = "pico-pi-imx7-m4"
 version = "0.1.0"
 dependencies = [
  "application",
- "board-pico-pi-imx7",
+ "board-current",
  "thyra-arch-armv7em",
  "thyra-drivers",
  "thyra-examples",
@@ -160,7 +93,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-qemu-virt-aarch64",
  "thyra-arch-aarch64",
  "thyra-drivers",
  "thyra-examples",
@@ -173,7 +105,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-qemu-virt-riscv64",
  "thyra-arch-riscv64",
  "thyra-drivers",
  "thyra-examples",
@@ -283,7 +214,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-xmc4700-relax",
  "thyra-arch-armv7em",
  "thyra-drivers",
  "thyra-examples",
@@ -297,7 +227,6 @@ version = "0.1.0"
 dependencies = [
  "application",
  "board-current",
- "board-xpressreal-t3",
  "thyra-arch-aarch64",
  "thyra-drivers",
  "thyra-examples",

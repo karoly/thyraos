@@ -8,7 +8,7 @@
 use thyra_drivers::pl011::Pl011;
 use thyra_kernel::BootInfo;
 
-use board_qemu_virt_aarch64 as board;
+use board_current as board;
 
 static UART: Pl011 = unsafe { Pl011::new(board::CONSOLE.mmio.base) };
 

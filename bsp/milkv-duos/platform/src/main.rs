@@ -10,7 +10,7 @@
 #![no_std]
 #![no_main]
 
-use board_milkv_duos as board;
+use board_current as board;
 use thyra_drivers::uart16550::Uart16550;
 use thyra_kernel::BootInfo;
 

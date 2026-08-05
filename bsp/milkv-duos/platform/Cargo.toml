@@ -12,7 +12,6 @@ path = "src/main.rs"
 thyra-kernel = { path = "../../../kernel" }
 thyra-examples = { path = "../../../examples", optional = true }
 board-current = { path = "../../current", features = ["milkv-duos"] }
-board-milkv-duos = { path = "../board" }
 thyra-drivers = { path = "../../../drivers" }
 thyra-arch-riscv64 = { path = "../../../arch/riscv64" }
 application = { path = "../../../application", optional = true }

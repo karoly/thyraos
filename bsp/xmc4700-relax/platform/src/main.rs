@@ -14,7 +14,7 @@ mod clocks;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use board_xmc4700_relax as board;
+use board_current as board;
 use thyra_drivers::xmc4::{ccu4, gpio, scu, usic_uart::UsicUart};
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;

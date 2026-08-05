@@ -10,7 +10,6 @@ thyra-kernel = { path = "../../../kernel" }
 application = { path = "../../../application", optional = true }
 thyra-examples = { path = "../../../examples", optional = true }
 board-current = { path = "../../current", features = ["qemu-virt-riscv64"] }
-board-qemu-virt-riscv64 = { path = "../board" }
 thyra-drivers = { path = "../../../drivers" }
 thyra-arch-riscv64 = { path = "../../../arch/riscv64" }
 

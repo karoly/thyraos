@@ -7,8 +7,8 @@ edition.workspace = true
 # Started and stopped by the A7 kernel (`m4` shell command), console
 # via the non-coherent log ring the A7 pumps.
 [dependencies]
+board-current = { path = "../../current", features = ["pico-pi-imx7"] }
 thyra-kernel = { path = "../../../kernel", features = ["shell"] }
-board-pico-pi-imx7 = { path = "../board" }
 thyra-drivers = { path = "../../../drivers" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em" }
 thyra-examples = { path = "../../../examples", optional = true }

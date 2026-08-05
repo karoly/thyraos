@@ -307,12 +307,11 @@ fn parse_body(lx: &mut Lexer, name: String) -> Result<Node, ParseError> {
 #[cfg(test)]
 mod tests;
 
-/// The whole board-crate build step as one call: every dts board's
-/// `build.rs` is `fn main() { thyra_dtc::build_board() }`. Reads
-/// `../board.dts`, writes the generated consts and the DTB into
-/// OUT_DIR for `thyra_hal::board_from_dts!` to include.
-pub fn build_board() {
-    let dts = "../board.dts";
+/// The whole board build step as one call: `bsp/current`'s build.rs
+/// resolves the selected board's `board.dts` and passes it here; the
+/// generated consts and the DTB land in OUT_DIR for
+/// `thyra_hal::board_from_dts!` to include.
+pub fn build_board(dts: &str) {
     println!("cargo:rerun-if-changed={dts}");
     let src = std::fs::read_to_string(dts).expect("read board.dts");
     let tree = parse(&src).unwrap_or_else(|e| panic!("{e}"));

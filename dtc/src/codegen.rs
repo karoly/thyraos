@@ -139,6 +139,7 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
             }
             "memory-map" => gen_memories(node, &mut out)?,
             "pins" => gen_pins(node, &mut out)?,
+            "pin-arrays" => gen_pin_arrays(node, &mut out)?,
             "constants-u32" => gen_consts(node, &mut out, "u32")?,
             "constants-usize" => gen_consts(node, &mut out, "usize")?,
             "constants-u8" => gen_consts(node, &mut out, "u8")?,
@@ -347,6 +348,24 @@ fn gen_pins(node: &Node, out: &mut String) -> Result<(), CodegenError> {
         out.push_str(&format!(
             "pub const {name}: thyra_hal::dt::PinRef = {};\n",
             pin_ref(spec)?
+        ));
+    }
+    Ok(())
+}
+
+/// `pin-arrays { SD_PINS = "P3.6", "P3.5", ...; }` → a `[PinRef; N]`
+/// const, for pin groups a controller consumes as a unit.
+fn gen_pin_arrays(node: &Node, out: &mut String) -> Result<(), CodegenError> {
+    for (name, value) in &node.props {
+        let Value::Strings(specs) = value else {
+            return Err(err(format!("pin-arrays: '{name}' must be pin strings")));
+        };
+        let refs: Result<Vec<_>, _> = specs.iter().map(|s| pin_ref(s)).collect();
+        let refs = refs?;
+        out.push_str(&format!(
+            "pub const {name}: [thyra_hal::dt::PinRef; {}] = [\n    {},\n];\n",
+            refs.len(),
+            refs.join(",\n    ")
         ));
     }
     Ok(())

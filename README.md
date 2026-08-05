@@ -42,8 +42,8 @@ Your application lives in `application/` (ships as a hello template);
 ## Layout
 
 `kernel/` portable core · `arch/*` boot/vectors/switch per ISA ·
-`hal/` traits + device-tree vocabulary · `bsp/<board>/` board + image
-crates · `drivers/` vendor driver families · `fs/` `fdt/` `dtc/`
+`hal/` traits + device-tree vocabulary · `bsp/<board>/` board.dts + image
+crates (`bsp/current` compiles the selected tree) · `drivers/` vendor driver families · `fs/` `fdt/` `dtc/`
 filesystem and device-tree tooling · `examples/` demo suite +
 validation suite · `api/` the application ABI · `xtask/` build/flash/
 test automation.

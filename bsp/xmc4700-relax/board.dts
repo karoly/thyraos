@@ -34,13 +34,8 @@
     /* microSD slot on the SDMMC (board manual Table 9). These pins are
      * HARDWARE-controlled (HWSEL = HW0), not ALT-muxed: the alt digit
      * is deliberately absent. Order: CLK, CMD, DAT0..DAT3. */
-    pins {
-        SD_CLK = "P3.6";
-        SD_CMD = "P3.5";
-        SD_DAT0 = "P4.0";
-        SD_DAT1 = "P1.6";
-        SD_DAT2 = "P1.7";
-        SD_DAT3 = "P4.1";
+    pin-arrays {
+        SD_PINS = "P3.6", "P3.5", "P4.0", "P1.6", "P1.7", "P4.1";
     };
 
     /* Silkscreen labels, never colours. Buttons sit on the analog port

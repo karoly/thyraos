@@ -84,22 +84,24 @@ await hardware re-verification.
 ### Which board is used, and adding a new one
 
 **The image crate is the board choice.** Each image's `Cargo.toml`
-(e.g. `bsp/stm32h745i-disco/cm7/`) selects its board on the
-`bsp/current` facade:
+(e.g. `bsp/stm32h745i-disco/cm7/`) selects its board on `bsp/current`:
 
 ```toml
 board-current = { path = "../../current", features = ["stm32h745i-disco"] }
 ```
 
-Examples and libraries write `use board_current as board;` and never name
-a concrete board; cargo feature unification carries the platform's
-selection through the whole graph. To bring up a new board:
+`bsp/current` is THE board crate for the whole fleet: its build step
+compiles the selected board's `board.dts` (cargo exposes the feature
+to it), so there are no per-board crates at all. Everything writes
+`use board_current as board;` and never names a concrete board. To
+bring up a new board:
 
-1. Write `bsp/my-board/board/` (device tree + `take_*` singletons; the
-   board contract is documented in `bsp/current/src/lib.rs`).
-2. Register it in `bsp/current` (an optional dependency + feature).
-3. Write its image crate under `bsp/my-board/` (linker script, clocks,
-   console glue) and point its `board-current` feature at your board.
+1. Write `bsp/my-board/board.dts` (the board contract is documented in
+   `bsp/current/src/lib.rs`).
+2. Add the feature name to `bsp/current` (one line in its Cargo.toml
+   and its build.rs board list).
+3. Write the image crate under `bsp/my-board/` (linker script, clocks,
+   console glue) with the `board-current` feature naming your board.
 
 The examples are untouched, not even their `Cargo.toml`.
 

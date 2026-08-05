@@ -10,7 +10,7 @@
 #![no_std]
 #![no_main]
 
-use board_pico_pi_imx7 as board;
+use board_current as board;
 use thyra_drivers::imx7::uart::ImxUart;
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;

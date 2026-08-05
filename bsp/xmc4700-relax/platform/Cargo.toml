@@ -12,7 +12,6 @@ path = "src/main.rs"
 thyra-kernel = { path = "../../../kernel" }
 thyra-examples = { path = "../../../examples", optional = true }
 board-current = { path = "../../current", features = ["xmc4700-relax"] }
-board-xmc4700-relax = { path = "../board" }
 thyra-drivers = { path = "../../../drivers" }
 thyra-hal = { path = "../../../hal" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em" }
