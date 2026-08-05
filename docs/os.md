@@ -51,8 +51,12 @@ Hardware is described **once, as data**: every hardware-verified board
 single source of its wiring, compiled by `dtc/` from the board crate's
 `build.rs` into named consts, and also into a real DTB the platform
 hands the kernel, so `/dt` shows the same tree the build consumed. A
-typo'd tree fails the build, never the boot; the crates keep only what
-a tree cannot express (the `take_*` ownership layer). Pin syntax covers two vendor dialects: STM32
+typo'd tree fails the build, never the boot. Even the owned-device
+layer is generated: the tree names its driver family
+(`thyra,driver-family`) and `take_led`/`take_button` come out of the
+compiler with identical single-ownership semantics on every board, so
+a dts board crate contains no hand-written code unless the board has
+something genuinely unique (a composed constant, say). Pin syntax covers two vendor dialects: STM32
 letter banks (`PB10.7`) and numeric ports (`P3.6`, `P1.5.2`). The
 remaining boards (Duo S, T3) still declare consts by hand and migrate
 the same way.

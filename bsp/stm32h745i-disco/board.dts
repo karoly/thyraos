@@ -9,6 +9,7 @@
 
 / {
     model = "STM32H745I-DISCO";
+    thyra,driver-family = "stm32h7";
 
     /* Both cores; each is its own cluster so tasks can name the AMP
      * peer as cluster(cpu::CM4). Ids follow declaration order and must

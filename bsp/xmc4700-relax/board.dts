@@ -7,6 +7,7 @@
 
 / {
     model = "XMC4700 Relax Kit";
+    thyra,driver-family = "xmc4";
 
     cpus {
         cluster-0 {
