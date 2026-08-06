@@ -47,6 +47,13 @@ authors = ["Karoly Olah <kroy@kroy.hu>"]
 [profile.dev]
 codegen-units = 1
 
+# The GUI's rasterizer and blenders are per-pixel arithmetic; at
+# opt-level 0 they took the DISCO demo from ~30 fps to 1. Optimizing
+# this one crate keeps kernel/arch code debug (the suite's measured
+# metrics stay comparable) while the pixels run at real speed.
+[profile.dev.package.thyra-gui]
+opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1

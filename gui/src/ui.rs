@@ -281,6 +281,11 @@ impl<'a, S: Surface> Frame<'a, S> {
 
     /// Pie chart at (`cx`, `cy`): each value's share of the total,
     /// clockwise from 12 o'clock. Zero-total draws nothing.
+    ///
+    /// Per pixel this is two cross products against precomputed slice
+    /// boundary vectors, nothing more: the first version classified
+    /// by scanning an angle table per pixel and single-handedly
+    /// dragged the demo's frame rate down.
     pub fn pie_chart(&mut self, cx: i32, cy: i32, radius: u32, slices: &[(u32, Color)]) {
         let total: u64 = slices.iter().map(|s| s.0 as u64).sum();
         if total == 0 {
@@ -289,17 +294,34 @@ impl<'a, S: Surface> Frame<'a, S> {
         let rad = radius as i32;
         let r2 = rad * rad;
         let n = slices.len().min(16);
+        // Boundary direction of each cumulative fraction, clockwise
+        // from 12 o'clock; bounds[i]..bounds[i+1] frames slice i.
+        let mut bounds = [(0i64, 0i64); 17];
+        let mut acc = 0u64;
+        bounds[0] = dir_of_fraction(0);
+        for i in 0..n {
+            acc += slices[i].0 as u64;
+            bounds[i + 1] = dir_of_fraction((acc * 65536 / total) as u32);
+        }
+        // Clockwise-ness in screen coordinates (y down): positive
+        // means `b` lies clockwise of `a`.
+        let cw = |a: (i64, i64), b: (i64, i64)| a.0 * b.1 - a.1 * b.0;
         for py in -rad..=rad {
             for px in -rad..=rad {
                 if px * px + py * py > r2 {
                     continue;
                 }
-                // Which slice owns this direction? Walk the fractions.
-                let frac = angle_fraction(px, py);
-                let mut acc2 = 0u64;
+                let p = (px as i64, py as i64);
                 for i in 0..n {
-                    acc2 += slices[i].0 as u64;
-                    if (frac as u64) < acc2 * 65536 / total || i == n - 1 {
+                    let (s, e) = (bounds[i], bounds[i + 1]);
+                    let inside = if cw(s, e) >= 0 {
+                        cw(s, p) >= 0 && cw(p, e) >= 0
+                    } else {
+                        // Slice wider than half a turn: everything
+                        // not in the (narrow) complement.
+                        !(cw(e, p) >= 0 && cw(p, s) >= 0)
+                    };
+                    if inside || i == n - 1 {
                         self.surf.put_pixel(cx + px, cy + py, slices[i].1);
                         break;
                     }
@@ -390,44 +412,19 @@ const SIN_Q: [i32; 65] = [
     32767,
 ];
 
-/// Which fraction of a turn (0..65536) does the vector point
-/// at, clockwise from 12 o'clock. Coarse (256 steps) but pixels only
-/// need slice membership, not degrees.
-fn angle_fraction(x: i32, y: i32) -> u32 {
-    // Walk the 256 directions and find the closest by dot product:
-    // brute force would be slow per pixel, so binary partition by
-    // quadrant then linear scan of 64.
-    let (qx, qy) = (x, -y); // back to math coordinates, 12 o'clock = +y
-    let quad = match (qx >= 0, qy >= 0) {
-        (true, true) => 0,   // 12..3 o'clock
-        (true, false) => 1,  // 3..6
-        (false, false) => 2, // 6..9
-        (false, true) => 3,  // 9..12
-    };
-    // Within the quadrant, fraction rises with |minor|/|major| ratio;
-    // use the sine table inverted by scan (64 steps).
-    let (a, b) = match quad {
-        0 => (qx, qy),
-        1 => (-qy, qx),
-        2 => (-qx, -qy),
-        _ => (qy, -qx),
-    };
-    // a grows from 0, b shrinks to 0 across the quadrant. Find t with
-    // tan(t) ~ a/b by scanning the table once (charts are small).
-    let mut t = 0u32;
-    if b != 0 {
-        while t < 64 {
-            // compare a/b against sin/cos at t: a*cos - b*sin
-            if a as i64 * SIN_Q[(64 - t as usize).min(64)] as i64
-                - b as i64 * SIN_Q[t as usize] as i64
-                <= 0
-            {
-                break;
-            }
-            t += 1;
-        }
-    } else {
-        t = 63;
-    }
-    (quad * 64 + t) * 256
+/// sin of `t` where a full turn is 256 steps, in 1.15 fixed point.
+fn sin256(t: u32) -> i64 {
+    (match (t % 256) / 64 {
+        0 => SIN_Q[(t % 64) as usize],
+        1 => SIN_Q[(64 - t % 64) as usize],
+        2 => -SIN_Q[(t % 64) as usize],
+        _ => -SIN_Q[(64 - t % 64) as usize],
+    }) as i64
+}
+
+/// Direction of a fraction of a turn (0..=65536), clockwise from
+/// 12 o'clock, in screen coordinates (y down).
+fn dir_of_fraction(f: u32) -> (i64, i64) {
+    let t = f * 256 / 65536;
+    (sin256(t), -sin256(t + 64))
 }

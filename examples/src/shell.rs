@@ -2422,9 +2422,9 @@ mod hw {
             window_us = window_us.wrapping_add(t_now.wrapping_sub(t_last));
             t_last = t_now;
             frame_n += 1;
-            if frame_n == 15 {
+            if frame_n == 8 {
                 // Rounded average over the window.
-                fps = (15_000_000 + window_us / 2) / window_us.max(1);
+                fps = (8_000_000 + window_us / 2) / window_us.max(1);
                 frame_n = 0;
                 window_us = 0;
             }
@@ -2495,7 +2495,7 @@ mod hw {
             if quit {
                 break;
             }
-            sched::sleep(3); // ~33 ms/frame; also outlives the vblank reload
+            sched::sleep(1); // one tick between flips covers the vblank reload
         }
         ltdc::set_framebuffer(front);
         kprintln!(
