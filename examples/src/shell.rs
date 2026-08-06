@@ -2355,6 +2355,7 @@ mod hw {
         const CARBON_PURPLE: Color = Color::rgb(0x69, 0x29, 0xC4);
         const CARBON_CYAN: Color = Color::rgb(0x11, 0x92, 0xE8);
         const CARBON_TEAL: Color = Color::rgb(0x00, 0x5D, 0x5D);
+        const CARBON_MAGENTA: Color = Color::rgb(0xEE, 0x53, 0x96);
         let mut state = ui::UiState::new();
         let mut renderer = RENDERER.lock();
         let mut pts = [ft5336::Point::default(); ft5336::MAX_TOUCH];
@@ -2372,10 +2373,6 @@ mod hw {
         let mut pie_sel: Option<u32> = None;
         const ITEMS: [&str; 7] = [
             "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf",
-        ];
-        const WAVE: [i32; 24] = [
-            0, 26, 50, 69, 82, 87, 84, 73, 56, 34, 9, -17, -42, -63, -78, -86,
-            -86, -78, -62, -41, -16, 10, 35, 57,
         ];
         // Frame clock for the fps readout (shared with the `now` cmd).
         static TIM_INIT: AtomicBool = AtomicBool::new(false);
@@ -2445,8 +2442,8 @@ mod hw {
             let fb_base = drawing.base_addr();
             let mut f = state.frame_with_font(&mut drawing, touch, &mut renderer, font);
             f.surf.fill_rect(Rect::new(0, 0, w, h), theme.background);
-            f.label(12, 2, "IBM Plex Sans", 26, theme.accent);
-            f.label(200, 12, "rasterized on the M7", 13, theme.text);
+            f.label(12, 2, "ThyraOS", 26, theme.accent);
+            f.label(12, 34, "rasterized on the M7", 13, theme.text);
             {
                 use core::fmt::Write;
                 let mut b = Buf([0; 24], 0);
@@ -2457,7 +2454,7 @@ mod hw {
             }
 
             // Text box; tapping it opens the on-screen keyboard.
-            if f.textbox(Rect::new(12, 40, 210, 30), &tb, kb_open, &theme) {
+            if f.textbox(Rect::new(12, 58, 210, 30), &tb, kb_open, &theme) {
                 kb_open = true;
             }
 
@@ -2465,13 +2462,21 @@ mod hw {
             f.list(Rect::new(250, 40, 218, 100), &ITEMS, &mut ls, 25, &theme);
             let sel = ls.selected.unwrap_or(0) as u32;
 
-            // Line chart: the wave, phase-shifted by time.
-            let mut data = [0i32; 24];
-            let phase = (timer::ticks() / 20) as usize;
-            for (i, d) in data.iter_mut().enumerate() {
-                *d = WAVE[(i + phase) % WAVE.len()];
+            // Line chart: two sines sliding at different speeds (a
+            // 1/256-turn step every 2 and every 7 ticks), so their
+            // crossings drift: interference on a 2.1-inch stage.
+            let t = timer::ticks();
+            let mut wave_a = [0i32; 48];
+            let mut wave_b = [0i32; 48];
+            for i in 0..48u32 {
+                wave_a[i as usize] = ui::sin_turn(i * 8 + t / 2);
+                wave_b[i as usize] = ui::sin_turn(i * 8 + t / 7);
             }
-            f.line_chart(Rect::new(12, 118, 210, 88), &data, CARBON_BLUE, &theme);
+            f.line_chart(
+                Rect::new(12, 118, 210, 88),
+                &[(&wave_a, CARBON_BLUE), (&wave_b, CARBON_MAGENTA)],
+                &theme,
+            );
 
             // Pie: rendered into an offscreen sprite only when the
             // selection changes (it is the priciest draw at ~7 ms),

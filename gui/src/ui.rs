@@ -303,31 +303,40 @@ impl<'a> Frame<'a> {
         tapped
     }
 
-    /// Polyline chart of `data`, auto-scaled to the rect.
-    pub fn line_chart(&mut self, r: Rect, data: &[i32], color: Color, theme: &Theme) {
+    /// Polyline chart of one or more series, auto-scaled together so
+    /// crossings and interference read truthfully.
+    pub fn line_chart(&mut self, r: Rect, series: &[(&[i32], Color)], theme: &Theme) {
         self.surf.fill_rect(r, theme.field);
         draw_rect(self.surf, r, theme.outline);
-        if data.len() < 2 {
-            return;
-        }
         let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-        for &v in data {
-            lo = lo.min(v);
-            hi = hi.max(v);
+        for (data, _) in series {
+            for &v in *data {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        if lo > hi {
+            return; // nothing plottable
         }
         let span = (hi - lo).max(1);
         let inner = r.inset(4);
-        let map = |i: usize, v: i32| -> (i32, i32) {
-            let x = inner.x + (i as i64 * (inner.w as i64 - 1) / (data.len() as i64 - 1)) as i32;
-            let y = inner.y + inner.h as i32 - 1
-                - ((v - lo) as i64 * (inner.h as i64 - 1) / span as i64) as i32;
-            (x, y)
-        };
-        let mut prev = map(0, data[0]);
-        for (i, &v) in data.iter().enumerate().skip(1) {
-            let cur = map(i, v);
-            line(self.surf, prev, cur, color);
-            prev = cur;
+        for (data, color) in series {
+            if data.len() < 2 {
+                continue;
+            }
+            let map = |i: usize, v: i32| -> (i32, i32) {
+                let x = inner.x
+                    + (i as i64 * (inner.w as i64 - 1) / (data.len() as i64 - 1)) as i32;
+                let y = inner.y + inner.h as i32 - 1
+                    - ((v - lo) as i64 * (inner.h as i64 - 1) / span as i64) as i32;
+                (x, y)
+            };
+            let mut prev = map(0, data[0]);
+            for (i, &v) in data.iter().enumerate().skip(1) {
+                let cur = map(i, v);
+                line(self.surf, prev, cur, *color);
+                prev = cur;
+            }
         }
     }
 
@@ -522,6 +531,12 @@ const SIN_Q: [i32; 65] = [
     32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
     32767,
 ];
+
+/// Sine for chart and chart-like animation: a full turn is 256 steps
+/// of `t`, amplitude -32767..=32767. Table-driven, no float, wraps.
+pub fn sin_turn(t: u32) -> i32 {
+    sin256(t) as i32
+}
 
 /// sin of `t` where a full turn is 256 steps, in 1.15 fixed point.
 fn sin256(t: u32) -> i64 {
