@@ -79,6 +79,23 @@
         m-sram2 { label = "SRAM2";    kind = "sram";  reg = <0x30020000 0x20000>; speed = "200 MHz"; };
         m-sram3 { label = "SRAM3";    kind = "sram";  reg = <0x30040000 0x8000>;  speed = "200 MHz"; };
         m-sram4 { label = "SRAM4";    kind = "sram";  reg = <0x38000000 0x10000>; speed = "200 MHz"; };
+        m-sdram { label = "SDRAM";    kind = "dram";  reg = <0xd0000000 0x800000>; speed = "100 MHz"; };
+    };
+
+    /* FMC, driving the MT48LC4M32B2 SDRAM on bank 2 (0xD000_0000).
+     * The chip is 128 Mbit x32 but the board wires 16 data lines, so
+     * 8 MB are reachable (UM2488 + ST BSP: FMC_SDRAM_MEM_BUS_WIDTH_16).
+     * Kernel clock rcc_hclk3 (200 MHz, the D1CCIPR reset mux), SDCLK
+     * divided to 100 MHz by the driver. */
+    fmc@52004000 {
+        compatible = "thyra,mmio";
+        reg = <0x52004000 0x400>;
+        thyra,export = "FMC";
+    };
+    sdram {
+        compatible = "thyra,region";
+        reg = <0xd0000000 0x800000>;
+        thyra,export = "SDRAM";
     };
 
     /* SRAM3, uncached on both cores: the cross-core communication
@@ -108,6 +125,25 @@
         QSPI_NCS = "PG6.10";
         QSPI_BK1_IO0 = "PD11.9";
         QSPI_BK1_IO1 = "PF9.10";
+    };
+
+    /* The SDRAM's 38 lines, all AF12, agreed between the ST BSP
+     * (SDRAM_MspInit) and Zephyr's board tree pin by pin. Order:
+     * D0..D15, A0..A11, BA0/BA1, then control. */
+    pin-arrays {
+        SDRAM_PINS =
+            "PD14.12", "PD15.12", "PD0.12", "PD1.12",   /* D0..D3   */
+            "PE7.12", "PE8.12", "PE9.12", "PE10.12",    /* D4..D7   */
+            "PE11.12", "PE12.12", "PE13.12", "PE14.12", /* D8..D11  */
+            "PE15.12", "PD8.12", "PD9.12", "PD10.12",   /* D12..D15 */
+            "PF0.12", "PF1.12", "PF2.12", "PF3.12",     /* A0..A3   */
+            "PF4.12", "PF5.12", "PF12.12", "PF13.12",   /* A4..A7   */
+            "PF14.12", "PF15.12", "PG0.12", "PG1.12",   /* A8..A11  */
+            "PG4.12", "PG5.12",                         /* BA0, BA1 */
+            "PE0.12", "PE1.12",                         /* NBL0, NBL1 */
+            "PG8.12",                                   /* SDCLK    */
+            "PF11.12", "PG15.12",                       /* SDNRAS, SDNCAS */
+            "PH5.12", "PH6.12", "PH7.12";               /* SDNWE, SDNE1, SDCKE1 */
     };
 
     constants-u32 {

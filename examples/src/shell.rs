@@ -1660,7 +1660,7 @@ mod hw {
     use super::*;
     use board_current as board;
     use thyra_drivers::stm32h7::{
-        adc, crc, dac, dma, gpio, hsem, i2c, iwdg, quadspi, rcc, rtc, sdmmc, tim,
+        adc, crc, dac, dma, fmc, gpio, hsem, i2c, iwdg, quadspi, rcc, rtc, sdmmc, tim,
     };
     use thyra_hal::I2cBus;
     use thyra_kernel::sync::Mutex;
@@ -2254,6 +2254,55 @@ mod hw {
         ) {
             Err(e) => kprintln!("mkfs: failed ({e:?})"),
             Ok(()) => kprintln!("FAT16 demo volume written (apps: hello, top); `mount` to use it"),
+        }
+    });
+
+    thyra_kernel::command!("sdram", "bring up the FMC SDRAM and pattern-test it", |arg| {
+        static UP: AtomicBool = AtomicBool::new(false);
+        if !UP.swap(true, Ordering::AcqRel) {
+            // >= 100 us of device power-up: one tick is 10 ms, plenty.
+            fmc::init_sdram_bank2(&board::SDRAM_PINS, || thyra_kernel::sched::sleep(1));
+            kprintln!(
+                "sdram: bank 2 up, {} MB at {:#x} (MT48LC4M32B2, 16-bit, SDCLK 100 MHz)",
+                board::SDRAM.len >> 20,
+                board::SDRAM.base
+            );
+        }
+        // Quick pass by default: first 64 KB. `sdram full` sweeps all
+        // 8 MB, which also spans every row the refresh timer must keep
+        // alive (~2 s of bus traffic).
+        let len = if arg.trim() == "full" { board::SDRAM.len } else { 0x1_0000 };
+        let words = len / 4;
+        let base = board::SDRAM.base as *mut u32;
+        // Address-tag pattern and its inverse: catches stuck data bits,
+        // shorted/open address lines, and aliasing (an address line
+        // that does not reach the chip folds the space onto itself,
+        // and the tag read back names the alias).
+        let mut bad = 0usize;
+        let mut first: Option<(usize, u32, u32)> = None;
+        for pass in 0..2u32 {
+            let xor = if pass == 0 { 0 } else { 0xFFFF_FFFF };
+            for i in 0..words {
+                // SAFETY: the board tree declares this region as the
+                // SDRAM aperture; nothing else lives there.
+                unsafe { base.add(i).write_volatile((i as u32) ^ xor) };
+            }
+            for i in 0..words {
+                let want = (i as u32) ^ xor;
+                let got = unsafe { base.add(i).read_volatile() };
+                if got != want {
+                    bad += 1;
+                    if first.is_none() {
+                        first = Some((i * 4, want, got));
+                    }
+                }
+            }
+        }
+        match first {
+            None => kprintln!("sdram: {words} words x2 passes clean: PASS"),
+            Some((off, want, got)) => kprintln!(
+                "sdram: {bad} bad words; first at +{off:#x}: wrote {want:#010x}, read {got:#010x}: FAIL"
+            ),
         }
     });
 

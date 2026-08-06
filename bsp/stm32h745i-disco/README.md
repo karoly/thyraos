@@ -50,6 +50,14 @@ number.
   the shell.
 - **Storage**: 4 GB Micron eMMC (`sdinfo`/`sdread`), MT25TL01G QSPI
   NOR (`flashid`). There is no µSD slot on this board.
+- **SDRAM**: 8 MB at `0xD000_0000`, an MT48LC4M32B2 (128 Mbit x32) on
+  FMC bank 2 wired 16 bits wide, SDCLK 100 MHz, CAS 3. `sdram` brings
+  it up and pattern-tests 64 KB; `sdram full` sweeps all 8 MB (2M
+  words x 2 passes verified clean on silicon 2026-08-06, which also
+  proves refresh: each word idles for the whole write phase, well past
+  the 64 ms retention window). Bank 2 trap: SDCLK/RBURST/RPIPE and
+  TRC/TRP live only in the bank 1 registers. This is the future LCD
+  framebuffer, so `lsmem` lists it.
 - **RTC**: the LSE 32.768 kHz crystal is fitted and starts; time
   survives reflashes and watchdog resets (backup domain).
 - **Clock note**: PLL1's Q output runs at 100 MHz as the SDMMC kernel
