@@ -1660,8 +1660,8 @@ mod hw {
     use super::*;
     use board_current as board;
     use thyra_drivers::stm32h7::{
-        adc, crc, dac, dma, dma2d, fmc, gpio, hsem, i2c, iwdg, ltdc, quadspi, rcc, rtc, sdmmc,
-        tim,
+        adc, crc, dac, dma, dma2d, eth, fmc, gpio, hsem, i2c, iwdg, ltdc, quadspi, rcc, rtc,
+        sdmmc, tim,
     };
     use thyra_hal::I2cBus;
     use thyra_kernel::sync::Mutex;
@@ -2671,5 +2671,79 @@ mod hw {
             id[2],
             if plausible { "PASS" } else { "FAIL" }
         );
+    });
+
+    /// Route MDIO/MDC once and hand out the station-management bus.
+    fn mdio_up() -> eth::Mdio {
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            for p in [board::ETH_MDIO, board::ETH_MDC] {
+                gpio::Pin::from_ref(p).into_alternate(p.af);
+            }
+        }
+        eth::Mdio::new()
+    }
+
+    thyra_kernel::command!("eth", "PHY over MDIO: id, link, negotiated mode", |_| {
+        let mut mdio = mdio_up();
+        // Find the PHY by scanning all 32 clause-22 addresses: an empty
+        // address floats the bus to 0xFFFF, a real PHY drives its id.
+        let mut found = None;
+        for addr in 0..32u8 {
+            match mdio.read(addr, eth::PHYID1) {
+                None => return kprintln!("eth: MAC never finished the MDIO cycle"),
+                Some(0xFFFF) | Some(0x0000) => {}
+                Some(id1) => {
+                    found = Some((addr, id1, mdio.read(addr, eth::PHYID2).unwrap_or(0)));
+                    break;
+                }
+            }
+        }
+        let Some((addr, id1, id2)) = found else {
+            return kprintln!("eth: no PHY answered on MDIO addresses 0..31: FAIL");
+        };
+        let known = match ((id1 as u32) << 16 | id2 as u32) & 0xFFFF_FFF0 {
+            0x0007_C110 => " (LAN8740A)",
+            0x0007_C130 => " (LAN8742A)",
+            0x2000_5C90 => " (DP83848)",
+            _ => "",
+        };
+        kprintln!("phy addr {addr}, id {id1:04x}:{id2:04x}{known} rev {}", id2 & 0xF);
+
+        // Autonegotiation restarts on plug-in; give it a moment when it
+        // is still running (a full negotiation takes ~2 s from cold).
+        let mut bmsr = 0;
+        for _ in 0..30 {
+            bmsr = mdio.read(addr, eth::BMSR).unwrap_or(0);
+            if bmsr & eth::BMSR_ANEG_DONE != 0 {
+                break;
+            }
+            sched::sleep_ms(100);
+        }
+        // The link bit latches low across drops; read again for now.
+        bmsr = mdio.read(addr, eth::BMSR).unwrap_or(bmsr);
+        if bmsr & eth::BMSR_REMOTE_FAULT != 0 {
+            kprintln!("link partner reports remote fault");
+        }
+        if bmsr & eth::BMSR_LINK == 0 {
+            return kprintln!("no link (bmsr {bmsr:04x}); is the cable in? FAIL");
+        }
+        if bmsr & eth::BMSR_ANEG_DONE == 0 {
+            return kprintln!("link up, autonegotiation still running (bmsr {bmsr:04x})");
+        }
+        // Both sides advertised; highest common ability wins (802.3).
+        let common = mdio.read(addr, eth::ANAR).unwrap_or(0) & mdio.read(addr, eth::ANLPAR).unwrap_or(0);
+        let mode = if common & (1 << 8) != 0 {
+            "100 Mb/s full duplex"
+        } else if common & (1 << 7) != 0 {
+            "100 Mb/s half duplex"
+        } else if common & (1 << 6) != 0 {
+            "10 Mb/s full duplex"
+        } else if common & (1 << 5) != 0 {
+            "10 Mb/s half duplex"
+        } else {
+            "no common mode?"
+        };
+        kprintln!("link up, {mode}: PASS");
     });
 }

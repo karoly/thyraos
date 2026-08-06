@@ -148,6 +148,12 @@
         LCD_DISP = "PD7";
         /* Panel + touch reset, pulled up in hardware; UM2488 I/O table. */
         LCD_RST = "PB12";
+        /* Ethernet station management to the on-board PHY (MII wiring).
+         * Chip AF per embassy stm32-data, board routing per Zephyr's
+         * stm32h745i_disco tree (eth_mdio_pa2/eth_mdc_pc1); the PHY
+         * answers at MDIO address 1. */
+        ETH_MDIO = "PA2.11";
+        ETH_MDC = "PC1.11";
     };
 
     /* The SDRAM's 38 lines, all AF12, agreed between the ST BSP
