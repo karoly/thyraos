@@ -142,7 +142,6 @@ dependencies = [
 name = "thyra-arch-riscv64"
 version = "0.1.0"
 dependencies = [
- "thyra-drivers",
  "thyra-kernel",
 ]
 

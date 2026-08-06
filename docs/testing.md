@@ -122,7 +122,6 @@ they get measurement-only fences and no row here.
 |---|---|---|---|---|---|
 | Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs |
 | Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 0.88 µs (sip.SSIP) |
-| Interrupt latency (average) | | | | | 0.32 µs |
 | Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
@@ -325,8 +324,9 @@ ticks, which is 0.52 to 0.88 µs, while the average sat at exactly 8
 every single time. Everything else here reproduces to the cycle. The
 table quotes the top of that range and the fence is set from it,
 because a worst-case number that quietly reports its best observation
-is worse than no number. The average is quoted alongside it, since with
-this spread the average is the more informative of the two.
+is worse than no number. The suite prints the average beside the worst
+on every run, and on the Duo S that is 0.32 µs; with a spread this wide
+the average carries more information than the worst does.
 
 What these mean in practice:
 

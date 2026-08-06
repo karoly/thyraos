@@ -66,12 +66,12 @@ static PLIC_CONTEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::Atomi
 /// say why.
 pub fn init_plic(base: usize, context: usize) -> bool {
     // SAFETY: the caller passes its board's PLIC base.
-    let plic = unsafe { thyra_drivers::plic::Plic::new(base) };
+    let plic = unsafe { crate::plic::Plic::new(base) };
     if !plic.s_mode_access_works(context) {
         thyra_kernel::kprintln!(
             "PLIC at {base:#x}: S-mode access does not take effect. On a T-Head core \
              this means firmware left the delegation bit at {:#x} clear.",
-            thyra_drivers::plic::THEAD_CTRL
+            crate::plic::THEAD_CTRL
         );
         return false;
     }
@@ -118,7 +118,7 @@ pub fn irq_register(line: usize, handler: fn()) {
     }
     EXT_HANDLERS[src].store(handler as usize, Ordering::Release);
     // SAFETY: `base` was validated in `init_plic`.
-    let plic = unsafe { thyra_drivers::plic::Plic::new(base) };
+    let plic = unsafe { crate::plic::Plic::new(base) };
     plic.enable(PLIC_CONTEXT.load(Ordering::Acquire), src, 1);
 }
 
@@ -247,7 +247,7 @@ extern "C" fn riscv_trap_handler() {
         let base = PLIC_BASE.load(Ordering::Acquire);
         if base != 0 {
             // SAFETY: validated in `init_plic`.
-            let plic = unsafe { thyra_drivers::plic::Plic::new(base) };
+            let plic = unsafe { crate::plic::Plic::new(base) };
             let ctx = PLIC_CONTEXT.load(Ordering::Acquire);
             // Drain: one external interrupt can stand for several
             // pending sources, and leaving one unclaimed would fire

@@ -1,5 +1,11 @@
 //! RISC-V Platform-Level Interrupt Controller.
 //!
+//! Lives in the arch crate, not in `drivers/`, for the same reason
+//! aarch64 pokes its own GIC: the interrupt controller is part of how
+//! the architecture delivers traps, and a RISC-V image must not have
+//! to link four vendor driver families to reach one. Doing that took
+//! the Duo S image from 68 KB to 219 KB before this moved.
+//!
 //! The PLIC is the external-interrupt controller every RISC-V SoC of
 //! any size carries: peripherals wire into it, and it routes one
 //! "external interrupt" per context to a hart. Local interrupts (the

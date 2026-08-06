@@ -10,6 +10,8 @@
 #[cfg(target_arch = "riscv64")]
 mod imp;
 #[cfg(target_arch = "riscv64")]
+pub mod plic;
+#[cfg(target_arch = "riscv64")]
 pub use imp::*;
 
 // Stubs so host-side `cargo check` / rust-analyzer stay green; only the

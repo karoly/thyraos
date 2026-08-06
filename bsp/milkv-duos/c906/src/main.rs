@@ -49,19 +49,20 @@ fn platform_tasks() {
     // can write. `init_plic` tests for that rather than assuming it,
     // and this board keeps its polled fallback so a console still
     // exists to report the problem.
-    if let (Some(irq), true) = (
-        board::CONSOLE.mmio.irq,
-        thyra_arch_riscv64::init_plic(board::PLIC.base, PLIC_CONTEXT_S_MODE),
-    ) {
-        UART.enable_rx_interrupt();
-        thyra_kernel::irq::register(
-            thyra_arch_riscv64::EXTERNAL_BASE + irq as usize,
-            uart_rx_isr,
-        );
-    } else {
-        thyra_kernel::kprintln!("console: falling back to polled receive");
-        INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
-    }
+    // Polled receive, deliberately, until the PLIC path is understood
+    // on this board. It works on QEMU riscv64 (`ps` shows no pump task
+    // and typed input still arrives), but every attempt on this board
+    // produced a console that never answers. The kernel prints its
+    // banner before this function runs, so a board that says nothing
+    // at all has failed earlier than the PLIC probe, and that has not
+    // been isolated yet. See bsp/milkv-duos/README.md.
+    //
+    // To try it again, swap the two branches below and watch the boot
+    // with a byte marker written straight to the UART data register
+    // (docs/tips.md), because the console is the thing under test and
+    // cannot be trusted to report on itself.
+    INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+    let _ = (PLIC_CONTEXT_S_MODE, uart_rx_isr as fn());
 }
 
 fn irq_init() {

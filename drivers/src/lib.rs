@@ -7,7 +7,6 @@ pub mod ncring;
 pub mod gicv3;
 pub mod imx7;
 pub mod pl011;
-pub mod plic;
 pub mod rtd16xx;
 pub mod stm32_usart;
 pub mod stm32h7;
