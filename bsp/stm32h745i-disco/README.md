@@ -59,6 +59,12 @@ number.
   chip mid-scan-out. LCD_DISP is PD7; the backlight has no GPIO on
   this board (UM2488 table 11), and the BSP's PK0/PK7 defines for it
   are stale, trust the UM.
+- **Touch**: FT5336 at I2C4 `0x38`, no init needed (powers up in
+  working mode). `touch` verifies the chip id then polls for 10 s
+  printing points (12-bit panel coordinates); driver is bus-generic in
+  `drivers/src/ft5336.rs`. Interrupt line LCD_INT = PG2, unused so
+  far (polled). Coordinate orientation still needs a finger on a
+  known corner to confirm.
 - **SDRAM**: 8 MB at `0xD000_0000`, an MT48LC4M32B2 (128 Mbit x32) on
   FMC bank 2 wired 16 bits wide, SDCLK 100 MHz, CAS 3. `sdram` brings
   it up and pattern-tests 64 KB; `sdram full` sweeps all 8 MB (2M

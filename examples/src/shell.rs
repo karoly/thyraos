@@ -1688,9 +1688,10 @@ mod hw {
         kprintln!("micros: {}", tim::micros());
     });
 
-    thyra_kernel::command!("i2cscan", "scan the on-board I2C4 bus", |_| {
-        static ROUTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-        if !ROUTED.swap(true, core::sync::atomic::Ordering::AcqRel) {
+    /// Route I2C4's pins and clock once; every user shares the bus.
+    fn i2c4_up() -> i2c::I2c {
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
             let scl = gpio::Pin::from_ref(board::I2C4_SCL);
             scl.open_drain();
             scl.into_alternate(board::I2C4_SCL.af);
@@ -1699,7 +1700,11 @@ mod hw {
             sda.into_alternate(board::I2C4_SDA.af);
             thyra_drivers::stm32h7::rcc::enable(thyra_drivers::stm32h7::rcc::APB4ENR, 7);
         }
-        let mut bus = i2c::I2c::new(&board::I2C4, i2c::timing_100khz_at_100mhz());
+        i2c::I2c::new(&board::I2C4, i2c::timing_100khz_at_100mhz())
+    }
+
+    thyra_kernel::command!("i2cscan", "scan the on-board I2C4 bus", |_| {
+        let mut bus = i2c4_up();
         let mut found = 0;
         for addr in 0x08..0x78u8 {
             if bus.write(addr, &[]).is_ok() {
@@ -2309,6 +2314,41 @@ mod hw {
                 "sdram: {bad} bad words; first at +{off:#x}: wrote {want:#010x}, read {got:#010x}: FAIL"
             ),
         }
+    });
+
+    thyra_kernel::command!("touch", "poll the FT5336: prints touches for 10 s", |_| {
+        use thyra_drivers::ft5336;
+        let mut bus = i2c4_up();
+        match ft5336::probe(&mut bus) {
+            Err(e) => return kprintln!("touch: bus error {e:?}: FAIL"),
+            Ok(false) => return kprintln!("touch: chip id mismatch at {:#04x}: FAIL", ft5336::ADDR),
+            Ok(true) => kprintln!("touch: FT5336 answered with its id; touch the glass..."),
+        }
+        let mut pts = [ft5336::Point::default(); ft5336::MAX_TOUCH];
+        let mut last = 0usize;
+        let mut seen = 0u32;
+        let deadline = timer::ticks().wrapping_add(1000); // 10 s
+        while (timer::ticks().wrapping_sub(deadline) as i32) < 0 {
+            match ft5336::touches(&mut bus, &mut pts) {
+                Ok(n) => {
+                    if n != last {
+                        if n > 0 {
+                            seen += 1;
+                            for p in pts.iter().take(n) {
+                                kprintln!("  {n} down: ({}, {})", p.x, p.y);
+                            }
+                        }
+                        last = n;
+                    }
+                }
+                Err(e) => return kprintln!("touch: bus error mid-poll {e:?}: FAIL"),
+            }
+            sched::sleep(3);
+        }
+        kprintln!(
+            "touch: {seen} touch event(s) in 10 s: {}",
+            if seen > 0 { "PASS" } else { "no finger seen (id PASS, contact unproven)" }
+        );
     });
 
     thyra_kernel::command!("lcd", "light the panel: DMA2D color bars + scan check", |_| {
