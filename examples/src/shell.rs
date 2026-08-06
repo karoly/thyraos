@@ -2465,16 +2465,25 @@ mod hw {
                 f.surf.fill_rect(Rect::new(x - 3, y - 3, 7, 7), Color::MAGENTA);
             }
 
-            // Flip: show what was just drawn, draw next into the other.
+            // Flip: show what was just drawn, then WAIT until the
+            // vblank consumed it before touching the other buffer:
+            // it is still being scanned until then, and painting it
+            // early is exactly the flicker this loop once had. The
+            // wait also paces the loop to the panel's refresh.
             let drawn = drawing.base_addr();
             ltdc::set_framebuffer(drawn);
-            // SAFETY: `shown` is the other framebuffer slot.
+            let mut bound = 0u32;
+            while ltdc::flip_pending() && bound < 100_000 {
+                sched::yield_now();
+                bound += 1;
+            }
+            // SAFETY: `shown` is the other framebuffer slot, now
+            // provably off-screen.
             unsafe { drawing.set_base(shown as *mut u16) };
             shown = drawn;
             if quit {
                 break;
             }
-            sched::sleep(1); // one tick between flips covers the vblank reload
         }
         ltdc::set_framebuffer(front);
         kprintln!(

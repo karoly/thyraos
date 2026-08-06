@@ -146,10 +146,20 @@ pub fn init_rgb565(pins: &[PinRef], disp: PinRef, t: &Timings, fb: usize) -> boo
 
 /// Point the layer at another framebuffer, taking effect at the next
 /// vertical blank (SRCR.VBR): tear-free page flipping. The old buffer
-/// keeps scanning until then, so do not repaint it immediately.
+/// keeps scanning until then, so do not repaint it before
+/// [`flip_pending`] reports the reload consumed; painting the
+/// still-scanned buffer is live drawing on glass, which a viewer
+/// reports as flicker.
 pub fn set_framebuffer(fb: usize) {
     set(L1CFBAR, fb as u32);
     set(SRCR, 2);
+}
+
+/// Whether a requested vblank reload is still waiting for its blank.
+/// Hardware clears SRCR.VBR when the flip lands; poll this before
+/// touching the buffer that was on screen.
+pub fn flip_pending() -> bool {
+    reg(SRCR) & 2 != 0
 }
 
 /// The line currently being scanned (CPSR.CYPOS): advancing means the
