@@ -26,6 +26,10 @@ const SEQ0_ENDDELAY: usize = PWM0 + 0x52C;
 const PSEL_OUT0: usize = PWM0 + 0x560;
 
 pub const TOP: u16 = 1000;
+/// Extra carrier periods each sequence value is held. The carrier is
+/// 1 kHz (1 ms), so ~24 periods keeps the output driven past a 20 ms
+/// colour-update tick with margin: continuous, flicker-free.
+const REFRESH_PERIODS: u32 = 24;
 
 /// The sequence EasyDMA plays from; must live in RAM for the
 /// peripheral to reach it. Bit 15 of each entry selects polarity.
@@ -51,23 +55,21 @@ impl Rgb {
             write_volatile(PRESCALER as *mut u32, 4); // 16 MHz / 16
             write_volatile(COUNTERTOP as *mut u32, TOP as u32);
             write_volatile(DECODER as *mut u32, 2); // one value per channel
+            write_volatile(LOOP as *mut u32, 0);
+            write_volatile(SHORTS as *mut u32, 0);
             write_volatile(SEQ0_PTR as *mut u32, core::ptr::addr_of!(DUTIES) as u32);
             write_volatile(SEQ0_CNT as *mut u32, 4);
-            write_volatile(SEQ0_REFRESH as *mut u32, 0);
+            // Hold each played value for many carrier periods so one
+            // SEQSTART fills the whole gap until the next update: the
+            // pins drive continuously (bright, steady color) instead
+            // of the single 1 ms pulse a REFRESH of 0 gave, which left
+            // the LED dark ~19/20 of the time and looking stuck.
+            write_volatile(SEQ0_REFRESH as *mut u32, REFRESH_PERIODS);
             write_volatile(SEQ0_ENDDELAY as *mut u32, 0);
-            // Self-sustaining output: loop the sequence once, then the
-            // LOOPSDONE->SEQSTART0 short restarts it forever. EasyDMA
-            // re-reads DUTIES on every restart, so writing new duties
-            // updates the color live, with no re-trigger and no idle
-            // gap. A one-shot SEQSTART (the first cut) left the pins
-            // dark 19/20 of the time; the LED looked stuck.
-            write_volatile(LOOP as *mut u32, 1);
-            write_volatile(SHORTS as *mut u32, 1 << 2); // LOOPSDONE_SEQSTART0
             write_volatile(ENABLE as *mut u32, 1);
         }
         let mut rgb = Rgb(());
         rgb.set(0, 0, 0);
-        unsafe { write_volatile(TASKS_SEQSTART0 as *mut u32, 1) }; // kick the loop
         rgb
     }
 
@@ -75,14 +77,16 @@ impl Rgb {
     /// bit makes the compare value "time high", matching the
     /// active-high LED: verified on the glass, not the datasheet.
     pub fn set(&mut self, r: u16, g: u16, b: u16) {
-        // Update the duties in place; the looping sequence re-reads
-        // them on its next restart (within one period), no SEQSTART.
         unsafe {
             let d = core::ptr::addr_of_mut!(DUTIES) as *mut u16;
             write_volatile(d, 0x8000 | r.min(TOP));
             write_volatile(d.add(1), 0x8000 | g.min(TOP));
             write_volatile(d.add(2), 0x8000 | b.min(TOP));
             write_volatile(d.add(3), 0x8000);
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            // Play the fresh duties; REFRESH keeps them on until the
+            // next call, so the colour is steady between updates.
+            write_volatile(TASKS_SEQSTART0 as *mut u32, 1);
         }
     }
 }

@@ -3,9 +3,10 @@
 //! puts legal BLE advertising PDUs on the three primary channels
 //! (37/38/39). Connections and the higher layers build on top.
 //!
-//! Register facts from the nRF5340 network-core product spec (SVD):
-//! RADIO at 0x4100_8000, CLOCK at 0x4100_5000. EasyDMA reads the PDU
-//! straight from RAM (no data cache on this core, so no maintenance).
+//! Base addresses come from the board tree (RADIO and NET_CLOCK
+//! nodes), not hardcoded here: the peripheral is the board's to place.
+//! EasyDMA reads the PDU straight from RAM (no data cache on this
+//! core, so no maintenance).
 //!
 //! BLE physical layer, all fixed by the spec, not choices:
 //! access address 0x8E89BED6, CRC-24 poly 0x100065B init 0x555555,
@@ -13,37 +14,34 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
-const RADIO: usize = 0x4100_8000;
-const CLOCK: usize = 0x4100_5000;
+use thyra_hal::dt::MmioNode;
 
-// CLOCK: start the accurate high-frequency crystal for RF timing.
-const TASKS_HFCLKSTART: usize = CLOCK + 0x000;
-const EVENTS_HFCLKSTARTED: usize = CLOCK + 0x100;
+// RADIO register offsets (from the peripheral base).
+const TASKS_TXEN: usize = 0x000;
+const TASKS_RXEN: usize = 0x004;
+const TASKS_DISABLE: usize = 0x010;
+const EVENTS_END: usize = 0x10C;
+const EVENTS_DISABLED: usize = 0x110;
+const CRCSTATUS: usize = 0x400;
+const PACKETPTR: usize = 0x504;
+const FREQUENCY: usize = 0x508;
+const TXPOWER: usize = 0x50C;
+const MODE: usize = 0x510;
+const PCNF0: usize = 0x514;
+const PCNF1: usize = 0x518;
+const BASE0: usize = 0x51C;
+const PREFIX0: usize = 0x524;
+const TXADDRESS: usize = 0x52C;
+const RXADDRESSES: usize = 0x530;
+const CRCCNF: usize = 0x534;
+const CRCPOLY: usize = 0x538;
+const CRCINIT: usize = 0x53C;
+const SHORTS: usize = 0x200;
+const DATAWHITEIV: usize = 0x554;
 
-// RADIO tasks/events.
-const TASKS_TXEN: usize = RADIO + 0x000;
-const TASKS_RXEN: usize = RADIO + 0x004;
-const TASKS_DISABLE: usize = RADIO + 0x010;
-const EVENTS_END: usize = RADIO + 0x10C;
-const EVENTS_DISABLED: usize = RADIO + 0x110;
-const CRCSTATUS: usize = RADIO + 0x400;
-
-// RADIO configuration.
-const PACKETPTR: usize = RADIO + 0x504;
-const FREQUENCY: usize = RADIO + 0x508;
-const TXPOWER: usize = RADIO + 0x50C;
-const MODE: usize = RADIO + 0x510;
-const PCNF0: usize = RADIO + 0x514;
-const PCNF1: usize = RADIO + 0x518;
-const BASE0: usize = RADIO + 0x51C;
-const PREFIX0: usize = RADIO + 0x524;
-const TXADDRESS: usize = RADIO + 0x52C;
-const RXADDRESSES: usize = RADIO + 0x530;
-const CRCCNF: usize = RADIO + 0x534;
-const CRCPOLY: usize = RADIO + 0x538;
-const CRCINIT: usize = RADIO + 0x53C;
-const SHORTS: usize = RADIO + 0x200;
-const DATAWHITEIV: usize = RADIO + 0x554;
+// CLOCK register offsets.
+const TASKS_HFCLKSTART: usize = 0x000;
+const EVENTS_HFCLKSTARTED: usize = 0x100;
 
 const MODE_BLE_1MBIT: u32 = 3;
 const SHORT_READY_START: u32 = 1 << 0;
@@ -53,88 +51,105 @@ const SHORT_END_DISABLE: u32 = 1 << 1;
 /// offsets above 2400 MHz.
 pub const ADV_CHANNELS: [(u8, u8); 3] = [(37, 2), (38, 26), (39, 80)];
 
-/// One-time RF bring-up: start HFXO and lock the BLE physical-layer
-/// configuration in. Idempotent enough to call once at boot.
-pub fn init() {
-    unsafe {
-        write_volatile(EVENTS_HFCLKSTARTED as *mut u32, 0);
-        write_volatile(TASKS_HFCLKSTART as *mut u32, 1);
-        while read_volatile(EVENTS_HFCLKSTARTED as *const u32) == 0 {}
+/// The configured radio, bound to the board's RADIO/CLOCK bases.
+pub struct Radio {
+    base: usize,
+}
 
-        write_volatile(MODE as *mut u32, MODE_BLE_1MBIT);
-        write_volatile(TXPOWER as *mut u32, 0); // 0 dBm
+impl Radio {
+    fn w(&self, off: usize, val: u32) {
+        unsafe { write_volatile((self.base + off) as *mut u32, val) };
+    }
+    fn r(&self, off: usize) -> u32 {
+        unsafe { read_volatile((self.base + off) as *const u32) }
+    }
+
+    /// Bring up the radio: start HFXO for RF-grade timing and lock the
+    /// BLE physical-layer configuration in.
+    pub fn up(radio: &MmioNode, clock: &MmioNode) -> Radio {
+        unsafe {
+            write_volatile((clock.base + EVENTS_HFCLKSTARTED) as *mut u32, 0);
+            write_volatile((clock.base + TASKS_HFCLKSTART) as *mut u32, 1);
+            while read_volatile((clock.base + EVENTS_HFCLKSTARTED) as *const u32) == 0 {}
+        }
+        let radio = Radio { base: radio.base };
+        radio.w(MODE, MODE_BLE_1MBIT);
+        radio.w(TXPOWER, 0); // 0 dBm
 
         // Packet shape: 1-byte S0 (PDU header), 8-bit LENGTH, no S1.
-        write_volatile(PCNF0 as *mut u32, 8 | (1 << 8));
+        radio.w(PCNF0, 8 | (1 << 8));
         // MAXLEN 37, base-address length 3 (+1 prefix = 4-byte AA),
         // little-endian, whitening on.
-        write_volatile(PCNF1 as *mut u32, 37 | (3 << 16) | (1 << 25));
+        radio.w(PCNF1, 37 | (3 << 16) | (1 << 25));
 
         // Advertising access address 0x8E89BED6 split into base+prefix.
-        write_volatile(BASE0 as *mut u32, 0x89BE_D600);
-        write_volatile(PREFIX0 as *mut u32, 0x0000_008E);
-        write_volatile(TXADDRESS as *mut u32, 0);
-        write_volatile(RXADDRESSES as *mut u32, 1);
+        radio.w(BASE0, 0x89BE_D600);
+        radio.w(PREFIX0, 0x0000_008E);
+        radio.w(TXADDRESS, 0);
+        radio.w(RXADDRESSES, 1);
 
         // CRC-24 over the PDU (skip the address), BLE poly and adv init.
-        write_volatile(CRCCNF as *mut u32, 3 | (1 << 8));
-        write_volatile(CRCPOLY as *mut u32, 0x0100_065B);
-        write_volatile(CRCINIT as *mut u32, 0x0055_5555);
+        radio.w(CRCCNF, 3 | (1 << 8));
+        radio.w(CRCPOLY, 0x0100_065B);
+        radio.w(CRCINIT, 0x0055_5555);
 
-        // Ramp up straight into TX, disable straight after the packet.
-        write_volatile(SHORTS as *mut u32, SHORT_READY_START | SHORT_END_DISABLE);
+        // Ramp up straight into TX/RX, disable straight after the packet.
+        radio.w(SHORTS, SHORT_READY_START | SHORT_END_DISABLE);
+        radio
     }
-}
 
-/// Transmit one already-framed advertising PDU (header, length, then
-/// payload) on a single channel. Blocks until the radio is idle again;
-/// a whole PDU at 1 Mbit is tens of microseconds.
-fn tx_one(pdu: &[u8], channel: u8, freq: u8) {
-    unsafe {
-        write_volatile(FREQUENCY as *mut u32, freq as u32);
-        write_volatile(DATAWHITEIV as *mut u32, channel as u32); // HW forces bit 6
-        write_volatile(PACKETPTR as *mut u32, pdu.as_ptr() as u32);
-        write_volatile(EVENTS_DISABLED as *mut u32, 0);
-        write_volatile(TASKS_TXEN as *mut u32, 1);
+    fn tx_one(&self, pdu: &[u8], channel: u8, freq: u8) -> bool {
+        self.w(FREQUENCY, freq as u32);
+        self.w(DATAWHITEIV, channel as u32); // HW forces bit 6
+        self.w(PACKETPTR, pdu.as_ptr() as u32);
+        self.w(EVENTS_END, 0);
+        self.w(EVENTS_DISABLED, 0);
+        self.w(TASKS_TXEN, 1);
         let mut spins = 0u32;
-        while read_volatile(EVENTS_DISABLED as *const u32) == 0 {
+        while self.r(EVENTS_DISABLED) == 0 {
             spins += 1;
             if spins > 1_000_000 {
-                write_volatile(TASKS_DISABLE as *mut u32, 1);
-                break;
+                self.w(TASKS_DISABLE, 1);
+                while self.r(EVENTS_DISABLED) == 0 {}
+                return false; // ramp-up/transmit never completed
             }
         }
+        true
     }
-}
 
-/// Send an advertising PDU on all three primary channels.
-pub fn advertise(pdu: &[u8]) {
-    for (ch, freq) in ADV_CHANNELS {
-        tx_one(pdu, ch, freq);
+    /// Send an advertising PDU (header, length, payload) on all three
+    /// primary channels. Returns how many channels actually completed
+    /// a transmit (3 = healthy; fewer means the RADIO is not keying).
+    pub fn advertise(&self, pdu: &[u8]) -> u32 {
+        let mut done = 0;
+        for (ch, freq) in ADV_CHANNELS {
+            if self.tx_one(pdu, ch, freq) {
+                done += 1;
+            }
+        }
+        done
     }
-}
 
-/// Listen on one channel for a single packet, up to `spin_limit` poll
-/// iterations. Returns Some(true) if a packet arrived with a valid
-/// CRC, Some(false) for a CRC error, None on timeout. Proves the PHY
-/// configuration end to end against real BLE traffic in the air.
-pub fn listen(rx_buf: &mut [u8], channel: u8, freq: u8, spin_limit: u32) -> Option<bool> {
-    unsafe {
-        write_volatile(FREQUENCY as *mut u32, freq as u32);
-        write_volatile(DATAWHITEIV as *mut u32, channel as u32);
-        write_volatile(PACKETPTR as *mut u32, rx_buf.as_ptr() as u32);
-        write_volatile(EVENTS_END as *mut u32, 0);
-        write_volatile(EVENTS_DISABLED as *mut u32, 0);
-        write_volatile(TASKS_RXEN as *mut u32, 1);
+    /// Listen on one channel for a single packet, up to `spin_limit`
+    /// poll iterations. Some(true) = valid CRC, Some(false) = CRC
+    /// error, None = timeout. Proves the PHY end to end against real
+    /// BLE traffic.
+    pub fn listen(&self, rx_buf: &mut [u8], channel: u8, freq: u8, spin_limit: u32) -> Option<bool> {
+        self.w(FREQUENCY, freq as u32);
+        self.w(DATAWHITEIV, channel as u32);
+        self.w(PACKETPTR, rx_buf.as_ptr() as u32);
+        self.w(EVENTS_END, 0);
+        self.w(EVENTS_DISABLED, 0);
+        self.w(TASKS_RXEN, 1);
         let mut spins = 0u32;
-        while read_volatile(EVENTS_DISABLED as *const u32) == 0 {
+        while self.r(EVENTS_DISABLED) == 0 {
             spins += 1;
             if spins > spin_limit {
-                write_volatile(TASKS_DISABLE as *mut u32, 1);
-                while read_volatile(EVENTS_DISABLED as *const u32) == 0 {}
+                self.w(TASKS_DISABLE, 1);
+                while self.r(EVENTS_DISABLED) == 0 {}
                 return None;
             }
         }
-        Some(read_volatile(CRCSTATUS as *const u32) == 1)
+        Some(self.r(CRCSTATUS) == 1)
     }
 }

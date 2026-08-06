@@ -106,18 +106,19 @@ fn build_adv_pdu(buf: &mut [u8], battery_pct: u8) -> usize {
 }
 
 fn advertiser() {
-    use thyra_drivers::nrf53::radio;
-    radio::init();
+    use thyra_drivers::nrf53::radio::Radio;
+    let radio = Radio::up(&board::RADIO, &board::NET_CLOCK);
     thyra_kernel::kprintln!("net: radio up, advertising as {:?}", core::str::from_utf8(DEVICE_NAME).unwrap());
     let mut pdu = [0u8; 39];
     let battery = 100u8; // placeholder; real fuel gauge is a later step
     let len = build_adv_pdu(&mut pdu, battery);
-    let mut beats = 0u32;
+    let (mut beats, mut tx_done) = (0u32, 0u32);
     loop {
-        radio::advertise(&pdu[..len]);
+        tx_done += radio.advertise(&pdu[..len]);
         beats += 1;
         if beats % 100 == 0 {
-            thyra_kernel::kprintln!("net: advertised {beats} bursts (batt {battery}%)");
+            // tx_done should be 3x beats if every channel keys.
+            thyra_kernel::kprintln!("net: {beats} bursts, {tx_done} TX completed (batt {battery}%)");
         }
         thyra_kernel::sched::sleep_ms(100); // ~10 Hz advertising
     }

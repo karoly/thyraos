@@ -25,6 +25,20 @@
         };
     };
 
+    /* The 2.4 GHz radio and the clock that feeds it, both on the
+     * network core (peripheral addresses in its 0x4100_0000 map).
+     * Used only by the net image; the app core never touches them. */
+    radio@41008000 {
+        compatible = "thyra,mmio";
+        reg = <0x41008000 0x1000>;
+        thyra,export = "RADIO";
+    };
+    clock@41005000 {
+        compatible = "thyra,mmio";
+        reg = <0x41005000 0x1000>;
+        thyra,export = "NET_CLOCK";
+    };
+
     /* One RGB LED, three GPIO lines, active high. No silkscreen per
      * die, so the labels are the colours the lens mixes. */
     leds {
