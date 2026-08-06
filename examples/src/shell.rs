@@ -1660,7 +1660,8 @@ mod hw {
     use super::*;
     use board_current as board;
     use thyra_drivers::stm32h7::{
-        adc, crc, dac, dma, fmc, gpio, hsem, i2c, iwdg, quadspi, rcc, rtc, sdmmc, tim,
+        adc, crc, dac, dma, dma2d, fmc, gpio, hsem, i2c, iwdg, ltdc, quadspi, rcc, rtc, sdmmc,
+        tim,
     };
     use thyra_hal::I2cBus;
     use thyra_kernel::sync::Mutex;
@@ -2257,7 +2258,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("sdram", "bring up the FMC SDRAM and pattern-test it", |arg| {
+    fn sdram_up() {
         static UP: AtomicBool = AtomicBool::new(false);
         if !UP.swap(true, Ordering::AcqRel) {
             // >= 100 us of device power-up: one tick is 10 ms, plenty.
@@ -2268,6 +2269,10 @@ mod hw {
                 board::SDRAM.base
             );
         }
+    }
+
+    thyra_kernel::command!("sdram", "bring up the FMC SDRAM and pattern-test it", |arg| {
+        sdram_up();
         // Quick pass by default: first 64 KB. `sdram full` sweeps all
         // 8 MB, which also spans every row the refresh timer must keep
         // alive (~2 s of bus traffic).
@@ -2304,6 +2309,58 @@ mod hw {
                 "sdram: {bad} bad words; first at +{off:#x}: wrote {want:#010x}, read {got:#010x}: FAIL"
             ),
         }
+    });
+
+    thyra_kernel::command!("lcd", "light the panel: DMA2D color bars + scan check", |_| {
+        static UP: AtomicBool = AtomicBool::new(false);
+        sdram_up();
+        let fb = board::SDRAM.base;
+        let (w, h) = (board::LCD_WIDTH, board::LCD_HEIGHT);
+        if !UP.swap(true, Ordering::AcqRel) {
+            let t = ltdc::Timings {
+                width: w,
+                height: h,
+                hsync: board::LCD_HSYNC,
+                hbp: board::LCD_HBP,
+                hfp: board::LCD_HFP,
+                vsync: board::LCD_VSYNC,
+                vbp: board::LCD_VBP,
+                vfp: board::LCD_VFP,
+            };
+            // Blank the framebuffer BEFORE scan-out starts, or one
+            // frame of SDRAM power-up noise flashes on the glass.
+            for i in 0..(w * h) as usize {
+                unsafe { (fb as *mut u16).add(i).write_volatile(0) };
+            }
+            if !ltdc::init_rgb565(&board::LTDC_PINS, board::LCD_DISP, &t, fb) {
+                UP.store(false, Ordering::Release);
+                return kprintln!("lcd: PLL3 never locked: FAIL");
+            }
+        }
+        // Classic eight bars, painted by the blitter.
+        const BARS: [u16; 8] = [
+            0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
+        ];
+        let bar = w / 8;
+        let mut blit_ok = true;
+        for (i, c) in BARS.iter().enumerate() {
+            blit_ok &= dma2d::fill_rgb565(fb + i * bar as usize * 2, w, bar, h, *c);
+        }
+        // The proof without eyes: the raster line counter must move
+        // between two samples a tick apart, and the FIFO must not
+        // have underrun (SDRAM keeping up with scan-out).
+        let a = ltdc::line_counter();
+        thyra_kernel::sched::sleep(1);
+        let b = ltdc::line_counter();
+        let scanning = a != b;
+        let under = ltdc::underrun();
+        kprintln!(
+            "lcd: bars {}, scan {a}->{b} {}, underrun {}: {}",
+            if blit_ok { "drawn" } else { "DMA2D timeout" },
+            if scanning { "moving" } else { "STUCK" },
+            under,
+            if blit_ok && scanning && !under { "PASS" } else { "FAIL" }
+        );
     });
 
     thyra_kernel::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {

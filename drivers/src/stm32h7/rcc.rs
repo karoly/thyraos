@@ -9,6 +9,7 @@ pub const AHB3ENR: usize = RCC + 0xD4;
 pub const AHB1ENR: usize = RCC + 0xD8;
 pub const AHB2ENR: usize = RCC + 0xDC;
 pub const AHB4ENR: usize = RCC + 0xE0;
+pub const APB3ENR: usize = RCC + 0xE4;
 pub const APB1LENR: usize = RCC + 0xE8;
 pub const APB2ENR: usize = RCC + 0xF0;
 pub const APB4ENR: usize = RCC + 0xF4;

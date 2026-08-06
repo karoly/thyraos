@@ -50,6 +50,15 @@ number.
   the shell.
 - **Storage**: 4 GB Micron eMMC (`sdinfo`/`sdread`), MT25TL01G QSPI
   NOR (`flashid`). There is no µSD slot on this board.
+- **Display**: the RK043FN48H 480x272 panel on LTDC, RGB565
+  framebuffer at the base of SDRAM, pixel clock from PLL3R at 9.64 MHz
+  (HSI/8 x100 /83; ST reaches the same frequency from HSE). DMA2D does
+  fills and copies. `lcd` paints color bars and proves the scan
+  without eyes: raster line counter advancing, FIFO underrun clear,
+  and it stays clear even with the `sdram` memtest hammering the same
+  chip mid-scan-out. LCD_DISP is PD7; the backlight has no GPIO on
+  this board (UM2488 table 11), and the BSP's PK0/PK7 defines for it
+  are stale, trust the UM.
 - **SDRAM**: 8 MB at `0xD000_0000`, an MT48LC4M32B2 (128 Mbit x32) on
   FMC bank 2 wired 16 bits wide, SDCLK 100 MHz, CAS 3. `sdram` brings
   it up and pattern-tests 64 KB; `sdram full` sweeps all 8 MB (2M

@@ -98,6 +98,23 @@
         thyra,export = "SDRAM";
     };
 
+    /* LTDC feeding the on-board RK043FN48H 4.3" 480x272 RGB panel.
+     * Timings from ST's panel component (rk043fn48h.h); Zephyr ships a
+     * different but equally working split, so a change here needs a
+     * picture on glass as proof. Pixel clock is PLL3R, programmed by
+     * the driver: HSI 64 / M8 x N100 / R83 = 9.64 MHz, ST's target
+     * reached from our HSI-fed PLL mux instead of their HSE. */
+    ltdc@50001000 {
+        compatible = "thyra,mmio";
+        reg = <0x50001000 0x1000>;
+        thyra,export = "LTDC";
+    };
+    dma2d@52001000 {
+        compatible = "thyra,mmio";
+        reg = <0x52001000 0x1000>;
+        thyra,export = "DMA2D";
+    };
+
     /* SRAM3, uncached on both cores: the cross-core communication
      * area, and the same RAM through the M4's D2 alias. */
     shared-sram {
@@ -125,6 +142,12 @@
         QSPI_NCS = "PG6.10";
         QSPI_BK1_IO0 = "PD11.9";
         QSPI_BK1_IO1 = "PF9.10";
+        /* Display on/off, a plain GPIO the LTDC does not drive; the
+         * backlight has no GPIO at all on this board (UM2488 table 11:
+         * LCD_BL_K/A leave the connector unconnected to the MCU). */
+        LCD_DISP = "PD7";
+        /* Panel + touch reset, pulled up in hardware; UM2488 I/O table. */
+        LCD_RST = "PB12";
     };
 
     /* The SDRAM's 38 lines, all AF12, agreed between the ST BSP
@@ -144,11 +167,31 @@
             "PG8.12",                                   /* SDCLK    */
             "PF11.12", "PG15.12",                       /* SDNRAS, SDNCAS */
             "PH5.12", "PH6.12", "PH7.12";               /* SDNWE, SDNE1, SDCKE1 */
+        /* The panel's 28 LTDC lines, all AF14; UM2488 table 11 and
+         * Zephyr's board tree agree signal by signal. Order:
+         * R0..R7, G0..G7, B0..B7, DE, CLK, HSYNC, VSYNC. */
+        LTDC_PINS =
+            "PI15.14", "PJ0.14", "PJ1.14", "PH9.14",    /* R0..R3 */
+            "PJ3.14", "PJ4.14", "PJ5.14", "PJ6.14",     /* R4..R7 */
+            "PJ7.14", "PJ8.14", "PJ9.14", "PJ10.14",    /* G0..G3 */
+            "PJ11.14", "PI0.14", "PI1.14", "PK2.14",    /* G4..G7 */
+            "PJ12.14", "PJ13.14", "PJ14.14", "PJ15.14", /* B0..B3 */
+            "PK3.14", "PK4.14", "PK5.14", "PK6.14",     /* B4..B7 */
+            "PK7.14", "PI14.14", "PI12.14", "PI9.14";   /* DE, CLK, HSYNC, VSYNC */
     };
 
     constants-u32 {
         APB1_HZ = <100000000>;
         APB4_HZ = <100000000>;
+        /* RK043FN48H timings, pixels/lines (ST's rk043fn48h.h). */
+        LCD_WIDTH = <480>;
+        LCD_HEIGHT = <272>;
+        LCD_HSYNC = <41>;
+        LCD_HBP = <13>;
+        LCD_HFP = <32>;
+        LCD_VSYNC = <10>;
+        LCD_VBP = <2>;
+        LCD_VFP = <2>;
     };
 
     /* Layout within SHARED_SRAM (offsets shared by both images):
