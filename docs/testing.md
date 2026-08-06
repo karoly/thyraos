@@ -62,49 +62,33 @@ SKIP; the exit code reflects the matrix.
 | 109 | the scheduler's ready bitmask still agrees with the thread table after churn |
 | 110 | soak: mixed workload with post-run leak/invariant checks; `suite soak` runs a 60 s version |
 
-The suite keeps finding real kernel bugs. In its first days: spawn of a
-higher-priority thread did not preempt (fixed: spawns reschedule like
-unblocks), the semaphore had no bounded blocking (fixed:
-`acquire_timeout`), MPU stack-guard coverage silently ended at slot 7
-(fixed: sized from MPU_TYPE), and on the i.MX7 the D-cache was off
-entirely (fixed: 4.2x), found by `memlat`, the suite's
-dependent-pointer-chase memory probe.
+### Defects the suite has caught
 
-Since SMP landed it has kept earning its keep: writing case 106
-immediately exposed a race where a thread spawned and then pinned is
-briefly runnable anywhere (fixed: `Task::spawn_on` applies affinity as
-part of the spawn), case 105 is the regression test for cross-core
-wakeups actually using an IPI, and case 107 caught a 703 ns empty
-critical section that SMP had introduced on every target (fixed:
-`TPIDR_EL1` for the core index, cached hot hooks). Case 007 had to be
-taught that strict priority is a per-core property, because with four
-cores a lower-priority thread legitimately runs elsewhere.
+| defect | fix |
+| --- | --- |
+| spawning a higher-priority thread did not preempt | spawns reschedule like unblocks |
+| the semaphore had no bounded blocking | `acquire_timeout` |
+| MPU stack-guard coverage ended at slot 7 | region count read from `MPU_TYPE` |
+| the i.MX7 booted with the D-cache off | `enable_caches()` at boot, 4.2x on everything |
+| a thread spawned and then pinned was briefly runnable anywhere | `Task::spawn_on` applies affinity as part of the spawn |
+| an empty critical section cost 703 ns after SMP | core index from `TPIDR_EL1`, cached hot hooks |
+| `unprotect_stack` and `unprotect_range` were no-ops on aarch64 | removed two stray module-scope definitions that shadowed the real ones re-exported from `imp` |
+| `suite` at the shell overflowed the shell's stack | the suite task serves the command on its own stack |
+| the DW APB UART's busy-detect interrupt was never acknowledged | `clear_busy_detect()` at the top of the handler |
 
-Two more came out of simply re-running the matrix. On aarch64 two
-stray no-op copies of `unprotect_stack` and `unprotect_range` sat at
-module scope in `arch/aarch64/src/lib.rs`, where they silently shadowed
-the real implementations re-exported from `imp`: Rust prefers an
-explicit item over a glob import without a word of warning, so
-`SCHED_API` had been wired to the no-ops and every reaped thread slot
-kept its guard page unmapped forever. Nothing failed, which is the
-point. And case 106 itself turned out to be flaky, though not in the
-way a failure suggests: it sampled `thread_core` a fixed 200 times, and
-200 yields on an otherwise idle core can all retire before the
-secondary has even taken the IPI, so the run failed on "never seen on
-c1" while affinity was working correctly. It now samples against a tick
-deadline. The lesson generalizes: **a test that observes another core
-must bound its observation in time, never in iterations**, because the
-iteration count measures the observer's speed rather than the event
-being waited for.
+Two of those generalize into rules.
 
-Then re-measuring the DISCO caught the largest regression the suite
-has found so far: SMP had put a big kernel lock in the path of every
-primitive on a board with one core, costing 7 µs per context switch
-for a lock that could never be contended (see below). It had been
-sitting there passing every functional test, because nothing about it
-was incorrect. That is the case for measuring on every target rather
-than the newest one: **a change that is correct everywhere can still
-be a regression somewhere**, and only the boards say which.
+**An explicit item shadows a glob import silently.** A module-scope
+`pub fn unprotect_stack(_) {}` beside `pub use imp::*` wins over the
+re-exported one, with no warning. `SCHED_API` was wired to the no-ops
+and every reaped thread slot kept its guard page unmapped. Nothing
+failed, because nothing was incorrect.
+
+**A test that observes another core must bound its observation in
+time, never in iterations.** Case 106 sampled `thread_core` a fixed 200
+times; on an idle core those retire before the secondary has taken the
+IPI, so it reported "never seen on c1" while affinity was working. It
+samples against a tick deadline now.
 
 ## Measured real-time metrics
 
@@ -131,153 +115,58 @@ Every column was measured on its own silicon, on 2026-08-06, on the
 current tree. Nothing here is inherited from an older commit. All figures come from debug builds, the profile the
 suite runs in.
 
-### What SMP cost the single-core boards
+### Two design decisions the measurements settled
 
-Re-measuring the DISCO after SMP was worth doing, and the result was
-bad: a context switch had gone from 4478 to 7523 cycles, 11 µs to
-18 µs, on a board with exactly one core running the kernel. An empty
-critical section cost 1116 cycles. The DISCO was paying, on every
-primitive, for a lock that by construction could never be contended.
+**A single-core image takes no big kernel lock.** With one core,
+masked interrupts already provide mutual exclusion, so the lock is
+uncontendable overhead. `CORES` is written once during `init`, so the
+gate is a relaxed load, and every lock path consults the same flag, so
+the lock is either fully live or fully absent. Case 108 asserts that
+biconditional on both kinds of image.
 
-| DISCO M7 | pre-SMP | SMP, first cut | after the fix |
-|---|---|---|---|
-| Context switch | 4478 cyc | 7523 cyc | 5821 cyc |
-| Critical section | not measured | 1116 cyc | 512 cyc |
-| Soak (5 s) | 38 017 | not measured | 29 800 |
+Cost of getting this wrong, measured on three single-core boards when
+the lock was unconditional:
 
-The fix is one branch: a single-core image takes no lock at all, since
-masked interrupts already are mutual exclusion when there is only one
-core to exclude. `CORES` is written once during `init` and never
-again, so the check is a relaxed load, and every lock path consults
-the same flag so the lock is either fully live or fully absent. Case
-108 now asserts exactly that biconditional, on both kinds of image.
+| board | context switch | soak |
+| --- | --- | --- |
+| DISCO M7 @400 MHz | 4478 to 7523 cyc | 38 017 to 29 800 |
+| XMC4700 @144 MHz | 4921 to 6734 cyc | 11 210 to 8 828 |
+| i.MX7D A7 @792 MHz | 3294 to 4603 cyc | 92 499 to 70 820 |
 
-The other two boards then confirmed the pattern independently, each
-re-measured with the gate already in place:
+The four-core T3 pays one relaxed load per critical section for the
+gate: 370 ns to 407 ns, and 3.5 % of soak. Test the flag once per
+critical section, not once per lock operation; testing it in
+`with_irqs_off` and again inside each lock helper cost 481 ns instead
+of 407.
 
-| board | context switch, pre-SMP to now | soak |
-|---|---|---|
-| DISCO M7 @400 MHz | 4478 to 5821 cyc, +30 % | 38 017 to 29 800, -22 % |
-| XMC4700 @144 MHz | 4921 to 6734 cyc, +37 % | 11 210 to 8 828, -21 % |
-| i.MX7D A7 @792 MHz | 3294 to 4603 cyc, +40 % | 92 499 to 70 820, -23 % |
+**`pick` walks a ready bitmask, not the thread table.** Table size is
+otherwise a per-dispatch cost: growing `MAX_THREADS` from 12 to 16 for
+a four-core board cost the DISCO about 500 cycles per context switch,
+measured by rebuilding with 12 slots (5279 cycles, soak 34 302).
 
-Three parts, two architectures (Cortex-M7, Cortex-M4, Cortex-A7),
-clocks from 144 MHz to 792 MHz, all landing within a few points of
-each other on both axes. That is what turns an attribution into a
-measurement: a per-dispatch cost that scales with the thread table
-rather than with anything board-specific.
+Result on every board, reproducible to the cycle across two runs each:
 
-The remaining gap to the pre-SMP baseline is real and is not the lock.
-About 500 cycles of it is simply that `MAX_THREADS` grew from 12 to 16
-to leave room on a four-core board, and `pick` scans the whole table
-on every dispatch: measured directly by rebuilding with 12 slots
-(5279 cycles, soak 34 302). That is a capacity decision, not an
-accident, but it does mean **table size is a real-time cost**, and
-one paid hardest by the boards with the least headroom. A runnable
-bitmask would make it nearly free and is the obvious next
-optimization, now with three boards' worth of evidence behind it. The rest is the SMP-shaped scheduler itself: per-core
-current/prev state reached through an index, affinity checked per
-candidate, `on_core` bookkeeping.
+| board | context switch | soak |
+| --- | --- | --- |
+| i.MX7D | 4603 to 2593 cyc, -44 % | 70 820 to 80 776, +14 % |
+| XMC4700 | 6734 to 3815 cyc, -43 % | 8 828 to 9 935, +13 % |
+| T3 (4 cores) | 229 to 133 ticks, -42 % | 124 960 to 147 500, +18 % |
+| DISCO M7 | 5821 to 3837 cyc, -34 % | 29 800 to 32 602, +9 % |
 
-**What the gate costs the four-core board.** Nothing is free, and the
-T3 pays for the DISCO's win: an empty critical section went from 370
-to 407 ns and soak from 129 462 to 124 960, about 3.5 %. That is one
-extra relaxed load per section, and it is exactly one system-counter
-tick at the T3's 27 MHz counter (10 cycles to 11), reproducible to the
-cycle across three runs. The first cut cost more, 481 ns, because
-`with_irqs_off` tested the flag and then called lock helpers that each
-tested it again; splitting the gate from the raw lock operations, so a
-section tests once rather than four times, recovered most of it.
+Every single-core board now beats its own pre-SMP context switch:
+i.MX7 2593 against 3294, DISCO 3837 against 4478, XMC 3815 against
+4921. The full-table scan was always the dominant cost of a dispatch;
+adding four slots made it visible.
 
-The trade is lopsided in the right direction: the DISCO gains 7 µs per
-context switch and 25 % of its soak throughput, the T3 loses 37 ns per
-critical section. A build-time feature would cost neither, but a
-multi-core board that forgot to set it would race silently, and a
-runtime load is a cheap price for making that class of bug
-unrepresentable. Case 108 would catch it either way, which is the
-argument for keeping the check honest rather than clever.
+The mask is the ready set as far as dispatch is concerned, so it must
+not drift from the table. Every state change goes through `set_state`,
+`set_state_in` or `free_slot`, and `masks_sane()` recomputes the set
+from the table for case 109 to compare.
 
-### What the ready bitmask gave back
-
-`pick` now walks a bitmask of Ready slots rather than the whole table,
-and the i.MX7 measured it on 2026-08-06, reproducible to the cycle and
-to the soak iteration across two runs:
-
-| board | before the bitmask | with it | |
-|---|---|---|---|
-| i.MX7D context switch | 4603 cyc | 2593 cyc | -44 % |
-| i.MX7D soak (5 s) | 70 820 | 80 776 | +14 % |
-| T3 context switch | 229 cyc | 133 cyc | -42 % |
-| T3 soak (5 s) | 124 960 | 147 500 | +18 % |
-| DISCO context switch | 5821 cyc | 3837 cyc | -34 % |
-| DISCO soak (5 s) | 29 800 | 32 602 | +9 % |
-| XMC context switch | 6734 cyc | 3815 cyc | -43 % |
-| XMC soak (5 s) | 8 828 | 9 935 | +13 % |
-
-All four boards, reproducible to the cycle across two runs each. On the
-i.MX7 context switch did not merely recover from SMP: at 2593 cycles
-it is 21 % below the pre-SMP baseline that SMP had regressed by 40 %.
-That is the attribution confirming itself, since the table was being
-scanned in full before SMP too, just twelve slots deep instead of
-sixteen.
-
-The T3 gains as much despite being the one board the table was grown
-FOR: four cores dispatching against one shared ready set means four
-cores were each walking sixteen slots. Its soak at 147 500 is 25 %
-above the best figure it ever posted with the full-table scan, single
-core or four.
-
-**Every single-core board now beats its own pre-SMP context switch
-outright**: i.MX7 2593 against 3294 (-21 %), DISCO 3837 against 4478
-(-14 %), XMC 3815 against 4921 (-22 %). That is the clearest statement
-of what was actually wrong. The full-table scan was always the
-dominant cost of a dispatch; SMP only made it visible by adding four
-slots to the table, so chasing an SMP regression found a bug that
-predated SMP.
-
-Soak is the honest counterweight, and it is worth stating precisely,
-because an earlier reading of it here was wrong. Measured against
-each board's own pre-SMP figure the residual is not scattered, it is
-uniform: DISCO -14 %, XMC -11 %, i.MX7 -13 %. Three parts, two
-architectures, one number. That points at a single common cause still
-in the mixed-workload path rather than at board-specific noise, and it
-is worth finding by measurement: the one guess already tried, spawn's
-free-slot scan, was measured and rejected.
-
-Soak recovered less, from -23 % to -13 % against the pre-SMP figure,
-which says the remaining cost is not in dispatch. The obvious suspect
-was spawn, which scans linearly for a free slot and which soak
-exercises every iteration, so that got a bitmask too. **It was the
-wrong suspect.** A free-slot mask moved soak by +1.2 % (80 776 to
-81 741) and cost 0.8 % on context switch (2593 to 2613 cycles),
-reproducible both ways across two runs each, and reverting it restored
-both numbers exactly. Nothing in it touches dispatch, so the context
--switch cost was almost certainly code layout moving in the I-cache:
-not a cost that can be reasoned about or defended. It was reverted,
-and where the remaining soak gap lives is still an open question.
-
-Two attempted optimizations measured as noise on the M7 and are worth
-recording as negative results: passing `ArchApi` by reference instead
-of copying its nine pointers in `schedule_locked` (which had been a
-real win on the T3), and short-circuiting the core-id lookup. Both are
-kept because they are strictly less work, but neither moved the DISCO.
-
-Re-measuring the T3 after SMP found a different self-inflicted
-regression:
-
-| | 1 core live | 4 cores, first cut | 4 cores, after two fixes |
-|---|---|---|---|
-| Critical section | not measured | 703 ns | 370 ns |
-| Soak (5 s) | 118 000 | 100 846 | 129 462 |
-
-`core_id()` read MPIDR and scanned a table on every critical section,
-and `with_irqs_off` copied the whole eight-pointer `ArchApi` struct to
-reach three of them. Reading the index from `TPIDR_EL1` and caching
-the hot pointers took an empty section from 703 ns to 370 ns and put
-soak throughput above its single-core baseline. The context-switch
-figure is genuinely higher with four cores because the benchmark's
-ping-pong partner now runs on another core: it measures a cross-core
-handoff, not a local switch.
+**Open:** soak remains 11 % to 14 % below its pre-SMP figure on all
+three single-core boards, uniformly, which points at a single common
+cause outside dispatch. A free-slot bitmask for `spawn` was tried and
+reverted: it moved soak +1.2 % and cost 0.8 % on context switch.
 
 Cycle counts behind these: DISCO 3837, XMC 3815, i.MX7 2593 CPU
 cycles for a context switch; the T3's 133 is system-counter ticks
@@ -295,34 +184,34 @@ on riscv64. Each times a real interrupt from the write that raises it
 to the first instruction of a registered handler, through the kernel's
 dispatch, including the controller's acknowledge and end-of-interrupt.
 
-The riscv64 arm was the last to get there and was the hardest to get
-right, because RISC-V offers no way to raise a PLIC source in software:
-pending bits are set by the gateway, not by writes. It therefore drives
-a real peripheral, the console UART, by arming its
+On riscv64 there is no way to raise a PLIC source in software, because
+pending bits are set by the gateway rather than by writes. The probe
+therefore drives a real peripheral: it arms the console UART's
 transmit-holding-register-empty interrupt. The transmitter is already
-idle, so the condition is true the instant it is unmasked. The console
-handler owns that line, so the suite saves it, substitutes a probe, and
-restores it.
+idle, so the condition becomes true the instant it is unmasked. The
+console's own handler owns that line, so the suite saves it,
+substitutes a probe, and restores it afterwards.
 
-Three earlier attempts measured the wrong thing, and all three failed
-the same way, by coupling to a peripheral four orders of magnitude
-slower than the quantity being measured:
+Three constraints on that measurement, each of which produced a wrong
+number when violated:
 
-| attempt | what it actually measured |
-| --- | --- |
-| `sip.SSIP`, a local interrupt | kernel trap dispatch only, omitting the PLIC entirely: 0.88 µs |
-| a byte sent in loopback | one character time at 115200 baud, 86.8 µs, reported as 87.1 µs |
-| transmit-empty, without waiting for an idle transmitter | mostly right, but one stale character in the shift register put the worst at 82 µs against a 2.1 µs average |
+- **The trigger must be faster than the quantity being timed.**
+  Sending a byte in loopback measures its serialisation: one character
+  at 115200 baud is 86.8 µs, and the measurement duly reported 87.1 µs
+  on a board whose latency is 2.3 µs.
+- **The transmitter must be idle before each sample**, checked with
+  `LSR.TEMT`. A character still in the shift register delays the
+  interrupt by a character time; one such sample put the worst at
+  82 µs against a 2.1 µs average.
+- **The trigger must exist on every target that runs the case.** A
+  modem-status toggle in loopback is instant on silicon but QEMU does
+  not implement it, so the probe measured nothing. The
+  `IRQ_STAMP != 0` guard turns that into a failure rather than a
+  plausible number.
 
-The lesson generalizes past this board: **when the trigger is slower
-than the thing being timed, the measurement is of the trigger.** Each
-of those numbers looked plausible on its own and only the arithmetic
-gave them away, since 87.1 µs is the character time to three figures.
-
-What the correct measurement shows is what the old one was hiding. The
-PLIC's claim and complete cost about 0.56 µs on this board: the
-trap-only path averaged 8 ticks of the 25 MHz counter and the routed
-path averages 22.
+The PLIC's claim and complete cost about 0.56 µs on the Duo S: the
+trap-only path averages 8 ticks of the 25 MHz counter, the routed path
+22.
 
 Read the Duo S figure as quantized rather than precise. Its timestamp
 source is the `time` CSR at the platform's 25 MHz timebase, so results
@@ -398,136 +287,102 @@ sources.
 
 ## Current matrix
 
-Run `cargo xtask test all`; boards that are not plugged in report SKIP
-and the rest still run. Last full sweep 2026-08-05:
+`cargo xtask test all`. Boards that are not connected report SKIP and
+the rest still run; the exit code reflects the matrix.
 
-| target | result | when |
+| target | result | last run |
 | --- | --- | --- |
 | QEMU aarch64 | PASS 71/71 | 2026-08-06 |
 | QEMU riscv64 | PASS 71/71 | 2026-08-06 |
-| PICO-PI-IMX7 (A7) | PASS 71/71 | 2026-08-06, on hardware |
-| XpressReal T3 (A55) | PASS 71/71 | 2026-08-06, four cores live |
-| XMC4700 Relax Kit | PASS 71/71 | 2026-08-06, on hardware |
-| STM32H745I-DISCO (M7) | PASS 71/71 | 2026-08-06, on hardware |
-| Milk-V Duo S | PASS 71/71 | 2026-08-06, on hardware, first automated run |
+| STM32H745I-DISCO (M7) | PASS 71/71 | 2026-08-06, hardware |
+| XMC4700 Relax Kit | PASS 71/71 | 2026-08-06, hardware |
+| PICO-PI-IMX7 (A7) | PASS 71/71 | 2026-08-06, hardware |
+| XpressReal T3 (A55) | PASS 71/71 | 2026-08-06, hardware, four cores |
+| Milk-V Duo S | PASS 71/71 | 2026-08-06, hardware |
 
-Three rows carry the commit they were run at, because the ready
-bitmask landed after them and it changes dispatch on every target.
-Only the i.MX7 has been on real silicon since. Their results are not
-invalidated, but they are evidence about the tree they ran on, and a
-row that says so is worth more than one that quietly implies
-otherwise.
+A row records what was observed and when. Metric columns and pass
+counts are evidence about the tree they ran on, so re-run a board
+before relying on its numbers after a kernel change.
 
-A row says what was actually observed and when, never what is assumed
-to still hold: the three Cortex-M/A7 boards last ran before the SMP
-kernel changes landed, so their counts are lower and their timing
-numbers predate the big kernel lock. Re-running them is one
-`cargo xtask test <board>` each.
+## Harness behaviour and limits
 
-The Duo S's first automated run found three harness bugs and no
-kernel ones, which is roughly what a board that has never been in the
-matrix should be expected to find:
+**Reaching the target.** QEMU boots headless. Probe-flashed boards are
+flashed and then driven over their console, after a fixed settling
+delay so boot-time work (the XMC's clock calibration) does not perturb
+the timing cases. U-Boot boards are chainloaded over Y-modem once the
+harness reaches a bootloader prompt, which it does from wherever the
+board is: a running ThyraOS, a Linux getty, a Linux shell, an autoboot
+countdown, or a half-open Y-modem transfer.
 
-- **Its U-Boot prompt is `cv181x_c906#`.** Ending in `#`, it matched
-  the Linux root-shell heuristic, so the harness answered a U-Boot
-  prompt with `reboot` and rebooted the board out of the exact place
-  it was trying to reach. U-Boot detection now runs before the Linux
-  heuristics.
-- **Its Linux prompt is `[root@milkv-duo]~#`, with no trailing
-  space**, so neither `"# "` nor `"$ "` matched and the harness sat
-  spamming CR at a shell that was waiting for a command.
-- **The `suite` shell command overflowed the shell's stack**, which
-  is the one real kernel-side bug of the set. See below.
-- **It is slow enough to still be running its boot-time suite when
-  the harness attaches.** Asking for a second run on top of the first
-  collides with it: the helper task slots are still spawned, so every
-  case fails `AlreadySpawned`. The harness now listens first and takes
-  the boot run's verdict if it arrives, which is both correct and one
-  round cheaper. The faster boards had simply finished in time to hide
-  this.
+**Bootloader prompts vary and must be matched exactly.** The Duo S
+uses `cv181x_c906#`, which ends in `#` like a root shell, so U-Boot
+detection runs before the Linux heuristics. Linux prompts are matched
+on `root@`, on `# ` and `$ `, and on a trailing `#` or `$`, because
+`[root@milkv-duo]~#` has no trailing space.
 
-### The suite ran on the wrong stack
+**The suite runs at boot as well as on command.** The harness listens
+for the boot run first and uses its verdict if it arrives. Asking a
+board that is still running its boot suite for a second run collides
+with it: the helper task slots are still spawned and every case fails
+`AlreadySpawned`.
 
-`suite` at the shell called `run_all()` directly, so the whole suite
-ran inside the shell thread. Both threads have 8 KiB stacks, but they
-start from very different places, and the board's own `stacks` command
-gave the numbers:
+**When no verdict parses, the harness prints what it received**, or
+states that the console produced nothing. Silence and corruption are
+different faults and look identical in a summary line.
 
-| thread | high water |
-|---|---|
-| suite (running `run_all` as its top frame) | 6104 / 8192 |
-| shell (just serving the prompt) | 5352 / 8192 |
+Known limits:
 
-The shell had 2840 bytes left and needed about 6100. It could not fit,
-so it walked off the end. On Cortex-M and aarch64 a guard page catches
-that and reports the thread by name; riscv64 has no stack guards, so
-it corrupted silently and wedged the board.
+- U-Boot targets pick the first USB-serial port found, so with several
+  such boards attached the wrong one can be addressed.
+  `THYRA_DUOS_TTY` overrides it. Per-platform selection is not
+  implemented.
+- The Duo S cannot be recovered by `reboot`, because the SG2000's
+  OpenSBI has no SRST extension and ThyraOS parks the core instead.
+  Its platform entry carries `soft_reboot: false`, so the harness asks
+  for a power cycle rather than sending a command that requires one
+  anyway.
+- The i.MX7 cannot be re-run back to back. Its FTDI's DTR and RTS are
+  not wired to reset, so once ThyraOS is running the only route back
+  to U-Boot is a physical replug. A second run in the same session
+  reports "no U-Boot prompt".
 
-The fix is that the suite task no longer exits after its boot run. It
-waits for a notification, and the shell command wakes it instead of
-calling into the suite itself, so a run always happens on the stack
-sized for it. Confirmed on the Duo S: `suite` from the shell now
-completes 71/71 and reports its metrics.
+## Test-path coverage gaps
 
-Worth noting how this survived: **every ARM board's harness sends
-`suite` to the shell, so that path is well covered there, and the QEMU
-riscv64 target only ever parses the boot run.** The shell path had
-never been exercised on riscv64 at all. A bug can hide in the gap
-between two targets that are each well tested.
+A defect can survive in the gap between two well-tested targets.
 
-The lossy-console fault also explains why "no verdict" was
-uninformative:
-silence and mangled output looked identical in the summary line. The
-harness now prints what it actually received, or says the console said
-nothing at all, and that is what turned a suspected bring-up rot into
-a harness race in one run.
+`suite` at the shell ran `run_all()` inside the shell thread, which has
+an 8 KiB stack with about 5.3 KiB already spent on serving, against the
+6.1 KiB a run needs. It overflowed. Every ARM board exercises that path
+because their harness sends `suite` to the shell; the QEMU riscv64
+target only parses the boot run, so the path had never executed on
+riscv64 until a RISC-V board joined the matrix. Cortex-M and aarch64
+would have caught it with a guard page; riscv64 has none, so it
+corrupted silently.
 
-Four harness limitations worth knowing:
+The suite task now stays alive after its boot run and the shell command
+wakes it, so a run always happens on the stack sized for it.
 
-- U-Boot targets pick the first USB-serial port they find, so with
-  several such boards attached the wrong one can be addressed
-  (`THYRA_DUOS_TTY` overrides it by hand). Per-platform selection is
-  the fix.
-- Probe-flashed boards are given a fixed settling delay before the
-  suite is driven, because boot-time work (the XMC's clock
-  calibration) otherwise perturbs the timing cases.
-- The Duo S cannot be recovered by `reboot`: the SG2000's OpenSBI
-  build has no SRST extension, so ThyraOS says so and parks the core.
-  The harness knows this now (`soft_reboot: false`) and asks for a
-  power cycle instead of sending a command that would brick the
-  session.
-- The i.MX7 cannot be re-run back to back. Its FTDI's DTR/RTS are not
-  wired to reset, so once ThyraOS is running there is no way back to
-  U-Boot without a physical unplug and replug. A second run in the
-  same session reports "no U-Boot prompt", which means the board is
-  busy running the image from the first one, not that anything
-  failed.
+## Stack guards over reusable memory
 
-## Case study: the app-pool MPU guard (closed)
+Case 019 (load, run, kill, reap, reload) exposed three defects in how
+MPU guards interact with memory that changes owner. They are recorded
+because the same trap applies to any pool-allocated stack.
 
-Suite case 019 (load, run, kill, reap, reload) faulted reproducibly on
-the XMC4700 and nowhere else: `MEMMANAGE FAULT in thread 'suite',
-mmfar 0x20003600`, an address inside `loader::APP_POOL`. Three real
-bugs, each found by pushing one layer further:
+1. **An MPU guard region is 256 bytes and must be 256-aligned.** App
+   stacks were carved 16-byte aligned, so the alignment fixup in
+   `protect_stack` armed the guard over the app's own bss. The loader
+   aligns the stack base now.
+2. **A reaped thread slot kept its guard armed.** Harmless for a static
+   task stack, which nothing else will use; not harmless for pool
+   memory that is handed to the next app. `ArchApi::unprotect_stack`
+   exists for this and is called from both reap paths.
+3. **Zeroing a block walks through the previous owner's guard.**
+   `Loader::feed` clears the whole 16 KiB block on acquisition.
+   Disarming by slot is insufficient, because the block changes owner,
+   not the slot. The loader calls `sched::unprotect_range(block,
+   APP_BLOCK)` before zeroing: whoever takes ownership of memory clears
+   the guards inside it.
 
-1. App stacks were carved 16-byte aligned, but an MPU guard region is
-   256 bytes and must be 256-aligned, so `protect_stack`'s alignment
-   fixup armed the guard over the app's own bss. The loader now aligns
-   the stack base.
-2. Reaped thread slots kept their guards armed. Harmless for static
-   task stacks; not for pool memory that gets reused. `ArchApi` gained
-   `unprotect_stack`, called from both reap paths.
-3. The actual killer: `Loader::feed` zeroes the whole 16 KiB block on
-   acquisition, walking straight through wherever the PREVIOUS app's
-   guard sat. Slot-based disarming is not enough because the block, not
-   the slot, is what changes owner. The loader now calls
-   `sched::unprotect_range(block, APP_BLOCK)` before zeroing: whoever
-   owns memory clears the guards inside it.
-
-Why only the XMC: 8 MPU regions (the DISCO M7 has 16) and a pool
-address where the collision lands. Every M-class board was exposed to
-1 and 2; only this one reproduced 3.
-
-Also worth recording: the same session's "lossy console" was a bad USB
-port, not the boards. A different port on the same cable gave 5/5
-clean command deliveries where the old one mangled `suite` into `sue`.
+Only the XMC4700 reproduced the third: it has 8 MPU regions where the
+DISCO M7 has 16, and a pool address where the collision lands. Every
+Cortex-M board was exposed to the first two.

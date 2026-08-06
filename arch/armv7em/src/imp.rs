@@ -174,7 +174,7 @@ unsafe extern "C" fn irq_dispatch() {
 }
 
 /// Default handler for any vector without a dedicated one. Reports what
-/// fired; a silent `loop {}` here costs hours of debugging, as the
+/// fired; a silent `loop {}` here gives no diagnostic, as the
 /// UsageFault that had no handler proved.
 unsafe extern "C" fn unhandled() {
     let n = active_exception();

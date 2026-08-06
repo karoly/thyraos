@@ -437,10 +437,9 @@ pub fn protect_stack(slot: usize, base: *mut u8, len: usize) {
     // A guard must sit BELOW live stack, never over it: a stack of one
     // page or less would be entirely inside its own guard.
     // The guard consumes the stack's lowest page, so only guard stacks
-    // with room to spare: at 8 KiB a 4 KiB guard would leave 4 KiB
-    // usable and the guard would fire on healthy code (it did, on the
-    // suite's own thread). Cortex-M's 256-byte MPU guard has no such
-    // problem, which is why the threshold lives in the arch.
+    // with room to spare: at 8 KiB a 4 KiB guard leaves 4 KiB usable
+    // and fires on healthy code. Cortex-M's 256-byte MPU guard has no
+    // such problem, which is why the threshold lives in the arch.
     if slot == 0 || slot >= GUARD_VA.len() || va % PAGE != 0 || len < 4 * PAGE {
         return;
     }

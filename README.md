@@ -94,6 +94,10 @@ For how the system is put together at run time rather than on disk, see
 
 ## Documentation
 
+Start at [docs/README.md](docs/README.md).
+
+- [Connecting to a board](docs/boards.md): cables, adapters, console
+  rates, host tools, and how to reach each board's bootloader.
 - [The OS itself](docs/os.md): architecture, boards and the device
   tree, AMP core control, porting costs, flashing mechanics.
 - [Developer guide: features and API](docs/api.md): writing tasks, the

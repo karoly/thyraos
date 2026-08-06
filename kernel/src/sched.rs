@@ -194,11 +194,9 @@ const fn idle_of(core: usize) -> usize {
 }
 
 /// Slots in [`State::Ready`], one bit each. `pick` walks this instead
-/// of the whole table, so table size stops being a per-dispatch cost.
-/// It was: growing `MAX_THREADS` from 12 to 16 to make room for four
-/// cores cost the DISCO ~500 cycles per context switch, and all three
-/// single-core boards showed the same shape (+30 % to +40 % on context
-/// switch, -21 % to -23 % on soak) once SMP landed.
+/// of the whole table, so thread-table size is not a per-dispatch
+/// cost. Scanning the full table costs roughly 500 cycles per context
+/// switch at 16 slots on a 400 MHz Cortex-M7.
 ///
 /// Every write goes through [`set_state`], [`set_state_in`] or
 /// [`free_slot`], because a bit that drifts from the table is not a

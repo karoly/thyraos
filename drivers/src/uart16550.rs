@@ -51,17 +51,15 @@ impl Uart16550 {
     /// `0x1F`. Nothing else clears it, including draining the receive
     /// FIFO.
     ///
-    /// It has to be called from the interrupt handler, before the
-    /// drain. Miss it and the interrupt re-asserts the instant the
-    /// handler returns, which on a latching controller means the
-    /// handler never stops running and the system livelocks with its
-    /// console apparently dead. That cost this project several hours
-    /// and a good many power cycles on the Milk-V Duo S, where it
-    /// presented as "the PLIC hangs the core".
+    /// Call it from the interrupt handler, before the drain. If it is
+    /// missed, the interrupt re-asserts the instant the handler
+    /// returns; on a controller that latches its sources, such as
+    /// T-Head's PLIC, the handler then never stops running and the
+    /// system livelocks with its console apparently dead.
     ///
-    /// Harmless on a UART that has no such register only if that
-    /// register is unmapped, so call it only from boards known to
-    /// carry the Synopsys variant (`snps,dw-apb-uart`).
+    /// Only call it on boards carrying the Synopsys variant
+    /// (`snps,dw-apb-uart`); index `0x1F` is not a 16550 register and
+    /// reading it elsewhere is not defined.
     pub fn clear_busy_detect(&self) {
         const IIR: usize = 2;
         const USR: usize = 0x1f;

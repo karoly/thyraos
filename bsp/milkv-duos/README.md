@@ -96,54 +96,39 @@ S-mode on hart 0.
   technical reference manual, because it is exactly the kind of
   discrepancy a hardcoded constant hides.
 
-## The PLIC, and the day it cost
+## Interrupts
 
-Console receive runs on interrupts through the PLIC. Getting there
-took most of a day, and almost all of it was spent believing wrong
-things, so the record is worth more than the result.
+Console receive runs on interrupts through the PLIC. Two board facts
+make that work, and omitting either produces a system that hangs with
+its console dead.
 
-**The bug was one missing register read.** This is a Synopsys DW APB
-UART, not a plain 16550, and it raises a "busy detect" interrupt that
-the original 16550 has no concept of. Draining the receive FIFO does
-not clear it; only reading the Synopsys status register at index
-`0x1F` does. The T-Head PLIC latches its sources rather than following
-the line, so an interrupt that is never cleared is re-raised the
-instant the handler returns. Enable that source and the handler runs
-forever, the kernel never returns to a thread, and the console dies
-mid-sentence.
+**The UART is a Synopsys DW APB variant, not a plain 16550.** It raises
+a "busy detect" interrupt, reported as `0x7` in the interrupt
+identification register, which draining the receive FIFO does not
+clear. Only reading the Synopsys status register at index `0x1F`
+clears it. Call `clear_busy_detect()` at the top of the handler,
+before the drain.
 
-From the outside that is indistinguishable from a hung board, which is
-how it was misdiagnosed twice: first as firmware never setting the
-T-Head delegation bit, then as PLIC access stalling the core. Both
-were symptom matches stated as conclusions. Neither survived contact
-with a measurement.
+**The T-Head PLIC latches its sources** rather than following the
+interrupt line, so a source stays pending until claimed. Combined with
+an unacknowledged condition, that means the handler is re-entered as
+fast as it returns, the kernel never gets back to a thread, and the
+board appears dead.
 
-**What actually settled it** was a scan that printed each address
-BEFORE touching it, so silence itself carried information, run as a
-task at a priority nothing could starve. It produced this, all six
-reads completing:
+Measured state at boot, with ThyraOS running and before it configures
+anything:
 
 | register | value | meaning |
 | --- | --- | --- |
-| `+0x4` priority[1] | `0x00000001` | the block reads fine from S-mode |
+| `+0x4` priority[1] | `0x00000001` | the block is readable from S-mode |
 | `+0x1004` pending[32..63] | `0x00001000` | bit 12, so source 44, the UART, is asserting |
-| `+0x2084` ctx1 enable[32..63] | `0x00000000` | but nobody enabled it, so claim returns 0 |
-| `+0x201000` threshold ctx1 | `0x00000007` | firmware masked this context deliberately |
-| UART `IIR` | `0x7` | Synopsys busy-detect |
-| UART `USR` | `0x3` | reading it drops `IIR` to `0x1` |
+| `+0x2084` ctx1 enable[32..63] | `0x00000000` | no source enabled for this context |
+| `+0x201000` threshold ctx1 | `0x00000007` | firmware masks this context; `riscv,max-priority` is 7 |
 
-The last two rows are the whole answer. Everything before them says
-the controller was healthy all along.
-
-Three lessons, all paid for:
-
-- **Never test a console with the console.** Every silent run taught
-  nothing because the instrument was the thing under test.
-- **A diagnostic that the system can starve is not a diagnostic.** The
-  first attempt sat at priority 4 behind a suite helper at 3 and never
-  ran, and its silence was read as a hang.
-- **Print before you touch, not after.** The address that never gets a
-  value printed beside it is the one that killed you.
+The T-Head delegation bit at PLIC offset `0x1F_FFFC`, which Linux
+carries as `thead,c900-plic` and OpenSBI sets in
+`thead_plic_plat_init`, is **not** an obstacle here: S-mode reads,
+writes and claims all work without touching it.
 
 ## Recovering a board with no bootable media
 

@@ -297,19 +297,15 @@ Remaining M7 items, each with the evidence that decided it
   (i.MX7 -21 %, DISCO -14 %, XMC -22 %), which says the full-table
   scan was always the dominant cost of a dispatch and SMP merely made
   it visible by adding four slots.
-- **The remaining soak gap: measure, do not guess.** Against each
+- **The remaining soak gap.** Against each
   board's own pre-SMP figure the residual is uniform, not scattered:
   DISCO -14 %, XMC -11 %, i.MX7 -13 %. Three parts, two
   architectures, one number, which points at a single common cause in
-  the mixed-workload path. The one guess tried so far (spawn's
-  free-slot scan) was measured and rejected. Next step is a profile
-  of what soak actually does, not another hypothesis.
-- **Free-slot bitmask for spawn: TRIED, REVERTED.** The remaining soak
-  gap is NOT spawn's linear scan. A free-slot mask bought +1.2 % soak
-  and cost 0.8 % on context switch (i.MX7, reproducible both ways),
-  and reverting restored both numbers exactly. Where the remaining
-  11 % soak gap against pre-SMP lives is still unknown; measure before
-  guessing again.
+  the mixed-workload path. Not spawn's free-slot scan: a free-slot
+  bitmask was implemented and measured at +1.2 % soak against -0.8 %
+  on context switch (i.MX7, reproducible both ways), and reverted.
+  Needs a profile of the soak workload rather than another
+  hypothesis.
 - ~~**`pick` should scan a runnable bitmask, not the whole table.**~~
   Growing `MAX_THREADS` from 12 to 16 for four cores costs the DISCO
   about 500 cycles per context switch and 12 % of soak throughput,
@@ -356,13 +352,11 @@ interrupt-driven on QEMU riscv64 and on the Duo S; neither runs a
 polling task any more, and polling remains only as a fallback for a
 board whose PLIC turns out to be unusable.
 
-The Duo S bug was not the PLIC at all. Its Synopsys DW APB UART raises
-a busy-detect interrupt that draining the FIFO does not clear, and the
-T-Head PLIC latches sources, so enabling it produced a handler that ran
-forever. One register read at the top of the ISR fixes it. Two earlier
-diagnoses (firmware delegation, stalled bus) were wrong and are
-retracted in bsp/milkv-duos/README.md along with the method that
-finally worked.
+The Duo S needed one register read at the top of its ISR: its Synopsys
+DW APB UART raises a busy-detect interrupt that draining the FIFO does
+not clear, and the T-Head PLIC latches sources, so leaving it
+unacknowledged gives a handler that never returns. Register-level
+detail in bsp/milkv-duos/README.md.
 
 Still open on riscv64:
 

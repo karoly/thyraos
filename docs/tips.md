@@ -1,21 +1,21 @@
-# Tips and tricks: what the silicon taught us
+# Hardware and debugging rules
 
-Lessons paid for in debugging hours, distilled. Per-board gotcha lists
-live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
+Cross-cutting rules established by failures on this hardware.
+Board-specific traps live in each `bsp/<name>/README.md`; connection
+and cabling is in [boards.md](boards.md).
 
 ## Facts and evidence
 
-- **Never trust remembered register maps.** Every register offset, pin
-  function, and clock-tree fact comes from a vendor CMSIS header, a
-  vendor device tree, or a reference manual fetched at the moment of
-  writing. Two ports have burned us on "known" offsets that were
-  uniformly wrong by a constant.
-- **Measure, don't assume.** The XMC's boot ROM left 36.6 MHz where
-  documentation implied 24. U-Boot handed the i.MX7 over with the
-  D-cache off, quietly costing 4x on everything. The DISCO's LSE and
-  every board's core clock are *measured* against an independent
-  reference (`lscore` shows measured MHz, not the constant). When a
-  number matters, build the measurement.
+- **Never trust remembered register maps.** Take every register
+  offset, pin function and clock-tree fact from a vendor CMSIS header,
+  a vendor device tree, or a reference manual, at the moment of
+  writing. Two ports here carried "known" offsets that were uniformly
+  wrong by a constant.
+- **Measure, don't assume.** The XMC's boot ROM leaves 36.6 MHz where
+  its documentation implies 24. U-Boot hands the i.MX7 over with the
+  D-cache off, costing 4x on everything. Core clocks are measured
+  against an independent reference, and `lscore` reports the measured
+  value rather than the configured constant.
 - **Report evidence, not table entries.** `lscore` probes peer cores
   live rather than echoing the board table; a stopped core says
   "silent", not what the config wishes.
@@ -58,23 +58,21 @@ live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
   for minutes against absent hardware looks exactly like a hang. Fail
   in seconds, print what happened, let the caller retry.
 - **Background work distorts measurements.** A priority-1 calibration
-  task made timing tests fail only when the suite ran early. Real-time
-  claims need a controlled system state, and the test harness now waits
-  for boot-time work to finish.
-- **Never test a console with the console.** When the thing under test
-  is the only instrument, every failure looks the same: silence. The
-  Duo S cost most of a day to two confident wrong diagnoses for this
-  reason. Keep the working path alive alongside the one being tested,
-  print each address BEFORE touching it so silence names the culprit,
-  and run the probe where the system cannot starve it (a diagnostic at
-  a priority the workload outranks never speaks at all).
+  task makes timing tests fail only when the suite runs early.
+  Real-time claims need a controlled system state; the harness waits
+  for boot-time work to finish before driving the suite.
+- **Never test a console with the console.** When the instrument is
+  also the subject, every failure looks the same: silence. Keep the
+  working path alive beside the one under test; print each address
+  BEFORE touching it, so silence names the culprit; and run the probe
+  at a priority the workload cannot starve, or it never speaks at
+  all.
 - **When the trigger is slower than the quantity, you measure the
-  trigger.** Timing interrupt latency by sending a byte in loopback
-  gave 87.1 us on a board whose real latency is 2.3 us, because a
-  character at 115200 baud takes 86.8 us. The number looked plausible;
-  only the arithmetic gave it away. Trigger with something that
-  asserts in a cycle, such as unmasking a condition that is already
-  true, and make sure the peripheral is idle before you start.
+  trigger.** Timing interrupt latency with a byte sent in UART
+  loopback yields the character time (86.8 us at 115200 baud) on a
+  board whose latency is 2.3 us. Trigger with something that asserts
+  in a cycle, such as unmasking a condition already true, and confirm
+  the peripheral is idle before each sample.
 - **A 16550 is not always a 16550.** The Synopsys DW APB variant
   raises a busy-detect interrupt that draining the FIFO does not
   clear; only reading its own status register does. Pair that with an
@@ -82,34 +80,32 @@ live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
   and one unacknowledged condition becomes a handler that runs
   forever. Check the compatible string before assuming the register
   map you know.
-- **Bound an observation in time, never in iterations.** Watching
-  another core for "did it run here" with a fixed loop count measures
-  how fast the observer spins, not whether the event happened: 200
-  yields on an idle core retire before a secondary has taken the IPI,
-  and the test fails while the kernel is correct. Sample against a tick
-  deadline.
-- **A feature the hardware does not need must cost it nothing.** SMP's
-  big kernel lock went into every critical section on every target,
-  including single-core boards where masked interrupts already are
-  mutual exclusion: 7 µs per context switch on the DISCO for a lock
-  that could never be contended. Nothing failed, because nothing was
-  incorrect. Gate the mechanism on a flag the image sets once, and
-  assert the biconditional in a test (case 108), so neither "left on
-  where it is useless" nor "left off where it is required" can hide.
-- **Measure on every target, not the newest one.** The change that
-  regressed the Cortex-M boards was developed and validated on the
-  four-core A55. Correct everywhere, a regression on three of five.
-- **An explicit item silently beats a glob import.** A stray top-level
-  `pub fn unprotect_stack(_) {}` next to `pub use imp::*` shadowed the
-  real one with no warning, quietly disarming guard-page cleanup on
-  aarch64. When a re-exported function seems to do nothing, grep the
-  module for a second definition before suspecting the hardware.
+- **Bound an observation in time, never in iterations.** A fixed loop
+  count measures how fast the observer spins, not whether the event
+  happened: 200 yields on an idle core retire before a secondary has
+  taken an IPI, so the test fails while the kernel is correct. Sample
+  against a tick deadline.
+- **A feature the hardware does not need must cost it nothing.** An
+  unconditional big kernel lock costs a single-core board 7 us per
+  context switch for mutual exclusion masked interrupts already
+  provide. Nothing fails, because nothing is incorrect. Gate such a
+  mechanism on a flag the image sets once, and assert the
+  biconditional in a test, so neither "on where it is useless" nor
+  "off where it is required" can hide.
+- **Measure on every target, not the newest one.** A change developed
+  and validated on a four-core A55 regressed three Cortex-M boards
+  while being correct everywhere.
+- **An explicit item silently beats a glob import.** A module-scope
+  `pub fn unprotect_stack(_) {}` beside `pub use imp::*` shadows the
+  re-exported one with no warning. When a re-exported function appears
+  to do nothing, grep the module for a second definition before
+  suspecting the hardware.
 
 ## Serial consoles (host side)
 
 - **macOS reverts termios when the last fd closes.** Run `stty` while
   holding the port open, or the settings are gone before the first
-  read. This cost a silent half-hour wedge once.
+  read. A wrong rate is indistinguishable from a dead board.
 - **Give reads a timeout at the termios level** (`min 0 time 5`), or
   every "wait for X" loop is a potential infinite block.
 - **Design output for lossy consoles.** The DISCO's onboard ST-LINK VCP

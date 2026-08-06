@@ -1316,18 +1316,19 @@ fn timing_tests() {
     // armed by writing one bit of the interrupt-enable register. The
     // transmitter is already empty, so the condition is true the
     // instant it is unmasked: no serialisation, no loopback, and the
-    // console's data path is never touched.
+    // console's data path is untouched.
     //
-    // Two earlier triggers were wrong and are worth recording. A
-    // transmitted byte in loopback measures the wire, not the
-    // interrupt: at 115200 baud a character takes 86.8 us, and the
-    // Duo S duly reported an average of 87.1 us. A modem-control
-    // toggle in loopback is instant on real silicon but QEMU does not
-    // raise modem-status interrupts, so it measured nothing at all.
-    //
-    // The handler must DISABLE the bit again, because the transmitter
-    // stays empty: leave it armed and the interrupt re-asserts as fast
-    // as it is cleared.
+    // Constraints, each of which yields a wrong number if violated:
+    //   - The trigger must be faster than the quantity. A byte sent in
+    //     loopback measures its serialisation instead: 86.8 us at
+    //     115200 baud, against a real latency of 2.3 us.
+    //   - The transmitter must be idle before each sample (LSR.TEMT),
+    //     or a character still clocking out delays the interrupt by a
+    //     character time.
+    //   - The handler must disarm the bit. The transmitter stays
+    //     empty, so an armed bit re-asserts as fast as it is cleared.
+    //   - A modem-status toggle in loopback is instant on silicon but
+    //     QEMU does not implement it, so it measures nothing.
     //
     // The console's own handler owns that line, so it is saved,
     // replaced with the probe, and restored afterwards. The probe
@@ -1507,13 +1508,12 @@ fn timing_tests() {
 
     // 108 the big kernel lock is engaged exactly when it is needed:
     // live on a multi-core image, absent on a single-core one where
-    // masked interrupts already are mutual exclusion. Both halves
-    // matter. A lock silently left on costs every Cortex-M board real
-    // time (it cost the DISCO 7 µs per context switch), and a lock
-    // silently left off on an SMP image is a data race that would
-    // only ever show up as rare corruption. `lock_stats` counts
-    // sections that actually took the lock, so the boot that got us
-    // here is evidence enough; no extra work needs doing.
+    // masked interrupts already provide mutual exclusion. Both halves
+    // matter. Left on, it costs a single-core board about 7 us per
+    // context switch for nothing; left off on an SMP image, it is a
+    // data race that surfaces only as rare corruption. `lock_stats`
+    // counts sections that actually took the lock, so the boot that
+    // reached this point is sufficient evidence.
     {
         let (entries, _spins) = sched::lock_stats();
         let smp = sched::core_count() > 1;

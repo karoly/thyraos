@@ -1,0 +1,160 @@
+# Connecting to a board
+
+What each supported board needs in the way of cables, adapters and host
+software, and how the harness reaches it. Board-specific silicon notes
+live in each `bsp/<name>/README.md`; this page is about getting a
+console and loading an image.
+
+## Host software
+
+| tool | needed for | notes |
+| --- | --- | --- |
+| rustup | everything | cross targets install on first build |
+| `qemu-system-aarch64`, `qemu-system-riscv64` | the two emulated targets | no hardware |
+| SEGGER J-Link tools (`JLinkExe`) **or** `probe-rs` | XMC4700 only | the harness tries `JLinkExe` first, then `probe-rs` |
+| a terminal program (`picocom`, `screen`, `minicom`) | attaching by hand | the harness does not need one |
+
+Nothing else. Flashing the DISCO is a file copy, and the U-Boot boards
+are loaded over their own serial line.
+
+## Serial adapters
+
+Three boards have a USB-serial bridge on board and need only a USB
+cable. Two expose raw UART pins on a header and need a **3.3 V USB-TTL
+adapter**; 5 V adapters will damage them.
+
+If you have no USB-TTL adapter, `tools/disco-uart-bridge/` turns an
+STM32H745I-DISCO into one. Set its `BAUD` to match the target before
+flashing it.
+
+On macOS a bridge appears as `/dev/cu.usbserial-*` (FTDI, CP210x,
+CH340) or `/dev/cu.usbmodem*` (CDC-ACM, as used by ST-LINK and J-Link).
+Use the `cu.*` node, not `tty.*`. On Linux they are `/dev/ttyUSB*` and
+`/dev/ttyACM*`.
+
+## Per board
+
+### STM32H745I-DISCO
+
+| | |
+| --- | --- |
+| cable | one USB micro-B to the ST-LINK port |
+| adapter | none |
+| console | ST-LINK virtual COM port, **460800** 8N1 |
+| flashing | drag and drop: the board mounts as `DIS_H745XI` |
+| reset | the black B2 button, or reflash |
+
+`cargo xtask run disco` builds both the M7 and M4 images, combines
+them, copies the result to the mass-storage volume, and confirms the
+programmer consumed the file before tailing the console. Programming
+resets the target, so reflashing the same image is also a remote
+reset.
+
+The ST-LINK VCP drops bytes under load. That is why suite output is
+machine-readable with stable ids and a compact hex fail mask: results
+merge across repeated runs.
+
+### XMC4700 Relax Kit
+
+| | |
+| --- | --- |
+| cable | one USB micro-B to the **debug** port (the one nearest the J-Link chip) |
+| adapter | none |
+| console | J-Link CDC virtual COM port, **115200** 8N1 |
+| flashing | J-Link, via `JLinkExe`, or probe-rs |
+| reset | flashing resets the target |
+
+`cargo xtask run xmc` flashes and tails. If neither flasher is
+installed the harness says so rather than appearing to hang.
+
+### PICO-PI-IMX7
+
+| | |
+| --- | --- |
+| cable | one USB cable; the board carries an FTDI FT232R |
+| adapter | none |
+| console | **115200** 8N1 |
+| loading | U-Boot, Y-modem into DRAM at `0x80800000` |
+| reset | **no remote reset**: DTR and RTS are not wired to it |
+
+The image is streamed into DRAM and never written to storage, so a bad
+build is undone by a power cycle.
+
+Getting back to U-Boot once ThyraOS is running requires unplugging and
+replugging the USB cable. After the replug, let the board reach its
+Linux `login:` prompt: the harness logs in and reboots into U-Boot by
+itself. **Do not replug while the harness is running**, which pulls the
+serial device out from under it.
+
+### XpressReal T3
+
+| | |
+| --- | --- |
+| cable | 3.3 V USB-TTL adapter to the 40-pin header |
+| wiring | adapter GND to GND, adapter RX to pin 8 (UART0 TX), adapter TX to pin 10 (UART0 RX) |
+| console | **460800** 8N1 |
+| loading | U-Boot, Y-modem into DRAM |
+| reset | ThyraOS `reboot` works (PSCI), and lands back in U-Boot |
+
+If the board has booted its stock Linux, the harness cannot get back
+to U-Boot in time. Start `cargo xtask test t3` and power-cycle the
+board while it runs: the harness spams carriage returns for 60 seconds
+to catch the autoboot countdown.
+
+### Milk-V Duo S
+
+| | |
+| --- | --- |
+| boot switch | set to **RV**, so the C906 is the main processor |
+| storage | microSD with Milk-V's official image, which supplies OpenSBI and U-Boot |
+| cable | 3.3 V USB-TTL adapter to the 40-pin header |
+| wiring | adapter GND to pin 6, adapter RX to pin 8 (UART0 TX), adapter TX to pin 10 (UART0 RX) |
+| console | **115200** 8N1 |
+| loading | U-Boot, Y-modem into DRAM at `0x80200000` |
+| reset | **no remote reset**: this SoC has no SBI SRST, so ThyraOS `reboot` parks the core |
+
+Every reload costs a power cycle. The harness detects this and refuses
+to send `reboot`, which would park the core and require the power
+cycle anyway. After power-cycling, wait for the board to reach its
+Linux `[root@milkv-duo]~#` prompt before starting the harness; from
+there it reboots into U-Boot by itself.
+
+Its USB-C port presents a network gadget, not a console. If no
+`usbserial` device appears, the UART adapter is not connected.
+
+### QEMU aarch64 and riscv64
+
+No hardware. `cargo xtask run aarch64 --example shell` boots one;
+ctrl-a x quits.
+
+## Attaching a terminal by hand
+
+The harness handles consoles itself; this is for poking at a running
+board.
+
+```sh
+picocom -b 460800 /dev/cu.usbmodem2103        # DISCO
+picocom -b 115200 /dev/cu.usbserial-XXXXXXXX  # i.MX7, Duo S
+picocom -b 460800 /dev/cu.usbserial-XXXXXXXX  # T3
+```
+
+Two traps, both of which cost real time here:
+
+**On macOS, termios reverts when the last file descriptor closes.**
+Running `stty` in one process and reading in another gives you the
+default rate, not the one you set. Configure the port while holding it
+open. A wrong rate looks like a dead board.
+
+**Two readers on one tty each get half the bytes.** Check `lsof` before
+concluding the target is at fault, and do not attach a terminal while
+the harness is running.
+
+## When a board will not answer
+
+1. Check a serial device exists at all (`ls /dev/cu.*`). No device
+   means a cable, a port, or a charge-only USB lead.
+2. Check the rate against the table above.
+3. Check nothing else holds the port (`lsof`).
+4. For U-Boot boards, check where the board actually is: it may be
+   sitting in its own Linux, in U-Boot, or running ThyraOS, and the
+   harness handles each differently.

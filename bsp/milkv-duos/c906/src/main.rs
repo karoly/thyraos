@@ -157,14 +157,11 @@ fn platform_tasks() {
 
 /// Drain the UART into the kernel's stdin, in interrupt context.
 ///
-/// The first line is the one that matters, and it took a day to find.
-/// This is a Synopsys DW APB UART, not a plain 16550, and it raises a
-/// "busy detect" interrupt that draining the receive FIFO does not
-/// clear; only reading the Synopsys status register does. The T-Head
-/// PLIC latches its sources, so an interrupt that is never cleared is
-/// re-raised the instant this handler returns, and the handler runs
-/// forever. From outside that looks like a dead board, which is how it
-/// was misread as "the PLIC stalls the core" for most of a day.
+/// `clear_busy_detect` must come first. This is a Synopsys DW APB
+/// UART, which raises a busy-detect interrupt that draining the
+/// receive FIFO does not clear, and the T-Head PLIC latches its
+/// sources, so an unacknowledged condition re-raises the instant this
+/// handler returns and the handler runs forever.
 fn uart_rx_isr() {
     UART.clear_busy_detect();
     while let Some(b) = UART.read_byte() {
