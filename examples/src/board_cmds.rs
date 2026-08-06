@@ -1,7 +1,7 @@
 //! Board-device shell commands: `led` and `button`.
 //!
 //! Written against the board contract (`take_led`, `take_button`,
-//! `LED_NAMES`, `BUTTON_NAMES` — see `bsp/current/src/lib.rs`), so any
+//! `LED_NAMES`, `BUTTON_NAMES`; see `bsp/current/src/lib.rs`), so any
 //! board that follows it gets these commands by enabling the
 //! `board-devices` feature. Devices are claimed lazily on first use and then owned by
 //! the shell, which is why an example that also wants the LEDs (like
@@ -19,7 +19,7 @@ use thyra_drivers::xmc4::board_devices::{Button, Led};
 use thyra_drivers::rtd16xx::board_devices::{Button, Led};
 
 // Devices are addressed by index or by their SILKSCREEN label (the board
-// crate owns both) — never by colour, which nobody can verify from code.
+// crate owns both), never by colour, which nobody can verify from code.
 const MAX_DEVICES: usize = 4;
 
 static LEDS: Mutex<[Option<Led>; MAX_DEVICES]> = Mutex::new([None, None, None, None]);

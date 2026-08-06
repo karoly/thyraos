@@ -1,4 +1,4 @@
-//! Two tasks handing a token back and forth through an atomic — one entry
+//! Two tasks handing a token back and forth through an atomic, with one entry
 //! function, two identities via stacked `#[task]` attributes.
 //!
 //! Expected console output (2 Hz rally):
@@ -10,7 +10,7 @@
 //!
 //! Until channels feel right for the job, an `AtomicUsize` is the leanest
 //! shared-state primitive: `TOKEN` says whose turn it is, and the waiting
-//! task `yield_now()`s — it stays runnable but donates its slice.
+//! task `yield_now()`s: it stays runnable but donates its slice.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 

@@ -3,7 +3,7 @@
 //!
 //! A task exits by simply returning from its entry function. `join` blocks
 //! until the target exits and reaps its TCB; `release()` then makes the
-//! `Task` slot (and its stack) safely reusable — it refuses until the
+//! `Task` slot (and its stack) safely reusable. It refuses until the
 //! thread is provably gone.
 //!
 //! Expected output:
@@ -14,7 +14,7 @@
 //! [super] all workers joined at tick ~100
 //! [super] respawned into slot 2 (recycled: true)
 //! [worker 30] running for 30 ticks
-//! [super] done — lifecycle complete
+//! [super] done, lifecycle complete
 //! ```
 
 use thyra_kernel::prelude::*;
@@ -41,5 +41,5 @@ fn super_main(_: usize) {
     let w3 = W1.spawn_arg("worker", 3, worker, 30).unwrap();
     kprintln!("[super] respawned into slot {w3} (recycled: {})", w3 == w1 || w3 == w2);
     sched::join(w3);
-    kprintln!("[super] done — lifecycle complete");
+    kprintln!("[super] done, lifecycle complete");
 }

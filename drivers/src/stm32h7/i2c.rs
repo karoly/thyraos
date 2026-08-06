@@ -50,7 +50,7 @@ impl I2c {
         I2c { base }
     }
 
-    /// Wait for `flag` or a NACK. Does NOT clear anything — flag
+    /// Wait for `flag` or a NACK. It does NOT clear anything: flag
     /// housekeeping belongs to [`I2c::finish`], after STOP completes.
     fn wait(&self, flag: u32) -> Result<(), BusError> {
         for _ in 0..1_000_000 {

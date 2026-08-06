@@ -1,7 +1,7 @@
 //! SPI master (the H7's FIFO-based SPI IP), mode 0, 8-bit frames, polling.
 //!
 //! The caller routes SCK/MISO/MOSI pins (AF) and enables the peripheral
-//! clock; chip-select is a plain GPIO `OutputPin` owned by the caller —
+//! clock. Chip-select is a plain GPIO `OutputPin` owned by the caller,
 //! software CS composes better than the IP's hardware SS for multi-device
 //! buses.
 

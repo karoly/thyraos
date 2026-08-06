@@ -1,8 +1,8 @@
 # Milk-V Duo S (SOPHGO SG2000, T-Head C906)
 
 First RISC-V silicon target. Boots ROM → `fip.bin` (OpenSBI) → U-Boot →
-ThyraOS in supervisor mode — the same environment QEMU `virt` gives us,
-so `arch/riscv64` is unchanged (SBI timer, S-mode traps).
+ThyraOS in supervisor mode. That is the same environment QEMU `virt`
+gives us, so `arch/riscv64` is unchanged (SBI timer, S-mode traps).
 
 ## Hardware setup
 
@@ -10,7 +10,7 @@ so `arch/riscv64` is unchanged (SBI timer, S-mode traps).
    can boot its Cortex-A53 instead).
 2. **microSD with Milk-V's official image**, which supplies OpenSBI +
    U-Boot. We only replace what U-Boot loads.
-3. **Serial console** — 40-pin header, 3.3 V, **115200 8N1**:
+3. **Serial console** on the 40-pin header, 3.3 V, **115200 8N1**:
 
    | adapter | header |
    | --- | --- |
@@ -18,9 +18,9 @@ so `arch/riscv64` is unchanged (SBI timer, S-mode traps).
    | RX  | pin 8 (UART0 TX) |
    | TX  | pin 10 (UART0 RX) |
 
-   No USB-TTL dongle? `tools/disco-uart-bridge/` turns an STM32H745I-DISCO
-   into one — set `BAUD` to 115200 there first (it defaults to the
-   XpressReal's 460800).
+   If you have no USB-TTL dongle, `tools/disco-uart-bridge/` turns an
+   STM32H745I-DISCO into one. Set `BAUD` to 115200 there first, because
+   it defaults to the XpressReal's 460800.
 
 ## Build and run
 
@@ -32,15 +32,15 @@ With the serial console attached this is fully automated: xtask builds
 `target/milkv-duos.bin`, interrupts U-Boot's autoboot, runs
 `loady 0x80200000`, streams the image over Y-modem (≈6 s for 68 KB at
 115200), then `go 0x80200000` and tails the console. No card swapping,
-no network, nothing written to storage — the image goes straight into
+no network, and nothing written to storage. The image goes straight into
 DRAM, which also makes a bad build harmless: power-cycle and the board is
 untouched.
 
 Set `THYRA_DUOS_TTY=/dev/ttyUSB0` if auto-detection picks the wrong port.
 
 Without a console attached it just builds the image and prints the manual
-route — copy it to a FAT partition on the SD card **or the on-board
-eMMC** and, at the U-Boot prompt:
+route, which is to copy it to a FAT partition on the SD card **or the
+on-board eMMC** and then, at the U-Boot prompt:
 
 ```
 fatload mmc 0:1 0x80200000 milkv-duos.bin
@@ -51,7 +51,7 @@ go 0x80200000
 simpler and keeps OpenSBI's S-mode handoff intact.)
 
 To make it permanent later, `setenv bootcmd` to those two commands and
-`saveenv` — then the board boots ThyraOS on power-up.
+`saveenv`, after which the board boots ThyraOS on power-up.
 
 ## Facts
 
@@ -66,9 +66,9 @@ To make it permanent later, `setenv bootcmd` to those two commands and
 | DRAM | 512 MB, DDR3-1866 | FSBL prints `DDR3-4G-BGA` / `Data rate=1866` |
 | C906 clock | 1000 MHz declared, **1050 MHz measured** | `lscore` |
 
-**VERIFY at bring-up**: the UART0 PLIC source number (44 is the current
-guess) — it only matters once interrupt-driven RX replaces the polling
-pump.
+**VERIFY at bring-up**: the UART0 PLIC source number, where 44 is the
+current guess. It only matters once interrupt-driven RX replaces the
+polling pump.
 
 ## Gotchas found on silicon
 
@@ -83,13 +83,16 @@ pump.
   platform reports no DTB rather than a plausible-looking junk pointer.
   A real one means asking U-Boot for `fdtcontroladdr`.
 - **SBI SRST is not implemented** by this board's OpenSBI, so `reboot`
-  cannot reset the SoC — the ecall returns an error and we say so instead
+  cannot reset the SoC. The ecall returns an error and we say so instead
   of parking silently. It works in QEMU, so this only appears on silicon.
+  The test harness knows this too, and asks for a power cycle rather than
+  sending a `reboot` that would park the core.
 - **`lscore` measures 1050 MHz where the datasheet says 1000.** The
   measurement is cycles-per-`time`-tick, so it is only as good as the
   25 MHz timebase constant; either the core runs slightly fast or the
-  timebase is not exactly 25 MHz. Worth resolving against the TRM — but
-  it is exactly the kind of discrepancy a hardcoded constant hides.
+  timebase is not exactly 25 MHz. It is worth resolving against the
+  technical reference manual, because it is exactly the kind of
+  discrepancy a hardcoded constant hides.
 
 ## Recovering a board with no bootable media
 
@@ -99,16 +102,16 @@ is expected, not a fault. Two things make USB recovery work on Linux:
 
 - **Stop ModemManager** (`sudo systemctl stop ModemManager`). The ROM's
   download port advertises itself as `Abstract (modem)/AT-commands`, so
-  ModemManager probes it and eats the replies — writes succeed, reads
-  time out.
+  ModemManager probes it and eats the replies, so writes succeed and
+  reads time out.
 - **Pull both cables** to power-cycle. A USB-TTL adapter back-feeds the
   board through its TX line, so unplugging only the board's USB-C does
   not actually reset the SoC.
 
 `sg_boot` (Rust, talks to the CVITek mask ROM over CDC-ACM) gets as far
 as running the vendor FSBL and initialising DDR, but its `run` describes
-the whole file as BL2 — right for a raw bt0, wrong for a `fip.bin`, whose
-own header says BL2 is only 33 KB of 415 KB. The remaining stages are
+the whole file as BL2. That is right for a raw bt0 and wrong for a
+`fip.bin`, whose own header says BL2 is only 33 KB of 415 KB. The remaining stages are
 listed in param2 (`CVLD02`) as `{checksum, offset, size, load_addr}`
 records, which is more reliable than parsing the console: two cores share
 the UART and interleave their output mid-request.
@@ -116,9 +119,11 @@ the UART and interleave their output mid-request.
 ## Status
 
 - [x] board + platform crates, image build via `cargo xtask run duos`
-- [x] **first boot on hardware** — shell over UART0, preemptive 100 Hz
+- [x] **first boot on hardware**: shell over UART0, preemptive 100 Hz
       scheduling on the C906, `arch/riscv64` unchanged from QEMU
+- [x] **in the automated test matrix**: 71/71, both at boot and from the
+      shell (`cargo xtask test duos`)
 - [ ] PLIC driver + `kernel::irq::register` for interrupt-driven RX
-- [ ] runtime FDT parsing into `hal::dt` nodes — note `go` does *not*
-      hand us a DTB (see gotchas); get one via `fdtcontroladdr`
+- [ ] runtime FDT parsing into `hal::dt` nodes. Note that `go` does
+      *not* hand us a DTB (see gotchas); get one via `fdtcontroladdr`
 - [ ] SD/eMMC, Ethernet, WiFi/BT over SDIO

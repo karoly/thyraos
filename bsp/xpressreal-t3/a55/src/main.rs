@@ -1,4 +1,4 @@
-//! ThyraOS on the XpressReal T3 — Realtek RTD1619B, 4× Cortex-A55.
+//! ThyraOS on the XpressReal T3: a Realtek RTD1619B with four Cortex-A55 cores.
 //!
 //! Chainloaded by the board's U-Boot 2024.01, which hands off at EL2:
 //! `loady 0x10000000`, `dcache flush`, `icache off`, `go`. UART0 is

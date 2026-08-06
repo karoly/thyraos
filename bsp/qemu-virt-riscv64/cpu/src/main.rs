@@ -64,7 +64,7 @@ extern "C" fn kmain(_hartid: usize, dtb: usize) -> ! {
     })
 }
 
-// Poll the UART RX into the kernel's stdin at tick rate — QEMU virt
+// Poll the UART RX into the kernel's stdin at tick rate, because QEMU virt
 // keyboard input without needing GIC/PLIC wiring yet.
 static INPUT_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
 

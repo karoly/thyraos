@@ -11,7 +11,7 @@ pub const TICK_HZ: u64 = 100;
 // days at 100 Hz, which the scheduler must treat as wrapping arithmetic.
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
-/// Uptime heartbeat on the console — opt-in chatter for bring-up
+/// Uptime heartbeat on the console: opt-in chatter for bring-up
 /// debugging: `timer::set_heartbeat(true)`, or `heartbeat on` in the shell.
 static HEARTBEAT: AtomicBool = AtomicBool::new(false);
 

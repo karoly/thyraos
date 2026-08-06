@@ -5,7 +5,7 @@
 //! console is a Synopsys 16550 whose divisor U-Boot already programmed.
 //!
 //! Run: `cargo xtask run duos` (builds an image to copy onto the SD card
-//! — see bsp/milkv-duos/README.md for the U-Boot incantation).
+//! see bsp/milkv-duos/README.md for the U-Boot incantation).
 
 #![no_std]
 #![no_main]
@@ -58,7 +58,7 @@ fn measure_cpu_hz() -> u32 {
     thyra_arch_riscv64::measure_cpu_hz(board::TIMEBASE_HZ as u32)
 }
 
-/// Chainloaded by U-Boot's `go`, which calls us as `entry(argc, argv)` —
+/// Chainloaded by U-Boot's `go`, which calls us as `entry(argc, argv)`,
 /// *not* with OpenSBI's `(hartid, dtb)` pair that `boot.s` documents and
 /// that QEMU's direct `-kernel` entry really does provide. So `a1` here
 /// is an argument vector, not a device tree: report no DTB rather than a

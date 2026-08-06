@@ -67,7 +67,7 @@ pub fn print(args: fmt::Arguments) {
     });
 }
 
-/// Emit pre-formatted bytes atomically (no newline translation) — used by
+/// Emit pre-formatted bytes atomically (no newline translation), used by
 /// the cross-core log pump, whose bytes already carry line endings.
 pub fn emit_raw(bytes: &[u8]) {
     let raw = PUTC.load(Ordering::Acquire);

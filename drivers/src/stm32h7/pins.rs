@@ -1,5 +1,6 @@
 //! STM32 pin-naming dialect: `pj(2)` is PJ2, `pb(10).af(7)` is PB10 on
-//! alternate function 7 — the same names the datasheet and schematics use.
+//! alternate function 7, using the same names the datasheet and the
+//! schematics use.
 //! (Generic code sees only the resulting vendor-neutral `PinRef` data.)
 
 use thyra_hal::dt::PinRef;

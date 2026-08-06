@@ -5,7 +5,7 @@
 //!
 //! Transmit readiness comes from UTS.TXFULL, *not* USR1.TRDY. TRDY only
 //! asserts once the TxFIFO drops below the trigger level in UFCR.TXTL,
-//! and U-Boot leaves TXTL at 0 — a level the FIFO can never fall below —
+//! and U-Boot leaves TXTL at 0, a level the FIFO can never fall below,
 //! so TRDY reads 0 forever on an idle port and polling it wedges the
 //! console. U-Boot and Linux both avoid TRDY for exactly this reason.
 //! TXFULL is a direct property of the FIFO and owes nothing to how the
@@ -25,7 +25,7 @@ const USR2_RDR: u32 = 1 << 0; // receive data ready
 
 /// Bound on the TxFIFO drain wait. The console must never be able to
 /// hang the whole system on a status bit: at 115200 baud a full 32-byte
-/// FIFO drains in ~3 ms, so this is many orders of magnitude of slack —
+/// FIFO drains in ~3 ms, so this is many orders of magnitude of slack:
 /// it trips only when the hardware is genuinely not draining, and then
 /// drops the byte rather than spinning forever.
 const TX_SPIN_LIMIT: u32 = 1_000_000;

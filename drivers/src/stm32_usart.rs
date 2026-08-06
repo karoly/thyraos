@@ -2,7 +2,8 @@
 //!
 //! Unlike the PL011/16550 QEMU consoles, nothing pre-programs this one, so
 //! `init` sets the baud divisor itself. RCC and GPIO alternate-function
-//! setup stay with the platform — they're board wiring, not UART behavior.
+//! setup stay with the platform, because they are board wiring rather
+//! than UART behavior.
 
 use core::ptr;
 

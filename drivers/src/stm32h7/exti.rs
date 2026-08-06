@@ -2,7 +2,7 @@
 //!
 //! `attach` muxes the pin's port onto its EXTI line (SYSCFG), configures
 //! the edge, unmasks the CPU1 interrupt, and binds the shared NVIC vector
-//! through `kernel::irq` — handlers typically release a `Semaphore` so a
+//! through `kernel::irq`. Handlers typically release a `Semaphore` so a
 //! task can wait on the edge without polling.
 //!
 //! Lines 0 and 1 are reserved: the AMP platforms use them as cross-core
@@ -37,7 +37,7 @@ pub fn line_semaphore(line: u8) -> &'static thyra_kernel::sync::Semaphore {
 }
 
 /// Like [`attach`], but edges release the line's semaphore instead of
-/// calling a handler — the "task blocks on an edge" pattern in one call.
+/// calling a handler: the "task blocks on an edge" pattern in one call.
 pub fn attach_semaphore(pin: &Pin, edge: Edge) {
     // Per-line trampolines: a fn() per line, so `attach` stays simple.
     macro_rules! releasers {
@@ -86,7 +86,7 @@ fn dispatch() {
     }
 }
 
-/// Route `pin`'s edge to `handler` (interrupt context — keep it to a
+/// Route `pin`'s edge to `handler` (interrupt context, so keep it to a
 /// semaphore release or similar). One handler per EXTI line.
 pub fn attach(pin: &Pin, edge: Edge, handler: fn()) {
     let line = pin.line() as usize;

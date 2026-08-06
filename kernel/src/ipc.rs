@@ -2,7 +2,7 @@
 //!
 //! [`ByteRing`] is a single-producer/single-consumer byte ring living at a
 //! fixed shared-SRAM address both cores can see (possibly under different
-//! aliases — e.g. STM32H745 SRAM3 is 0x3004_0000 to the M7 and
+//! aliases. For example, STM32H745 SRAM3 is 0x3004_0000 to the M7 and
 //! 0x1004_0000 to the M4). The consumer core calls [`ByteRing::reset`]
 //! once at boot; the producer spins on [`ByteRing::ready`] before pushing,
 //! which doubles as the boot handshake between the two kernels.
@@ -156,11 +156,11 @@ impl ByteRing {
 
 /// Typed SPSC channel: one producer core/thread, one consumer core/thread.
 ///
-/// `T` must be `Copy` (plain data — it crosses address spaces, so no
+/// `T` must be `Copy` (plain data, because it crosses address spaces, so no
 /// pointers, no drop) and `N` a power of two. Layout is `repr(C)` so both
 /// AMP images agree on it. Place instances either in shared memory via
 /// [`Channel::at`] (each core using its own alias of the same RAM) or in
-/// an ordinary static for same-kernel messaging — the API is identical,
+/// an ordinary static for same-kernel messaging. The API is identical,
 /// which is what makes examples run unchanged on QEMU and the H745.
 ///
 /// The consumer-side owner calls [`Channel::reset`] once at boot; every
@@ -272,7 +272,7 @@ impl<T: Copy, const N: usize> Channel<T, N> {
         }
     }
 
-    /// Like [`Channel::recv`], but give up after `ticks` timer ticks —
+    /// Like [`Channel::recv`], but give up after `ticks` timer ticks:
     /// for talking to peers that might not be there (e.g. a shell probing
     /// another core). Polls at tick granularity while waiting.
     pub fn recv_timeout(&self, ticks: u32) -> Option<T> {

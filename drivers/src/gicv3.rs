@@ -1,7 +1,8 @@
 //! ARM GICv3 distributor + redistributor (the MMIO half).
 //!
-//! Each core has a redistributor frame owning its private interrupts —
-//! SGIs 0–15 and PPIs 16–31; SPIs from 32 up belong to the distributor.
+//! Each core has a redistributor frame owning its private interrupts:
+//! SGIs 0 to 15 and PPIs 16 to 31. SPIs from 32 up belong to the
+//! distributor.
 //! The CPU interface is `ICC_*_EL1` system registers and lives in
 //! `arch/aarch64`, keeping this crate buildable for every target.
 //!

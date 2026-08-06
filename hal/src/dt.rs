@@ -2,7 +2,8 @@
 //!
 //! Two sources, one consumer API:
 //! - **Compile-time** (MCU targets): board crates (`boards/*`) define
-//!   `const` nodes — zero runtime cost, type-checked, greppable.
+//!   `const` nodes, which cost nothing at runtime, are type-checked,
+//!   and are greppable.
 //! - **Runtime** (planned, Cortex-A/RISC-V): a flattened device tree from
 //!   the bootloader (the `BootInfo::dtb` pointer) parsed into these same
 //!   nodes, so drivers never know where a node came from.
@@ -26,7 +27,7 @@ pub struct UartNode {
 }
 
 /// A reference to a GPIO line: a controller bank, a line within it, and a
-/// function-select index. Deliberately vendor-neutral *data* — what the
+/// function-select index. It is deliberately vendor-neutral *data*: what the
 /// numbers mean (ST's lettered ports and "alternate functions", NXP's
 /// IOMUX, a flat GPIO count) is the vendor layer's business, and so are
 /// the pretty constructors: STM32's `pa(0)`/`pj(2)` dialect lives in
@@ -58,7 +59,7 @@ pub struct LedNode {
     pub active_high: bool,
 }
 
-/// `led(pj(2))` — active-high unless `.active_low()`.
+/// `led(pj(2))` is active-high unless `.active_low()` is applied.
 pub const fn led(pin: PinRef) -> LedNode {
     LedNode { pin, active_high: true }
 }
@@ -76,7 +77,7 @@ pub struct ButtonNode {
     pub active_high: bool,
 }
 
-/// `button(pc(13))` — pressed-high unless `.active_low()`.
+/// `button(pc(13))` is pressed-high unless `.active_low()` is applied.
 pub const fn button(pin: PinRef) -> ButtonNode {
     ButtonNode { pin, active_high: true }
 }
@@ -94,7 +95,7 @@ pub struct MemRegion {
     pub len: usize,
 }
 
-/// One CPU core of the SoC — including cores this kernel does not run on.
+/// One CPU core of the SoC, including cores this kernel does not run on.
 /// On AMP parts each image describes the whole part, so `lscore` shows the
 /// same picture from either side.
 #[derive(Clone, Copy)]
@@ -121,7 +122,7 @@ pub struct CpuNode {
 pub enum MemKind {
     Dram,
     Sram,
-    /// Tightly-coupled memory (ITCM/DTCM) — core-private, core-speed.
+    /// Tightly-coupled memory (ITCM/DTCM): core-private and core-speed.
     Tcm,
     Flash,
     /// Backup/retention domain that survives standby.
@@ -168,7 +169,7 @@ pub struct MemNode {
 /// }
 /// ```
 ///
-/// Emits `CPUS` plus a `cpu` module of `u8` constants — cluster ids and
+/// Emits `CPUS` plus a `cpu` module of `u8` constants: cluster ids and
 /// core ids, both numbered in declaration order, so `cpu::A55_0` and the
 /// `CPUS` entry named `"A55_0"` can never disagree:
 ///
@@ -177,7 +178,7 @@ pub struct MemNode {
 /// #[task(prio = 3, stack = 4096, on = cores(cpu::A55_0, cpu::M4_0))]
 /// ```
 ///
-/// Cores that belong to no cluster — a companion MCU, say — go in a
+/// Cores that belong to no cluster (a companion MCU, say) go in a
 /// trailing `solo` group:
 ///
 /// ```ignore

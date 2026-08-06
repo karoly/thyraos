@@ -1,4 +1,4 @@
-//! Priority inheritance in action — the Mars Pathfinder scenario, survived.
+//! Priority inheritance in action: the Mars Pathfinder scenario, survived.
 //!
 //! Three tasks and one mutex: LOW (prio 4) holds the lock while working,
 //! MID (prio 3) hogs the CPU, HI (prio 2) wants the lock. Priority
@@ -12,7 +12,7 @@
 //! [hi  ] wants the lock at tick ~100
 //! [low ] boosted to prio 2 while holding the lock
 //! [low ] unlocking
-//! [hi  ] got the lock after ~100 ticks — priority inheritance works
+//! [hi  ] got the lock after ~100 ticks, priority inheritance works
 //! [mid ] hog ends
 //! ```
 
@@ -20,7 +20,7 @@ use thyra_kernel::prelude::*;
 
 static LOCK: Mutex<u32> = Mutex::new(0);
 
-/// Preemptible busy work for `n` ticks (no sleeping — that's the point).
+/// Preemptible busy work for `n` ticks (no sleeping, which is the point).
 fn busy(n: u32) {
     let end = timer::ticks().wrapping_add(n);
     while (timer::ticks().wrapping_sub(end) as i32) < 0 {
@@ -58,7 +58,7 @@ fn hi_main(_: usize) {
     let guard = LOCK.lock();
     let waited = timer::ticks().wrapping_sub(t0);
     kprintln!(
-        "[hi  ] got the lock after {waited} ticks — {}",
+        "[hi  ] got the lock after {waited} ticks, {}",
         if waited < 250 {
             "priority inheritance works"
         } else {

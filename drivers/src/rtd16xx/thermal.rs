@@ -15,7 +15,8 @@ const CTRL2: usize = 0x08;
 const STATUS0: usize = 0x40;
 const STATUS1: usize = 0x44;
 
-/// `TM2_SENSOR_CTRL3`, relative to the SCPU wrapper — not to the sensor.
+/// `TM2_SENSOR_CTRL3`, relative to the SCPU wrapper rather than to the
+/// sensor.
 const WRAPPER_SENSOR_CTRL3: usize = 0x604;
 /// Releases the status latch.
 const SENSOR_LATCH_OFF: u32 = 0xffff_fffe;

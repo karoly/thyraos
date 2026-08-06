@@ -4,7 +4,8 @@
 //! shaped after its conventions so a compatibility shim is mechanical if
 //! ecosystem drivers are ever wanted. The semantic difference from bare-MCU
 //! HALs: "blocking" in ThyraOS may park the calling thread and wake from an
-//! interrupt — drivers integrate with the scheduler, not a busy-loop.
+//! interrupt, so drivers integrate with the scheduler rather than a
+//! busy-loop.
 
 #![no_std]
 

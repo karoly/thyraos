@@ -36,7 +36,7 @@ const CCR_VBATEN: u32 = 1 << 24;
 
 /// Factory calibration (system flash, RM0399/datasheet):
 /// raw temperature-sensor readings at 30 °C and 110 °C, and the raw
-/// VREFINT reading at VDDA = 3.3 V — all acquired at 16-bit resolution.
+/// VREFINT reading at VDDA = 3.3 V, all acquired at 16-bit resolution.
 const TS_CAL1: *const u16 = 0x1FF1_E820 as _;
 const TS_CAL2: *const u16 = 0x1FF1_E840 as _;
 const VREFINT_CAL: *const u16 = 0x1FF1_E860 as _;

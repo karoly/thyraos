@@ -89,7 +89,7 @@ fn clkdiv(hz: u32) -> u32 {
 
 /// Both state machines idle. Starting a transfer (or touching DCTRL)
 /// while the previous one is still winding down is forbidden by the RM
-/// and wedges the DPSM in a way only an IP reset clears — the failure
+/// and wedges the DPSM in a way only an IP reset clears. The failure
 /// took hours of soak to show up.
 fn wait_idle() -> Result<(), Error> {
     for _ in 0..1_000_000 {

@@ -9,7 +9,7 @@
 //!
 //! A placement describes one task, so `core(0)` gives one line per
 //! second wherever it runs. To occupy a second core, declare a second
-//! task — `hello_peer` below runs on cluster 1, which exists only on AMP
+//! task. `hello_peer` below runs on cluster 1, which exists only on AMP
 //! parts (the STM32H745's M4), so those boards print `c0` and `c1`.
 
 use thyra_kernel::prelude::*;

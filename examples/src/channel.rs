@@ -1,5 +1,5 @@
 //! Typed cross-core IPC: a requester sends jobs, a worker computes and
-//! replies — over two `Channel`s (request + response).
+//! replies, over two `Channel`s (one for requests, one for responses).
 //!
 //! Location transparency is the point: on the STM32H745 the channels live
 //! in shared SRAM3 and the worker runs on the Cortex-M4; on QEMU (one
@@ -12,7 +12,7 @@
 //! [req c0] job 1: is_prime(1000003)?
 //! [wrk c1] job 1 → true, computed in N ticks
 //! [req c0] job 1: true (roundtrip R ticks)
-//! [req c0] all 4 results correct — typed IPC works
+//! [req c0] all 4 results correct, typed IPC works
 //! [req c0] 100 roundtrips in T ticks
 //! ```
 
@@ -20,7 +20,7 @@ use thyra_kernel::prelude::*;
 
 use crate::comm::{channels, is_prime, worker_placement, Job, Reply};
 
-/// (candidate, expected primality) — verified at the end.
+/// (candidate, expected primality), verified at the end.
 const JOBS: [(u64, bool); 4] = [
     (1_000_003, true),
     (1_000_001, false), // 101 × 9901
@@ -56,9 +56,9 @@ fn req_main(_: usize) {
         "[req c{}] {}",
         task::current_core(),
         if all_ok {
-            "all 4 results correct — typed IPC works"
+            "all 4 results correct, typed IPC works"
         } else {
-            "MISMATCH — IPC broken?!"
+            "MISMATCH, IPC broken?!"
         }
     );
 

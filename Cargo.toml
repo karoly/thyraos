@@ -38,7 +38,7 @@ version = "0.1.0"
 edition = "2021"
 
 # One codegen unit per crate so that referencing any symbol of a crate
-# links its whole object — required for #[task]'s linker-section
+# links its whole object, which #[task]'s linker-section approach requires
 # registration to survive archive-member pruning.
 [profile.dev]
 codegen-units = 1

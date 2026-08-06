@@ -10,7 +10,7 @@
 //! ```text
 //! header  (36 B): magic "TAP2", arch, min api version, blob_len,
 //!                 bss_len, stack_len, entry_off, reloc_count, flags
-//!                 (bit 0: daemon — the app runs in the background)
+//!                 (bit 0 is the daemon flag: the app runs in the background)
 //! blob    (blob_len B): text + rodata + data, as linked at 0
 //! relocs  (16 B each): kind, offset, value (the address the fixup
 //!                      site must hold under base 0; the loader adds

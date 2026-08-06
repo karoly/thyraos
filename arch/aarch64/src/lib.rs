@@ -87,8 +87,8 @@ pub fn park() -> ! {
 /// Reset the machine via PSCI `SYSTEM_RESET`.
 ///
 /// The conduit depends on where we run. From EL1 under a hypervisor the
-/// call goes up with `HVC`; from EL2 there is no hypervisor above us —
-/// with VHE an `HVC` lands back in our own vectors — so it must be `SMC`
+/// call goes up with `HVC`. From EL2 there is no hypervisor above us,
+/// and with VHE an `HVC` lands back in our own vectors, so it must be `SMC`
 /// to reach EL3 firmware. Getting this wrong halts the board instead of
 /// resetting it.
 pub fn reboot() -> ! {

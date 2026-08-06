@@ -49,7 +49,7 @@ pub fn micros() -> u32 {
 }
 
 /// Run `handler` every `hz` times per second from TIM3's update interrupt
-/// (interrupt context — keep it short).
+/// (interrupt context, so keep it short).
 pub fn periodic(hz: u32, handler: fn()) {
     use core::sync::atomic::{AtomicUsize, Ordering};
     static HANDLER: AtomicUsize = AtomicUsize::new(0);

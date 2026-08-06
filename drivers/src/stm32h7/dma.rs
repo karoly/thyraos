@@ -2,7 +2,7 @@
 //!
 //! The first driver that faces the D-cache honestly: `copy_words` cleans
 //! the source and invalidates the destination itself, so callers get
-//! coherent results without knowing the dance. DMA1 cannot reach DTCM —
+//! coherent results without knowing the dance. DMA1 cannot reach DTCM,
 //! use AXI/D2/D3 SRAM buffers.
 
 use core::ptr::{read_volatile, write_volatile};
@@ -11,7 +11,7 @@ use super::rcc;
 
 // Cortex-M7 cache maintenance, inline: this driver only ever runs on an
 // STM32H7, and depending on the arch crate for it would pull Cortex-M
-// assembly into every build of this crate — including Cortex-A targets,
+// assembly into every build of this crate, including Cortex-A targets,
 // which share `target_arch = "arm"` and cannot be told apart by cfg.
 const SCB_DCCMVAC: usize = 0xE000_EF68; // clean by address
 const SCB_DCIMVAC: usize = 0xE000_EF5C; // invalidate by address

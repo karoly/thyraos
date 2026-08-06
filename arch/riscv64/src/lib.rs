@@ -87,7 +87,7 @@ pub fn reboot() -> ! {
                 options(nostack)
             );
         }
-        thyra_kernel::kprintln!("reboot: SBI SRST unavailable (error {err}) — halting instead");
+        thyra_kernel::kprintln!("reboot: SBI SRST unavailable (error {err}); halting instead");
     }
     park()
 }

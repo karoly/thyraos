@@ -1,4 +1,4 @@
-//! `#[task]` — declare a function as a ThyraOS task.
+//! `#[task]` declares a function as a ThyraOS task.
 //!
 //! ```ignore
 //! #[task(prio = 2, stack = 8192, on = core(0))]
@@ -119,7 +119,7 @@ fn parse_args(attr: TokenStream) -> Vec<(String, String)> {
 fn placement_expr(v: &str) -> String {
     let mut flat: String = v.chars().filter(|c| !c.is_whitespace()).collect();
 
-    // `on = core(0).roaming()` — strip the suffix, re-apply after.
+    // `on = core(0).roaming()`: strip the suffix, then re-apply it after.
     let smp = flat.ends_with(".smp()");
     if smp {
         flat.truncate(flat.len() - ".smp()".len());

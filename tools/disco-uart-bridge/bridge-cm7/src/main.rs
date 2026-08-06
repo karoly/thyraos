@@ -1,7 +1,7 @@
 //! STM32H745I-DISCO as a USB↔TTL serial adapter.
 //!
-//! Bridges USART3 (PB10/PB11 — wired to the ST-LINK V3E virtual COM port)
-//! to USART1 (PB6/PB7 — Arduino header D1/D0, per UM2488 Table 6), both
+//! Bridges USART3 (PB10/PB11, wired to the ST-LINK V3E virtual COM port)
+//! to USART1 (PB6/PB7, the Arduino header D1/D0, per UM2488 Table 6), both
 //! fixed at 460800 8N1,
 //! the XpressReal T3 console rate. Runs on the Cortex-M7 straight off the
 //! 64 MHz HSI reset clock; polled with the 8-deep hardware FIFOs, which at

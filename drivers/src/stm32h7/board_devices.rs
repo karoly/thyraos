@@ -36,7 +36,7 @@ impl Led {
     }
 }
 
-/// A button whose press edge wakes waiting tasks — EXTI, NVIC and the
+/// A button whose press edge wakes waiting tasks. EXTI, NVIC and the
 /// semaphore are wired inside `bind`; consumers just [`Button::wait_press`].
 pub struct Button {
     input: Input,

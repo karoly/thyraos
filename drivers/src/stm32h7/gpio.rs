@@ -1,6 +1,6 @@
 //! GPIO: runtime-configured pins with atomic set/clear via BSRR.
 //!
-//! Not typestate-checked (config is a runtime call) — the priority is an
+//! Not typestate-checked, because config is a runtime call. The priority is an
 //! API that stays obvious from a shell or a task. BSRR makes level changes
 //! race-free without locks; mode/pull configuration is init-time only.
 
@@ -50,7 +50,7 @@ impl Pin {
     }
 
     /// Claim PXn and enable its port clock. No exclusivity enforcement
-    /// yet — two `Pin`s on the same line are a logic bug, not UB (BSRR
+    /// yet: two `Pin`s on the same line are a logic bug, not UB (BSRR
     /// writes stay atomic).
     pub fn new(port: Port, n: u8) -> Pin {
         assert!(n < 16);
@@ -120,7 +120,7 @@ impl Pin {
     }
 
     /// Very-high output slew (OSPEEDR 0b11). The reset default is the
-    /// slowest slew, which the datasheet rates to roughly 12 MHz —
+    /// slowest slew, which the datasheet rates to roughly 12 MHz;
     /// mandatory for fast buses (SDMMC CK at 25 MHz, QSPI). Learned on
     /// silicon: the eMMC ran for hours on low-slew edges, then the
     /// margin evaporated and reads started desyncing mid-block.

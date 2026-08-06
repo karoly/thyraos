@@ -3,7 +3,8 @@
 //!
 //! Contention blocks the thread (it leaves the run queue) instead of
 //! spinning. All internal state is guarded by the scheduler's irq-off
-//! critical sections — the single-core locking discipline until M5.
+//! critical sections, which is the locking discipline on a single-core
+//! image; a multi-core image adds the big kernel lock underneath.
 //!
 //! **Priority inheritance**: when a thread blocks on a mutex held by a
 //! lower-priority owner, the owner's effective priority is boosted to the
@@ -11,7 +12,7 @@
 //! C boosts C). Unlock releases the mutex and wakes the highest-priority
 //! waiter, which re-acquires on retry (it outranks everyone it was queued
 //! with, so it wins the race except against same-priority bargers).
-//! Boosts drop when a thread releases its last held mutex —
+//! Boosts drop when a thread releases its last held mutex, and
 //! slightly conservative (a thread holding two mutexes stays boosted until
 //! both are released) in exchange for O(1) state.
 
@@ -100,7 +101,7 @@ impl<T> Mutex<T> {
                 }
                 // Contended: inherit our priority down the owner chain,
                 // enqueue, block. Unlock releases the mutex and wakes the
-                // top waiter, who re-acquires via the fast path on retry —
+                // top waiter, who re-acquires via the fast path on retry:
                 // no direct handoff, so `owner == me` can only ever mean
                 // real reentrancy. `blocked_on` stays set until the
                 // unlocker clears it, keeping transitive boost chains
@@ -116,7 +117,7 @@ impl<T> Mutex<T> {
                 return MutexGuard { mutex: self };
             }
             // Retry outside the critical section (deferred-switch arches
-            // actually suspend here — see sched's blocking-loop contract).
+            // actually suspend here; see sched's blocking-loop contract).
         }
     }
 }

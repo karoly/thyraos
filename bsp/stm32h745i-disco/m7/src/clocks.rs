@@ -50,7 +50,7 @@ const BOOT: Clocks = Clocks {
 
 const TARGET: Clocks = Clocks {
     cpu_hz: 400_000_000,  // sys / D1CPRE(1)
-    pclk1_hz: 100_000_000, // hclk(200) / D2PPRE1(2) — USART3 kernel clock
+    pclk1_hz: 100_000_000, // hclk(200) / D2PPRE1(2), the USART3 kernel clock
     m4_hz: 200_000_000,  // hclk = sys / HPRE(2)
 };
 
