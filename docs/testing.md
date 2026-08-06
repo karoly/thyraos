@@ -121,7 +121,7 @@ they get measurement-only fences and no row here.
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz | Duo S C906 @1 GHz |
 |---|---|---|---|---|---|
 | Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs |
-| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 0.88 µs (sip.SSIP) |
+| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 0.88 µs (trap only, see below) |
 | Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
@@ -288,12 +288,34 @@ exactly: interrupt latency 592 ns worst of 64 tries, an empty critical
 section 407 ns. At 27 MHz that counter's resolution is 37 ns, so the
 T3's sub-microsecond figures are quantized: 11 ticks, not 11.0.
 
-**Every target now measures interrupt latency**, each through its own
-controller: the NVIC on Cortex-M, GICD_SGIR on ARMv7-A, ICC_SGI1R_EL1
-on aarch64, and `sip.SSIP` on riscv64. All four time a
-software-generated interrupt from the write that raises it to the first
-instruction of a registered handler, through the kernel's real
-dispatch.
+Every target measures interrupt latency, but **the riscv64 figure is
+not measuring the same thing as the other three, and is not comparable
+to them.**
+
+The ARM targets raise their interrupt through the controller a real
+peripheral would use: the NVIC on Cortex-M, GICD_SGIR on ARMv7-A,
+ICC_SGI1R_EL1 on aarch64. Each of those includes the controller's
+acknowledge and end-of-interrupt round trip, which every hardware
+interrupt pays.
+
+riscv64 raises `sip.SSIP`, which is a *local* interrupt. It never
+touches the PLIC, so it measures the kernel's trap dispatch and
+nothing else. A real peripheral interrupt on RISC-V additionally costs
+a PLIC claim (an MMIO read) and a complete (an MMIO write), neither of
+which is in the 0.88 µs above. Read that number as a floor for
+interrupt response on this architecture, not as the peripheral figure.
+
+The reason it was written that way no longer applies: when case 102
+gained its riscv64 arm there was no PLIC driver, and `sip.SSIP` was
+the only interrupt the kernel could raise on itself. The PLIC works
+now, on both RISC-V targets, so the measurement should move to it.
+Doing that needs a peripheral that can be triggered on demand, and the
+obvious candidate is the console UART in loopback: write a byte, it
+arrives in the receive FIFO, the PLIC routes it. The awkward part is
+that the console's own handler is registered on that line, so the
+suite would have to save it, substitute a probe, and restore it, which
+needs the arch to expose what is currently registered. That is the
+work, and it is not done.
 
 RISC-V has no NVIC pend and no GIC, but S-mode may raise a supervisor
 software interrupt on itself by writing `sip.SSIP`, which needs no PLIC

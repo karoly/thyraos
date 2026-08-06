@@ -364,9 +364,19 @@ diagnoses (firmware delegation, stalled bus) were wrong and are
 retracted in bsp/milkv-duos/README.md along with the method that
 finally worked.
 
-Still open on riscv64: no stack guards, so an overflow corrupts
-silently rather than faulting. That is the one real safety gap left
-between this architecture and the ARM ones.
+Still open on riscv64:
+
+- **Interrupt latency is measured through `sip.SSIP`, not the PLIC.**
+  That is a local interrupt, so the figure covers kernel trap dispatch
+  and omits the PLIC claim and complete every peripheral interrupt
+  pays. It is therefore not comparable to the ARM numbers beside it,
+  which all go through their controller. Move it to the console UART
+  in loopback; the blocker is that the console handler owns that line,
+  so the arch needs to expose its current registration for the suite
+  to save and restore.
+- **No stack guards**, so an overflow corrupts silently rather than
+  faulting. The one real safety gap between this architecture and the
+  ARM ones.
 
 ## Parked: mechanism registry for secondary-core images
 

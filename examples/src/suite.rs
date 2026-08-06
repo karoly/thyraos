@@ -1306,10 +1306,22 @@ fn timing_tests() {
             to_ns(worst, cpt)
         );
     }
-    // riscv64: the same measurement through the supervisor software
-    // interrupt, which S-mode raises on itself by setting `sip.SSIP`.
-    // No PLIC is involved, so this works on any RISC-V board whether
-    // or not its external controller is up. The timestamp source is
+    // riscv64: NOT the same measurement as the ARM arms above, and the
+    // difference matters. Those raise their interrupt through the
+    // controller a peripheral would use, so they include its
+    // acknowledge and end-of-interrupt round trip. This raises
+    // `sip.SSIP`, a LOCAL interrupt that never reaches the PLIC, so it
+    // times the kernel's trap dispatch alone. A real peripheral
+    // interrupt here additionally costs a PLIC claim and complete.
+    //
+    // It was written this way when riscv64 had no PLIC driver and this
+    // was the only interrupt the kernel could raise on itself. The
+    // PLIC works now, so this should move to it: trigger the console
+    // UART in loopback and time the routed interrupt. The obstacle is
+    // that the console's handler owns that line, so the suite needs to
+    // save, substitute and restore it, which needs the arch to expose
+    // its current registration. Until then this number is a floor for
+    // interrupt response, not the peripheral figure. The timestamp source is
     // the `time` CSR, which ticks at the platform timebase (25 MHz on
     // the Duo S, 10 MHz on QEMU), so the result is quantized to 40 ns
     // and 100 ns respectively: read it as a bound, not a precision.
