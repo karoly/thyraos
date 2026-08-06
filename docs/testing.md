@@ -122,6 +122,7 @@ they get measurement-only fences and no row here.
 |---|---|---|---|---|---|
 | Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs |
 | Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 0.88 µs (sip.SSIP) |
+| Interrupt latency (average) | | | | | 0.32 µs |
 | Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
@@ -312,10 +313,20 @@ passed. A placeholder that passes is the most comfortable kind of gap
 to leave in a suite, and the least honest, since the matrix looked
 complete while one target measured nothing.
 
-Read the Duo S figure as a bound rather than a precision. Its timestamp
-source is the `time` CSR at the platform's 25 MHz timebase, so results
-are quantized to 40 ns; a worst of 22 ticks means 22 ticks, not 880 ns
-to three figures. The T3 has the same property at 37 ns.
+Read the Duo S figure as a bound rather than a precision, for two
+reasons. Its timestamp source is the `time` CSR at the platform's
+25 MHz timebase, so results are quantized to 40 ns: a worst of 22 ticks
+means 22 ticks, not 880 ns to three figures. The T3 has the same
+property at 37 ns.
+
+More importantly, **this is the one metric in the table that is not
+repeatable run to run.** Over six runs the worst ranged from 13 to 22
+ticks, which is 0.52 to 0.88 µs, while the average sat at exactly 8
+every single time. Everything else here reproduces to the cycle. The
+table quotes the top of that range and the fence is set from it,
+because a worst-case number that quietly reports its best observation
+is worse than no number. The average is quoted alongside it, since with
+this spread the average is the more informative of the two.
 
 What these mean in practice:
 

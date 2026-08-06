@@ -346,9 +346,14 @@ happens on the stack sized for it. Every ARM board exercises the
 shell path and QEMU riscv64 only parses the boot run, so the bug sat
 in the gap between two well-tested targets.
 
-Metrics are collected: context switch 2.9 us, critical section 360 ns,
-soak 68 145. Interrupt latency is not measured on this board yet (the
-ARM targets use their own controller; riscv64 has no PLIC path).
+Metrics are collected: context switch 2.8 us, critical section 360 ns,
+soak 68 441, and interrupt latency 0.88 us worst, 0.32 us average, via
+a supervisor software interrupt (`sip.SSIP`). Every target in the
+matrix now measures interrupt latency.
+
+OPEN: `arch/riscv64` still has no PLIC driver, so `irq_register`
+accepts only the software interrupt line and refuses external ones
+loudly. External-interrupt-driven console RX on the Duo S needs it.
 
 OPEN: `reboot` cannot recover this board (no SBI SRST on the SG2000),
 so every iteration costs a power cycle. The harness now says so

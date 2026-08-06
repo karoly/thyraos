@@ -1137,9 +1137,12 @@ fn bounds() -> Bounds {
         // (GICv3 SGI), jitter and tick deviation below measurement.
         "xpressreal-t3" => Bounds { ctx_us: 15, irq_us: 4, jitter_us: 100, tick_permille: 20 },
         "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 5, jitter_us: 100, tick_permille: 20 },
-        // Milk-V Duo S, C906 @1 GHz: ctx 2.8 us, irq worst 0.88 us
-        // (supervisor software interrupt), avg 0.32 us. The `time` CSR
-        // ticks at 25 MHz, so those are quantized to 40 ns steps.
+        // Milk-V Duo S, C906 @1 GHz: ctx 2.8 us. The irq figure is the
+        // one metric here that is not repeatable to the cycle: worst
+        // ranged 13 to 22 ticks over six runs (0.52 to 0.88 us) while
+        // the average sat at 8 every time. The `time` CSR ticks at
+        // 25 MHz, so each tick is 40 ns and the worst is a handful of
+        // them; the fence is set from the top of the observed range.
         "milkv-duos" => Bounds { ctx_us: 12, irq_us: 3, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
