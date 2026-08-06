@@ -7,7 +7,9 @@ EXTERN(_irq_vectors)
 MEMORY
 {
     FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 1024K
-    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 512K
+    /* 504K: the top 8K of the 512K RAM is the cross-core log ring
+     * (board tree SHARED_RING at 0x2007_E000), owned outside .bss. */
+    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 504K
 }
 
 __stack_top = ORIGIN(RAM) + LENGTH(RAM);

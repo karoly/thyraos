@@ -18,10 +18,40 @@
 
 use board_current as board;
 use thyra_drivers::rtt;
+use thyra_kernel::ipc::ByteRing;
 use thyra_kernel::BootInfo;
 
 fn putc(b: u8) {
     rtt::putc(b);
+}
+
+const LOG_RING: usize = board::SHARED_RING.base + board::LOG_RING_OFF;
+
+/// Release the network core: mark its external-domain bus transactions
+/// Secure (so it reaches the shared ring in our RAM) and clear the
+/// force-off latch. SPU EXTDOMAIN[0].PERM.SECATTR = Secure (bit 4);
+/// RESET.NETWORK.FORCEOFF at 0x5000_5614.
+fn release_net_core() {
+    const SPU_EXTDOMAIN0_PERM: usize = 0x5000_3440;
+    const RESET_NETWORK_FORCEOFF: usize = 0x5000_5614;
+    unsafe {
+        core::ptr::write_volatile(SPU_EXTDOMAIN0_PERM as *mut u32, 1 << 4);
+        core::ptr::write_volatile(RESET_NETWORK_FORCEOFF as *mut u32, 0);
+    }
+}
+
+/// Forward the network core's log ring to the console, like the DISCO's
+/// M7 pumps the M4. Complete lines keep the two cores' output legible.
+static LOG_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn log_pump() {
+    let ring = unsafe { ByteRing::at(LOG_RING) };
+    loop {
+        while let Some(b) = ring.pop() {
+            putc(b);
+        }
+        thyra_kernel::sched::sleep_ms(5);
+    }
 }
 
 /// Shell keystrokes arrive via the RTT down buffer; nothing
@@ -39,6 +69,7 @@ fn rtt_in_pump() {
 
 fn platform_tasks() {
     RTT_IN.spawn("rtt-in", 3, rtt_in_pump).unwrap();
+    LOG_PUMP.spawn("log-pump", 3, log_pump).unwrap();
 }
 
 fn irq_init() {
@@ -67,6 +98,11 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
     thyra_kernel::kprintln!("clocks: cpu {} MHz (reset tree), console RTT", board::CPU_HZ / 1_000_000);
+    // Bring the shared log ring up (consumer side) and release the
+    // network core into it.
+    unsafe { ByteRing::at(LOG_RING).reset() };
+    release_net_core();
+    thyra_kernel::kprintln!("net core released (radio core, cluster 1)");
     thyra_kernel::main(&BootInfo {
         arch: "armv8m",
         platform: "thingy53",

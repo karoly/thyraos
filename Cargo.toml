@@ -22,6 +22,7 @@ members = [
     "arch/armv7em",
     "arch/riscv64",
     "bsp/thingy53/app",
+    "bsp/thingy53/net",
     "bsp/stm32h745i-disco/m7",
     "bsp/stm32h745i-disco/m4",
     "bsp/xmc4700-relax/m4",

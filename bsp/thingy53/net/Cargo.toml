@@ -1,0 +1,16 @@
+[package]
+name = "thingy53-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "thingy53-net"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../kernel" }
+board-current = { path = "../../current", features = ["thingy53"] }
+thyra-arch-armv7em = { path = "../../../arch/armv7em", features = ["v8m"] }

@@ -28,6 +28,10 @@ enum Run {
         chip: &'static str,
         jlink_device: &'static str,
         load_addr: &'static str,
+        /// A second image flashed to a peer core: (cargo package,
+        /// J-Link device, load address). The nRF5340 network core
+        /// lives behind its own debug AP at its own flash base.
+        peer: Option<(&'static str, &'static str, &'static str)>,
     },
     Qemu {
         qemu: &'static str,
@@ -151,6 +155,7 @@ const PLATFORMS: &[Platform] = &[
             chip: "nRF5340_xxAA",
             jlink_device: "NRF5340_XXAA_APP",
             load_addr: "0x0",
+            peer: Some(("thingy53-net", "NRF5340_XXAA_NET", "0x01000000")),
         },
         console_baud: 0, // console is RTT, not a UART
         soft_reboot: true,
@@ -165,6 +170,7 @@ const PLATFORMS: &[Platform] = &[
             jlink_device: "XMC4700-2048",
             // Uncached flash alias; the cached alias is not programmable.
             load_addr: "0x0C000000",
+            peer: None,
         },
         console_baud: 115200,
         soft_reboot: true,
@@ -237,8 +243,8 @@ fn main() {
             match &p.run {
                 Run::Qemu { qemu, args, raw } => run_qemu(p, qemu, args, *raw, release),
                 Run::DiscoFlash => flash_disco(p, release),
-                Run::Probe { chip, jlink_device, load_addr } => {
-                    flash_probe(p, release, chip, jlink_device, load_addr)
+                Run::Probe { chip, jlink_device, load_addr, peer } => {
+                    flash_probe(p, release, chip, jlink_device, load_addr, *peer)
                 }
                 Run::UBoot { load_addr } => uboot_load(p, release, load_addr),
                 Run::Kflash => match kflash_load(p, release) {
@@ -298,6 +304,9 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
     if matches!(p.run, Run::DiscoFlash) {
         packages.push("disco-h745-m4"); // both AMP images stay in lockstep
     }
+    if let Run::Probe { peer: Some((net_pkg, ..)), .. } = p.run {
+        packages.push(net_pkg); // nRF5340 network core, same target triple
+    }
     // The pico's Cortex-M4 kernel builds first (its own target triple)
     // and rides inside the A7 image, which copies it to DDR and starts
     // it through the SRC at runtime.
@@ -322,6 +331,7 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
     } else {
         None
     };
+    let peer_pkg = if let Run::Probe { peer: Some((np, ..)), .. } = p.run { Some(np) } else { None };
     for package in packages {
         let mut c = Command::new("cargo");
         c.env("THYRA_TAPP", &tapp_path);
@@ -330,7 +340,9 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
             c.env("THYRA_M4_IMAGE", m4);
         }
         c.args(["build", "-p", package, "--target", p.target]);
-        if let Some(e) = example {
+        // The peer (nRF5340 net core) runs no example: it is a minimal
+        // radio image, not a shell host.
+        if let (Some(e), false) = (example, Some(package) == peer_pkg) {
             // Demo instead of the user's app: swap the application feature.
             c.args(["--no-default-features", "-F", "examples"]);
             c.args(["-F", &format!("thyra-examples/{e}")]);
@@ -350,10 +362,49 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
 /// J-Link first because probe-rs cannot attach to an XMC with erased
 /// flash: its attach sequence breakpoints the reset vector, which reads
 /// 0xFFFFFFFF on a blank device and is rejected as out of range.
-fn flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load_addr: &str) {
+fn flash_probe(
+    p: &Platform,
+    release: bool,
+    chip: &str,
+    jlink_device: &str,
+    load_addr: &str,
+    peer: Option<(&str, &str, &str)>,
+) {
+    // Flash the peer core first (the nRF5340 net core), so when the
+    // application core boots and releases it, its image is already home.
+    if let Some((net_pkg, net_device, net_addr)) = peer {
+        let net_elf = format!("target/{}/{}/{net_pkg}", p.target, if release { "release" } else { "debug" });
+        if !jlink_loadbin(&net_elf, net_device, net_addr, false) {
+            eprintln!("net-core flash failed");
+            exit(1);
+        }
+    }
     if !try_flash_probe(p, release, chip, jlink_device, load_addr) {
         exit(1);
     }
+}
+
+/// objcopy an ELF and load it over J-Link at `addr`; `run` resets and
+/// starts the core afterward. Returns whether J-Link reported success.
+fn jlink_loadbin(elf: &str, jlink_device: &str, load_addr: &str, run: bool) -> bool {
+    let bin = format!("{elf}.bin");
+    exec(&mut objcopy_cmd(&llvm_tool("llvm-objcopy"), [elf, "-O", "binary", &bin]));
+    let script = format!("target/jlink-{jlink_device}.jlink");
+    let tail = if run { "r
+g
+" } else { "" };
+    std::fs::write(&script, format!("h
+loadbin {bin} {load_addr}
+{tail}qc
+")).unwrap();
+    let jlink = jlink_path();
+    let mut c = Command::new(&jlink);
+    c.args([
+        "-NoGui", "1", "-device", jlink_device, "-if", "SWD", "-speed", "4000",
+        "-autoconnect", "1", "-CommandFile", &script,
+    ]);
+    println!("+ {} -device {jlink_device} (loadbin {bin} @ {load_addr})", jlink.display());
+    matches!(c.output(), Ok(o) if String::from_utf8_lossy(&o.stdout).contains("O.K."))
 }
 
 /// Like [`flash_probe`], but reports failure instead of exiting: the
@@ -935,7 +986,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             // The DISCO's onboard ST-LINK VCP drops bytes; merge runs.
             serial_suite(p.console_baud, 8)
         }
-        Run::Probe { chip, jlink_device, load_addr } => {
+        Run::Probe { chip, jlink_device, load_addr, .. } => {
             build(p, release, &example);
             if !try_flash_probe(p, release, chip, jlink_device, load_addr) {
                 return "SKIP (no flasher reached the board; connected?)".into();
