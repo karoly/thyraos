@@ -1,0 +1,77 @@
+/dts-v1/;
+
+/* Sipeed MAiX Amigo (Kendryte K210): the board as data. Peripheral
+ * facts are from Linux's arch/riscv/boot/dts/canaan/k210.dtsi, which
+ * is the closest thing to an authoritative K210 memory map; anything
+ * not yet exercised on this hardware is marked VERIFY, per house rule.
+ *
+ * The K210 implements MACHINE and USER modes only. There is no
+ * supervisor mode and no usable MMU, so this board runs the M-mode
+ * variant of arch/riscv64 and there is no SBI beneath it. */
+
+/ {
+    model = "Sipeed MAiX Amigo";
+
+    /* Two identical RV64IMAFDC harts. ThyraOS boots on hart 0; hart 1
+     * is parked at reset until SMP bring-up is written for this part
+     * (there is no PSCI and no SBI HSM here, so it needs the K210's
+     * own CLINT IPI). The clock is the value the SoC reports at boot,
+     * not a datasheet constant: `lscore` measures it. */
+    cpus {
+        cluster-0 {
+            label = "K210";
+            core-0 { label = "K210_0"; arch = "riscv64"; clock-mhz = <400>; };
+            core-1 { label = "K210_1"; arch = "riscv64"; clock-mhz = <400>; };
+        };
+    };
+
+    /* UARTHS, the SiFive-style high-speed UART, is the one wired to
+     * the on-board USB bridge and the one MaixPy prints on. It is NOT
+     * a 16550: its registers are txdata/rxdata/txctrl/rxctrl/ie/ip/div
+     * and it has no FIFO status register, only full/empty flags in
+     * the data registers themselves.
+     *
+     * The bridge enumerates as "Sipeed USB to Dual Uart" and presents
+     * two ports; the second is the console. 115200 8N1. */
+    serial@38000000 {
+        compatible = "sifive,uart0";
+        reg = <0x38000000 0x1000>;
+        interrupts = <33>;
+        clock-frequency = <390000000>;
+        reg-shift = <0>;
+        thyra,export = "CONSOLE";
+    };
+
+    /* The three DW APB UARTs, 16550-family, for later use. Not wired
+     * to the USB bridge on this board. VERIFY the pin routing before
+     * using one. */
+    plic@c000000 {
+        compatible = "thyra,mmio";
+        reg = <0x0c000000 0x400000>;
+        thyra,export = "PLIC";
+    };
+    clint@2000000 {
+        compatible = "thyra,mmio";
+        reg = <0x02000000 0x10000>;
+        thyra,export = "CLINT";
+    };
+
+    /* 8 MiB of on-chip SRAM, contiguous: 4 MiB SRAM0, 2 MiB SRAM1 and
+     * 2 MiB of AI SRAM that is plain memory when the KPU is idle.
+     * There is no DRAM on this part. */
+    memory-map {
+        m-sram { label = "SRAM"; kind = "sram"; reg = <0x80000000 0x00800000>; };
+    };
+
+    constants-u64 {
+        /* CLINT mtime rate. Fixed at 7.8 MHz, independent of the CPU
+         * clock, which is what makes it usable as a time reference. */
+        TIMEBASE_HZ = <7800000>;
+    };
+
+    constants-usize {
+        /* The boot ROM copies the image here and enters it in M-mode.
+         * kflash --sram loads to the same address. */
+        LOAD_ADDR = <0x80000000>;
+    };
+};

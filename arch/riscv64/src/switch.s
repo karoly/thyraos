@@ -73,7 +73,11 @@ _thyra_switch:
 // returns, the task exits cleanly.
 .global _thyra_thread_tramp
 _thyra_thread_tramp:
+.if MMODE
+    csrsi   mstatus, 8          # MIE: interrupts on
+.else
     csrsi   sstatus, 2          # SIE: interrupts on
+.endif
     mv      a0, s1
     jalr    s0
     call    _thyra_task_exit

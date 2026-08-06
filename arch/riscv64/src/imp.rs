@@ -5,9 +5,22 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use thyra_kernel::{kprintln, timer};
 
-global_asm!(include_str!("boot.s"));
-global_asm!(include_str!("trap.s"));
-global_asm!(include_str!("switch.s"));
+// MMODE selects which privilege level's CSRs the assembly uses. The
+// K210 implements machine and user modes only, so it assembles the
+// m-variant and runs with no SBI beneath it; every other RISC-V target
+// here is entered in S-mode by OpenSBI.
+#[cfg(feature = "m-mode")]
+global_asm!(".set MMODE, 1", include_str!("boot.s"));
+#[cfg(not(feature = "m-mode"))]
+global_asm!(".set MMODE, 0", include_str!("boot.s"));
+#[cfg(feature = "m-mode")]
+global_asm!(".set MMODE, 1", include_str!("trap.s"));
+#[cfg(not(feature = "m-mode"))]
+global_asm!(".set MMODE, 0", include_str!("trap.s"));
+#[cfg(feature = "m-mode")]
+global_asm!(".set MMODE, 1", include_str!("switch.s"));
+#[cfg(not(feature = "m-mode"))]
+global_asm!(".set MMODE, 0", include_str!("switch.s"));
 
 extern "C" {
     fn _thyra_switch(save: *mut *mut u8, load: *mut u8);

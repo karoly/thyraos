@@ -1,9 +1,13 @@
-// S-mode trap entry (stvec, direct mode). Kernel-only for now, so traps
-// reuse the interrupted stack. Frame: 256 bytes, slot i = 8*i holds x_i;
-// slot 0 (x0) holds sepc and slot 2 (x2 = sp, implicit) holds sstatus —
-// both must be per-thread state because the scheduler can switch threads
-// from inside this handler (each suspended thread parks a full trap frame
-// plus its half-finished handler on its own stack).
+// Trap entry (direct mode). Kernel-only, so traps reuse the interrupted
+// stack. Frame: 256 bytes, slot i = 8*i holds x_i; slot 0 (x0) holds the
+// exception PC and slot 2 (x2 = sp, implicit) holds the status register.
+// Both must be per-thread state, because the scheduler can switch threads
+// from inside this handler: each suspended thread parks a full trap frame
+// plus its half-finished handler on its own stack.
+//
+// MMODE is set by the including global_asm! and selects the privilege
+// level's CSRs. The K210 has no supervisor mode, so it assembles the
+// m-variant; every other RISC-V target here runs under SBI in S-mode.
 
     .section .text
 .balign 4
@@ -40,17 +44,32 @@ _trap_vector:
     sd      x29, 232(sp)
     sd      x30, 240(sp)
     sd      x31, 248(sp)
+.if MMODE
+    csrr    t0, mepc
+    sd      t0, 0(sp)
+    csrr    t0, mstatus
+    sd      t0, 16(sp)
+.else
     csrr    t0, sepc
     sd      t0, 0(sp)
     csrr    t0, sstatus
     sd      t0, 16(sp)
+.endif
 
     call    riscv_trap_handler
 
     ld      t0, 16(sp)
+.if MMODE
+    csrw    mstatus, t0
+.else
     csrw    sstatus, t0
+.endif
     ld      t0, 0(sp)
+.if MMODE
+    csrw    mepc, t0
+.else
     csrw    sepc, t0
+.endif
     ld      x1, 8(sp)
     ld      x3, 24(sp)
     ld      x4, 32(sp)
@@ -82,4 +101,8 @@ _trap_vector:
     ld      x30, 240(sp)
     ld      x31, 248(sp)
     addi    sp, sp, 256
+.if MMODE
+    mret
+.else
     sret
+.endif

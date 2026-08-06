@@ -7,3 +7,8 @@ authors.workspace = true
 
 [dependencies]
 thyra-kernel = { path = "../../kernel" }
+
+[features]
+# Machine mode: no SBI, no supervisor mode. For parts like the Kendryte
+# K210 that implement M and U only.
+m-mode = []

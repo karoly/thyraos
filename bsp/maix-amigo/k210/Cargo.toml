@@ -1,0 +1,24 @@
+[package]
+name = "maix-amigo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "maix-amigo"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../kernel" }
+thyra-examples = { path = "../../../examples", optional = true }
+board-current = { path = "../../current", features = ["maix-amigo"] }
+thyra-drivers = { path = "../../../drivers" }
+thyra-arch-riscv64 = { path = "../../../arch/riscv64", features = ["m-mode"] }
+application = { path = "../../../application", optional = true }
+
+[features]
+default = ["application"]
+application = ["dep:application"]
+examples = ["dep:thyra-examples"]

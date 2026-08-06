@@ -12,3 +12,4 @@ pub mod stm32_usart;
 pub mod stm32h7;
 pub mod xmc4;
 pub mod uart16550;
+pub mod uarths;

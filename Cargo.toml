@@ -23,6 +23,7 @@ members = [
     "bsp/stm32h745i-disco/m4",
     "bsp/xmc4700-relax/m4",
     "bsp/milkv-duos/c906",
+    "bsp/maix-amigo/k210",
     "bsp/pico-pi-imx7/a7",
     "bsp/pico-pi-imx7/m4",
     "bsp/qemu-virt-aarch64/cpu",

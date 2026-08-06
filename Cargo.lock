@@ -51,6 +51,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "maix-amigo"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "board-current",
+ "thyra-arch-riscv64",
+ "thyra-drivers",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
 name = "milkv-duos"
 version = "0.1.0"
 dependencies = [
