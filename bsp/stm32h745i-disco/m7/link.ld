@@ -56,3 +56,10 @@ SECTIONS
 
     /DISCARD/ : { *(.ARM.exidx* .comment .note*) }
 }
+
+/* The boot/interrupt stack (MSP) grows down from the DTCM top into
+ * whatever follows .bss. Statics creeping up silently ate it once:
+ * 512 bytes of headroom let exception frames smash the last .bss
+ * object (swtimer's state) and the board fault-looped at the first
+ * tick. Keep the collision a build error, not a boot mystery. */
+ASSERT(__stack_top - __bss_end >= 0x800, "DTCM: less than 2 KiB left for the boot/interrupt stack")

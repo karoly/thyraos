@@ -173,6 +173,21 @@
             "PG8.12",                                   /* SDCLK    */
             "PF11.12", "PG15.12",                       /* SDNRAS, SDNCAS */
             "PH5.12", "PH6.12", "PH7.12";               /* SDNWE, SDNE1, SDCKE1 */
+        /* The PHY's MII data path, all AF11; chip AFs per embassy
+         * stm32-data, routing per Zephyr's stm32h745i_disco tree. The
+         * half-duplex signals (CRS, COL) stay unrouted: the board
+         * shares them with QSPI_BK2 behind open solder bridges, and
+         * full duplex never uses them. */
+        ETH_MII_PINS =
+            "PA1.11",                          /* RX_CLK */
+            "PA7.11",                          /* RX_DV  */
+            "PC4.11", "PC5.11",                /* RXD0, RXD1 */
+            "PB0.11", "PB1.11",                /* RXD2, RXD3 */
+            "PI10.11",                         /* RX_ER  */
+            "PC3.11",                          /* TX_CLK */
+            "PG11.11",                         /* TX_EN  */
+            "PG13.11", "PG12.11",              /* TXD0, TXD1 */
+            "PC2.11", "PE2.11";                /* TXD2, TXD3 */
         /* The panel's 28 LTDC lines, all AF14; UM2488 table 11 and
          * Zephyr's board tree agree signal by signal. Order:
          * R0..R7, G0..G7, B0..B7, DE, CLK, HSYNC, VSYNC. */
