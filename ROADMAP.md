@@ -351,9 +351,15 @@ soak 68 441, and interrupt latency 0.88 us worst, 0.32 us average, via
 a supervisor software interrupt (`sip.SSIP`). Every target in the
 matrix now measures interrupt latency.
 
-OPEN: `arch/riscv64` still has no PLIC driver, so `irq_register`
-accepts only the software interrupt line and refuses external ones
-loudly. External-interrupt-driven console RX on the Duo S needs it.
+PLIC: the driver exists in `arch/riscv64/src/plic.rs` and works on
+QEMU riscv64, where console receive is interrupt-driven and no polling
+task exists. It does NOT work on the Duo S and the reason is not
+isolated: the board ends up with a console that never answers, yet the
+banner is printed before the probe runs, so it fails earlier than the
+PLIC code. Board README carries the two facts worth starting from (the
+T-Head delegation bit at 0x1F_FFFC, and that a register round-trip
+proves access but not routing). Use byte markers, not more guesses;
+each attempt costs a power cycle because this SoC has no SBI SRST.
 
 OPEN: `reboot` cannot recover this board (no SBI SRST on the SG2000),
 so every iteration costs a power cycle. The harness now says so

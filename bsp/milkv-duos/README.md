@@ -66,9 +66,11 @@ To make it permanent later, `setenv bootcmd` to those two commands and
 | DRAM | 512 MB, DDR3-1866 | FSBL prints `DDR3-4G-BGA` / `Data rate=1866` |
 | C906 clock | 1000 MHz declared, **1050 MHz measured** | `lscore` |
 
-**VERIFY at bring-up**: the UART0 PLIC source number, where 44 is the
-current guess. It only matters once interrupt-driven RX replaces the
-polling pump.
+**UART0 is PLIC source 44**, confirmed against the SG2000 device tree
+(`serial@04140000` carries `interrupts = <0x2c 0x04>`), not guessed.
+The same tree gives `riscv,ndev = 0x65`, so 101 sources, and its
+`interrupts-extended` pairs context 0 with M-mode and context 1 with
+S-mode on hart 0.
 
 ## Gotchas found on silicon
 
@@ -93,6 +95,38 @@ polling pump.
   timebase is not exactly 25 MHz. It is worth resolving against the
   technical reference manual, because it is exactly the kind of
   discrepancy a hardcoded constant hides.
+
+## The PLIC, and why this board still polls its console
+
+A PLIC driver exists (`arch/riscv64/src/plic.rs`) and is proven on
+QEMU riscv64, where console receive runs on interrupts and no polling
+task exists at all. **On this board it does not work yet, and the
+failure is not understood.** Every attempt ends with a console that
+never answers, so the board keeps the polled pump.
+
+What makes it worth another look rather than another guess: the kernel
+prints its banner *before* the PLIC probe runs, so a board that emits
+nothing at all failed earlier than the probe. That does not fit the
+obvious explanation, and it means the next attempt should not start by
+staring at PLIC registers.
+
+Two facts to start from, both established rather than assumed:
+
+- **T-Head parts gate S-mode access behind a delegation bit** at PLIC
+  offset `0x1F_FFFC`, writable only from M-mode. Until firmware sets
+  it, S-mode writes are dropped and reads return zero. Linux carries
+  this as `thead,c900-plic`; OpenSBI sets it in
+  `thead_plic_plat_init`. Whether Milk-V's firmware includes that
+  commit is unknown, which is exactly why `init_plic` writes a
+  threshold and reads it back instead of assuming.
+- **A register round-trip is not proof of routing.** That check
+  catches a PLIC that swallows writes; it would not catch one that
+  accepts configuration and still delivers to M-mode.
+
+The method to use is the one this board taught us in the first place:
+byte markers written straight to the UART data register with no
+readiness poll (docs/tips.md). The console is the thing under test
+here, so it cannot be trusted to report on itself.
 
 ## Recovering a board with no bootable media
 
