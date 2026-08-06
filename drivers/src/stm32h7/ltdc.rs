@@ -162,6 +162,18 @@ pub fn flip_pending() -> bool {
     reg(SRCR) & 2 != 0
 }
 
+/// Block until the pending flip lands, calling `park` between polls
+/// (pass the scheduler's yield; a driver does not pick scheduling
+/// policy). Bounded, so a dead panel cannot wedge the caller.
+pub fn wait_flip(mut park: impl FnMut()) {
+    for _ in 0..100_000 {
+        if !flip_pending() {
+            return;
+        }
+        park();
+    }
+}
+
 /// The line currently being scanned (CPSR.CYPOS): advancing means the
 /// pixel clock is alive and the panel is being driven.
 pub fn line_counter() -> u32 {

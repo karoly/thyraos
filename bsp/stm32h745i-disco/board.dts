@@ -216,5 +216,16 @@
 
     constants-u8 {
         DAC1_OUT1_ADC1_CH = <18>; /* ADC1 INP18 shares the PA4 pad */
+        /* The FT5336 is mounted rotated: its raw X runs along the
+         * panel's vertical axis and raw Y along the horizontal, with
+         * no mirroring (ST's BSP models the same family of transforms
+         * as TS_SWAP_XY/X/Y flags). Derived from two on-glass
+         * observations: identity mapping showed corner-point
+         * reflection, mirror-only mapping showed axis-crossed
+         * dragging; the pure swap is the single transform consistent
+         * with both. */
+        TOUCH_SWAP_XY = <1>;
+        TOUCH_FLIP_X = <0>;
+        TOUCH_FLIP_Y = <0>;
     };
 };

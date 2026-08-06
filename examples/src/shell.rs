@@ -2318,7 +2318,7 @@ mod hw {
 
     thyra_kernel::command!("gui", "touch demo: thyra-gui widgets on the panel (60 s)", |_| {
         use thyra_drivers::ft5336;
-        use thyra_gui::{ui, Color, Rect};
+        use thyra_gui::{ui, Color, Rect, Surface};
 
         /// DMA2D as the library framebuffer's fill hook: called once
         /// per rectangle, so its debug-build home costs nothing.
@@ -2355,6 +2355,15 @@ mod hw {
         let mut taps = 0u32;
         let mut tb: TextBox<20> = TextBox::new();
         let mut ls = ListState::new();
+        let mut kb_open = false;
+        // Pie sprite in the third SDRAM slot; see the blit below.
+        const PIE_R: u32 = 52;
+        const PIE_D: u32 = 2 * PIE_R + 1;
+        // SAFETY: slot 3 of the SDRAM aperture, display path only.
+        let mut pie_sprite = unsafe {
+            thyra_gui::Rgb565Fb::new((front + 2 * FB_SLOT) as *mut u16, PIE_D, PIE_D)
+        };
+        let mut pie_sel: Option<u32> = None;
         const ITEMS: [&str; 7] = [
             "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf",
         ];
@@ -2405,11 +2414,27 @@ mod hw {
                 frame_n = 0;
                 window_us = 0;
             }
+            // Touch, oriented per the board tree: the FT5336 sits
+            // rotated relative to the panel, so swap first, then
+            // mirror whichever axes the tree says.
             let touch = match ft5336::touches(&mut bus, &mut pts) {
-                Ok(n) if n > 0 => Some((pts[0].x as i32, pts[0].y as i32)),
+                Ok(n) if n > 0 => {
+                    let (mut x, mut y) = (pts[0].x as i32, pts[0].y as i32);
+                    if board::TOUCH_SWAP_XY != 0 {
+                        core::mem::swap(&mut x, &mut y);
+                    }
+                    if board::TOUCH_FLIP_X != 0 {
+                        x = w as i32 - 1 - x;
+                    }
+                    if board::TOUCH_FLIP_Y != 0 {
+                        y = h as i32 - 1 - y;
+                    }
+                    Some((x, y))
+                }
                 Ok(_) => None,
                 Err(e) => return kprintln!("gui: touch bus error {e:?}"),
             };
+            let fb_base = drawing.base_addr();
             let mut f = state.frame_with_font(&mut drawing, touch, &mut renderer, font);
             f.surf.fill_rect(Rect::new(0, 0, w, h), theme.background);
             f.label(12, 2, "IBM Plex Sans", 26, theme.accent);
@@ -2423,17 +2448,9 @@ mod hw {
                 f.label(w as i32 - 12 - tw as i32, 12, s, 14, theme.accent);
             }
 
-            // Text box fed by the keypad row under it.
-            f.textbox(Rect::new(12, 40, 210, 30), &tb, true, &theme);
-            for (i, key) in ["A", "B", "C", "<"].iter().enumerate() {
-                let r = Rect::new(12 + i as i32 * 54, 76, 50, 30);
-                if f.button(r, key, &theme) {
-                    taps += 1;
-                    match *key {
-                        "<" => tb.backspace(),
-                        k => tb.push(k.as_bytes()[0] as char),
-                    }
-                }
+            // Text box; tapping it opens the on-screen keyboard.
+            if f.textbox(Rect::new(12, 40, 210, 30), &tb, kb_open, &theme) {
+                kb_open = true;
             }
 
             // List: selection feeds the pie below.
@@ -2448,19 +2465,39 @@ mod hw {
             }
             f.line_chart(Rect::new(12, 118, 210, 88), &data, Color::GREEN, &theme);
 
-            // Pie: the selected row grows its slice.
-            f.pie_chart(
-                330,
-                200,
-                52,
-                &[
-                    (2 + sel, Color::RED),
-                    (3, Color::YELLOW),
-                    (4, Color::CYAN),
-                ],
-            );
+            // Pie: rendered into an offscreen sprite only when the
+            // selection changes (it is the priciest draw at ~7 ms),
+            // DMA2D-blitted into the frame otherwise.
+            if pie_sel != Some(sel) {
+                pie_sprite.fill_rect(
+                    Rect::new(0, 0, PIE_D, PIE_D),
+                    theme.background,
+                );
+                ui::draw_pie(
+                    &mut pie_sprite,
+                    PIE_R as i32,
+                    PIE_R as i32,
+                    PIE_R,
+                    &[(2 + sel, Color::RED), (3, Color::YELLOW), (4, Color::CYAN)],
+                );
+                pie_sel = Some(sel);
+            }
+            let pie_dst = fb_base + ((200 - PIE_R as usize) * w as usize + (330 - PIE_R as usize)) * 2;
+            dma2d::copy_rgb565(pie_sprite.base_addr(), PIE_D, pie_dst, w, PIE_D, PIE_D);
 
             let quit = f.button(Rect::new(12, h as i32 - 52, 100, 40), "EXIT", &theme);
+
+            // Keyboard overlay on top of the lower half while open.
+            if kb_open {
+                let before = tb.as_str().len();
+                if f.keyboard(Rect::new(110, 116, 358, 150), &mut tb, &theme) {
+                    kb_open = false;
+                }
+                if tb.as_str().len() != before {
+                    taps += 1;
+                }
+            }
+
             if let Some((x, y)) = f.touch() {
                 f.surf.fill_rect(Rect::new(x - 3, y - 3, 7, 7), Color::MAGENTA);
             }
@@ -2472,11 +2509,7 @@ mod hw {
             // wait also paces the loop to the panel's refresh.
             let drawn = drawing.base_addr();
             ltdc::set_framebuffer(drawn);
-            let mut bound = 0u32;
-            while ltdc::flip_pending() && bound < 100_000 {
-                sched::yield_now();
-                bound += 1;
-            }
+            ltdc::wait_flip(sched::yield_now);
             // SAFETY: `shown` is the other framebuffer slot, now
             // provably off-screen.
             unsafe { drawing.set_base(shown as *mut u16) };

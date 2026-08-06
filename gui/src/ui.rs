@@ -283,52 +283,111 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Pie chart at (`cx`, `cy`): each value's share of the total,
-    /// clockwise from 12 o'clock. Zero-total draws nothing.
-    ///
-    /// Per pixel this is two cross products against precomputed slice
-    /// boundary vectors, nothing more: the first version classified
-    /// by scanning an angle table per pixel and single-handedly
-    /// dragged the demo's frame rate down.
+    /// Pie chart at (`cx`, `cy`): see [`draw_pie`]. Frames redraw
+    /// everything; a UI that finds the pie its most expensive draw
+    /// can render it into an offscreen [`crate::Rgb565Fb`] with
+    /// [`draw_pie`] once per data change and blit it instead.
     pub fn pie_chart(&mut self, cx: i32, cy: i32, radius: u32, slices: &[(u32, Color)]) {
-        let total: u64 = slices.iter().map(|s| s.0 as u64).sum();
-        if total == 0 {
-            return;
-        }
-        let rad = radius as i32;
-        let r2 = rad * rad;
-        let n = slices.len().min(16);
-        // Boundary direction of each cumulative fraction, clockwise
-        // from 12 o'clock; bounds[i]..bounds[i+1] frames slice i.
-        let mut bounds = [(0i64, 0i64); 17];
-        let mut acc = 0u64;
-        bounds[0] = dir_of_fraction(0);
-        for i in 0..n {
-            acc += slices[i].0 as u64;
-            bounds[i + 1] = dir_of_fraction((acc * 65536 / total) as u32);
-        }
-        // Clockwise-ness in screen coordinates (y down): positive
-        // means `b` lies clockwise of `a`.
-        let cw = |a: (i64, i64), b: (i64, i64)| a.0 * b.1 - a.1 * b.0;
-        for py in -rad..=rad {
-            for px in -rad..=rad {
-                if px * px + py * py > r2 {
-                    continue;
+        draw_pie(self.surf, cx, cy, radius, slices);
+    }
+
+    /// On-screen keyboard filling `r`: four character rows plus
+    /// space, backspace and OK. Keys type into `tb`; returns true
+    /// when OK is tapped (the caller closes the keyboard).
+    pub fn keyboard<const N: usize>(
+        &mut self,
+        r: Rect,
+        tb: &mut TextBox<N>,
+        theme: &Theme,
+    ) -> bool {
+        const ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
+        self.surf.fill_rect(r, theme.background);
+        draw_rect(self.surf, r, theme.outline);
+        let row_h = (r.h / 5) as i32;
+        let key_w = (r.w / 10) as i32;
+        let mut done = false;
+        for (ri, row) in ROWS.iter().enumerate() {
+            let y = r.y + ri as i32 * row_h + 1;
+            let x0 = r.x + (r.w as i32 - row.len() as i32 * key_w) / 2;
+            for (ki, ch) in row.chars().enumerate() {
+                let kr = Rect::new(
+                    x0 + ki as i32 * key_w + 1,
+                    y,
+                    (key_w - 2) as u32,
+                    (row_h - 2) as u32,
+                );
+                let mut label = [0u8; 4];
+                let s = ch.encode_utf8(&mut label);
+                if self.button(kr, s, theme) {
+                    tb.push(ch);
                 }
-                let p = (px as i64, py as i64);
-                for i in 0..n {
-                    let (s, e) = (bounds[i], bounds[i + 1]);
-                    let inside = if cw(s, e) >= 0 {
-                        cw(s, p) >= 0 && cw(p, e) >= 0
-                    } else {
-                        // Slice wider than half a turn: everything
-                        // not in the (narrow) complement.
-                        !(cw(e, p) >= 0 && cw(p, s) >= 0)
-                    };
-                    if inside || i == n - 1 {
-                        self.surf.put_pixel(cx + px, cy + py, slices[i].1);
-                        break;
-                    }
+            }
+        }
+        // Bottom row: space, backspace, OK, in 10 key-widths.
+        let y = r.y + 4 * row_h + 1;
+        let x0 = r.x + (r.w as i32 - 10 * key_w) / 2;
+        let space = Rect::new(x0 + 1, y, (key_w * 5 - 2) as u32, (row_h - 2) as u32);
+        if self.button(space, " ", theme) {
+            tb.push(' ');
+        }
+        let back = Rect::new(x0 + key_w * 5 + 1, y, (key_w * 2 - 2) as u32, (row_h - 2) as u32);
+        if self.button(back, "<", theme) {
+            tb.backspace();
+        }
+        let ok = Rect::new(x0 + key_w * 7 + 1, y, (key_w * 3 - 2) as u32, (row_h - 2) as u32);
+        if self.button(ok, "OK", theme) {
+            done = true;
+        }
+        done
+    }
+}
+
+/// Filled pie at (`cx`, `cy`): each value's share of the total,
+/// clockwise from 12 o'clock, on any surface. Zero-total draws
+/// nothing.
+///
+/// Per pixel this is two cross products against precomputed slice
+/// boundary vectors, nothing more: the first version classified by
+/// scanning an angle table per pixel and single-handedly dragged the
+/// demo's frame rate down.
+pub fn draw_pie(surf: &mut dyn Surface, cx: i32, cy: i32, radius: u32, slices: &[(u32, Color)]) {
+    let total: u64 = slices.iter().map(|s| s.0 as u64).sum();
+    if total == 0 {
+        return;
+    }
+    let rad = radius as i32;
+    let r2 = rad * rad;
+    let n = slices.len().min(16);
+    // Boundary direction of each cumulative fraction, clockwise
+    // from 12 o'clock; bounds[i]..bounds[i+1] frames slice i.
+    let mut bounds = [(0i64, 0i64); 17];
+    let mut acc = 0u64;
+    bounds[0] = dir_of_fraction(0);
+    for i in 0..n {
+        acc += slices[i].0 as u64;
+        bounds[i + 1] = dir_of_fraction((acc * 65536 / total) as u32);
+    }
+    // Clockwise-ness in screen coordinates (y down): positive
+    // means `b` lies clockwise of `a`.
+    let cw = |a: (i64, i64), b: (i64, i64)| a.0 * b.1 - a.1 * b.0;
+    for py in -rad..=rad {
+        for px in -rad..=rad {
+            if px * px + py * py > r2 {
+                continue;
+            }
+            let p = (px as i64, py as i64);
+            for i in 0..n {
+                let (s, e) = (bounds[i], bounds[i + 1]);
+                let inside = if cw(s, e) >= 0 {
+                    cw(s, p) >= 0 && cw(p, e) >= 0
+                } else {
+                    // Slice wider than half a turn: everything
+                    // not in the (narrow) complement.
+                    !(cw(e, p) >= 0 && cw(p, s) >= 0)
+                };
+                if inside || i == n - 1 {
+                    surf.put_pixel(cx + px, cy + py, slices[i].1);
+                    break;
                 }
             }
         }
