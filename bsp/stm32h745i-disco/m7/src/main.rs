@@ -51,23 +51,27 @@ fn console_init(pclk1_hz: u32) {
 }
 
 // ---- Cross-core doorbell ---------------------------------------------------
-// EXTI software-triggered lines as inter-core doorbells: line 0 interrupts
-// the M7 (IRQ 6, unmasked in C1IMR1 only), line 1 interrupts the M4.
-// SWIER1 writes are set-only, so both cores can ring without RMW races.
+// HSEM release notifications as inter-core doorbells: semaphore 31
+// rings the M4, semaphore 30 rings the M7 (a take+release pulse; the
+// listening core arms the semaphore in its IER and takes the HSEM
+// interrupt). This is the part's one true inter-processor interrupt.
+// Two designs died before it, both on silicon: EXTI lines 0/1 also
+// listen to PA0/PA1, and the day PA1 became ETH_RX_CLK the M4
+// drowned in a 25 MHz interrupt storm; the dedicated inter-core EXTI
+// lines 82/84 pend but never interrupt, because they are WFE wakeup
+// events, not NVIC sources (RM0399's SEV wakeup note).
 
-const EXTI_RTSR1: usize = 0x5800_0000 + 0x00;
-const EXTI_SWIER1: usize = 0x5800_0000 + 0x08;
-const EXTI_C1IMR1: usize = 0x5800_0000 + 0x80;
-const EXTI_C1PR1: usize = 0x5800_0000 + 0x88;
-const MY_DOORBELL_LINE: u32 = 1 << 0;
-const PEER_DOORBELL_LINE: u32 = 1 << 1;
-const EXTI0_IRQ: usize = 6;
+const HSEM_C1IER: usize = 0x5802_6400 + 0x100;
+const HSEM_C1ICR: usize = 0x5802_6400 + 0x104;
+const RING_M7_SEM: usize = 30;
+const RING_M4_SEM: usize = 31;
+const DOORBELL_IRQ: usize = 125; // HSEM1 (the CM7's HSEM interrupt)
 const USART3_IRQ: usize = 39;
 
 fn ring_m4() {
-    unsafe {
-        write_volatile(EXTI_SWIER1 as *mut u32, PEER_DOORBELL_LINE);
-    }
+    // The peer's own release still notifies if this take loses a race.
+    thyra_drivers::stm32h7::hsem::try_take(RING_M4_SEM);
+    thyra_drivers::stm32h7::hsem::release(RING_M4_SEM);
 }
 
 fn usart3_irq() {
@@ -79,7 +83,7 @@ fn usart3_irq() {
 
 fn doorbell_irq() {
     unsafe {
-        write_volatile(EXTI_C1PR1 as *mut u32, MY_DOORBELL_LINE); // ack
+        write_volatile(HSEM_C1ICR as *mut u32, 1 << RING_M7_SEM); // ack
     }
     thyra_kernel::ipc::doorbell_isr();
 }
@@ -87,20 +91,15 @@ fn doorbell_irq() {
 fn irq_init() {
     thyra_arch_armv7em::init_irqs_and_timer(CPU_HZ.load(Ordering::Relaxed));
     unsafe {
-        // H7 EXTI: software triggers pass through the edge logic, so the
-        // rising-trigger enable must be set even for SWIER-only lines.
-        // Set both doorbell lines here (RTSR is shared, boot-once, and
-        // doing it on one core avoids a cross-core RMW race).
+        // Listen for our semaphore's release; each core owns its own
+        // IER, so there is no cross-core RMW race to dodge here.
+        thyra_drivers::stm32h7::rcc::enable(thyra_drivers::stm32h7::rcc::AHB4ENR, 25); // HSEMEN
         write_volatile(
-            EXTI_RTSR1 as *mut u32,
-            read_volatile(EXTI_RTSR1 as *const u32) | MY_DOORBELL_LINE | PEER_DOORBELL_LINE,
-        );
-        write_volatile(
-            EXTI_C1IMR1 as *mut u32,
-            read_volatile(EXTI_C1IMR1 as *const u32) | MY_DOORBELL_LINE,
+            HSEM_C1IER as *mut u32,
+            read_volatile(HSEM_C1IER as *const u32) | (1 << RING_M7_SEM),
         );
     }
-    thyra_arch_armv7em::irq_register(EXTI0_IRQ, doorbell_irq);
+    thyra_arch_armv7em::irq_register(DOORBELL_IRQ, doorbell_irq);
     UART.enable_rx_interrupt();
     thyra_arch_armv7em::irq_register(USART3_IRQ, usart3_irq);
 }

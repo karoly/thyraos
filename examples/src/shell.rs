@@ -601,6 +601,38 @@ fn peer_kill(_core: u8, id: u32) -> bool {
 
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
+thyra_kernel::command!("peek", "peek <hexaddr> [words]: read memory (faults kill the shell)", |args| {
+    let mut it = args.trim().split_whitespace();
+    let addr = it
+        .next()
+        .and_then(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+    let Some(a) = addr else {
+        return kprintln!("usage: peek <hexaddr> [words]");
+    };
+    let n: usize = it.next().and_then(|s| s.parse().ok()).unwrap_or(1).min(64);
+    for i in 0..n {
+        let addr = a + 4 * i;
+        let v = unsafe { core::ptr::read_volatile(addr as *const u32) };
+        kprintln!("  {addr:#010x}: {v:08x}");
+    }
+});
+
+thyra_kernel::command!("poke", "poke <hexaddr> <hexval>: write one word (no seatbelt)", |args| {
+    let mut it = args.trim().split_whitespace();
+    let addr = it
+        .next()
+        .and_then(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+    let val = it
+        .next()
+        .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+    let (Some(a), Some(v)) = (addr, val) else {
+        return kprintln!("usage: poke <hexaddr> <hexval>");
+    };
+    unsafe { core::ptr::write_volatile(a as *mut u32, v) };
+    let back = unsafe { core::ptr::read_volatile(a as *const u32) };
+    kprintln!("  {a:#010x} <- {v:08x} (reads back {back:08x})");
+});
+
 thyra_kernel::command!("dt", "dt [ls|cat <path>]: the firmware-passed device tree", |args| {
     let Some(addr) = thyra_kernel::dtb_addr() else {
         return kprintln!("no device tree was passed to this kernel");

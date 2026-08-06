@@ -9,12 +9,11 @@
 //! A command that waits seconds therefore also answers pings (its own
 //! polling does that), and `netd` covers the quiet stretches.
 //!
-//! Known interaction, unexplained as of 2026-08-06: the M4 wedges
-//! when it (re)boots while the ETH DMA is live. A cold boot is fine
-//! (`net` has not run yet), a running M4 is fine alongside netd, but
-//! `core restart` after `net` leaves the M4 silent until the next SoC
-//! reset. Until the mechanism is found: restart the peer BEFORE
-//! bringing the network up.
+//! History: bringing this stack up once "wedged the M4". The real
+//! mechanism was nothing in here: routing PA1 as ETH_RX_CLK fed a
+//! 25 MHz clock into EXTI line 1, which doubled as the M4's doorbell
+//! interrupt, and the storm starved that core. The doorbells live on
+//! HSEM notifications now (see the platform mains).
 
 use thyra_kernel::prelude::*;
 use thyra_kernel::sync::Mutex;

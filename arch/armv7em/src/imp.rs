@@ -113,7 +113,7 @@ fn active_exception() -> usize {
 
 /// How many NVIC interrupt lines the vector table covers (STM32H745 uses
 /// up to IRQ 40 today; XMC4700 lines run past 100). Grows on demand.
-pub const NUM_IRQS: usize = 112;
+pub const NUM_IRQS: usize = 150; // the H745's NVIC has 150 lines (HSEM sits at 125/126)
 
 /// NVIC interrupt slots (exceptions 16..). Every slot funnels into
 /// [`irq_dispatch`], which reads the active number from IPSR; no per-IRQ
