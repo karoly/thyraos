@@ -94,22 +94,22 @@ samples against a tick deadline now.
 
 The validation suite (`cargo xtask test all`, tests 100 to 110) measures
 these with cycle counters (DWT on Cortex-M, the PMU on Cortex-A,
-calibrated against the kernel tick) on every run. The numbers below are
-from silicon on 2026-08-05, repeatable run to run to within a few
-cycles. Each metric has a hard per-target bound in the suite, set at
+`rdcycle` on RISC-V, calibrated against the kernel tick) on every run.
+The numbers below are from silicon on 2026-08-06, repeatable run to run
+to within a few cycles. Each metric has a hard per-target bound in the suite, set at
 roughly 3x the worst observed value: not a promise of the number below,
 but a fence that trips the suite if a change regresses the behavior.
 QEMU targets run the same tests but their timing reflects the host, so
 they get measurement-only fences and no row here.
 
-| Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz | Duo S C906 @1 GHz |
-|---|---|---|---|---|---|
-| Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs |
-| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 2.3 µs (PLIC) |
-| Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns |
-| Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs |
-| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 32 602 iterations | 9 935 iterations | 80 776 iterations | 147 500 iterations | 68 145 iterations |
+| Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz | Duo S C906 @1 GHz | Amigo K210 @400 MHz |
+|---|---|---|---|---|---|---|
+| Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs | 7.8 µs |
+| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 2.3 µs (PLIC) | 2.8 µs (PLIC) |
+| Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns | 1.02 µs |
+| Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs | 1 µs |
+| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
+| Soak throughput (5 s) | 32 602 iterations | 9 935 iterations | 80 776 iterations | 147 500 iterations | 68 145 iterations | 32 229 iterations |
 
 Every column was measured on its own silicon, on 2026-08-06, on the
 current tree. Nothing here is inherited from an older commit. All figures come from debug builds, the profile the
