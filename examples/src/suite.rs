@@ -1312,13 +1312,24 @@ fn timing_tests() {
     // RISC-V has no way to raise a PLIC source in software: the
     // pending bits are set by the gateway, not by writes. So drive an
     // actual peripheral. The console UART is the only one wired on
-    // both RISC-V boards, and putting it in loopback makes a byte
-    // written to the transmit register arrive in the receive FIFO,
-    // which raises the interrupt through the PLIC exactly as an
-    // external device would. Nothing reaches the wire while loopback
-    // is on, so the measurement costs the console a few characters at
-    // worst and no data at all in practice, because the suite does not
-    // print inside the loop.
+    // both RISC-V boards, and loopback lets it interrupt itself.
+    //
+    // The trigger is the transmit-holding-register-empty interrupt,
+    // armed by writing one bit of the interrupt-enable register. The
+    // transmitter is already empty, so the condition is true the
+    // instant it is unmasked: no serialisation, no loopback, and the
+    // console's data path is never touched.
+    //
+    // Two earlier triggers were wrong and are worth recording. A
+    // transmitted byte in loopback measures the wire, not the
+    // interrupt: at 115200 baud a character takes 86.8 us, and the
+    // Duo S duly reported an average of 87.1 us. A modem-control
+    // toggle in loopback is instant on real silicon but QEMU does not
+    // raise modem-status interrupts, so it measured nothing at all.
+    //
+    // The handler must DISABLE the bit again, because the transmitter
+    // stays empty: leave it armed and the interrupt re-asserts as fast
+    // as it is cleared.
     //
     // The console's own handler owns that line, so it is saved,
     // replaced with the probe, and restored afterwards. The probe
@@ -1328,11 +1339,12 @@ fn timing_tests() {
     #[cfg(target_arch = "riscv64")]
     {
         use board_current as board;
+        const IER: usize = 1;
         const IIR: usize = 2;
-        const MCR: usize = 4;
         const LSR: usize = 5;
+        const MSR: usize = 6;
         const USR: usize = 0x1f;
-        const MCR_LOOP: u8 = 1 << 4;
+        const IER_THRE: u8 = 1 << 1; // transmit register empty
         const LSR_DR: u8 = 1 << 0;
         const IIR_BUSY: u8 = 0x07;
 
@@ -1342,8 +1354,16 @@ fn timing_tests() {
 
         fn irq_probe() {
             IRQ_STAMP.store(cyc::now(), Ordering::Release);
-            // Acknowledge, or this handler never stops running.
+            // Acknowledge every source this UART might be raising, or
+            // the handler re-enters forever on a latching controller.
+            // Reading MSR clears the modem-status delta bits, which is
+            // what the trigger sets.
             unsafe {
+                // Disarm first: the transmitter is still empty, so
+                // leaving this bit set re-raises the interrupt as fast
+                // as the handler can return.
+                core::ptr::write_volatile(ureg(IER), 0);
+                let _ = core::ptr::read_volatile(ureg(MSR));
                 if core::ptr::read_volatile(ureg(IIR)) & 0x0f == IIR_BUSY {
                     let _ = core::ptr::read_volatile(ureg(USR));
                 }
@@ -1358,8 +1378,8 @@ fn timing_tests() {
         match (line, owner) {
             (Some(line), Some(owner)) => {
                 thyra_kernel::irq::register(line, irq_probe);
-                let saved_mcr = unsafe { core::ptr::read_volatile(ureg(MCR)) };
-                unsafe { core::ptr::write_volatile(ureg(MCR), saved_mcr | MCR_LOOP) };
+                let saved_ier = unsafe { core::ptr::read_volatile(ureg(IER)) };
+                unsafe { core::ptr::write_volatile(ureg(IER), 0) };
 
                 let mut worst = 0u32;
                 let mut sum = 0u64;
@@ -1367,7 +1387,7 @@ fn timing_tests() {
                 for _ in 0..N {
                     IRQ_STAMP.store(0, Ordering::Release);
                     let t0 = cyc::now();
-                    unsafe { core::ptr::write_volatile(ureg(0), b'\0') };
+                    unsafe { core::ptr::write_volatile(ureg(IER), IER_THRE) };
                     let mut stamp = 0;
                     for _ in 0..1_000_000 {
                         stamp = IRQ_STAMP.load(Ordering::Acquire);
@@ -1380,7 +1400,7 @@ fn timing_tests() {
                     sum += d as u64;
                 }
 
-                unsafe { core::ptr::write_volatile(ureg(MCR), saved_mcr) };
+                unsafe { core::ptr::write_volatile(ureg(IER), saved_ier) };
                 thyra_kernel::irq::register(line, owner);
 
                 let avg = (sum / N as u64) as u32;
