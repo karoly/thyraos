@@ -59,6 +59,11 @@ number.
   chip mid-scan-out. LCD_DISP is PD7; the backlight has no GPIO on
   this board (UM2488 table 11), and the BSP's PK0/PK7 defines for it
   are stale, trust the UM.
+- **GUI**: `gui` runs the `thyra-gui` immediate-mode demo (widgets,
+  8x8 font, touch cursor) double-buffered across two SDRAM
+  framebuffers with vblank flips; DMA2D backs every fill through the
+  library's Surface trait. The library itself is dependency-free and
+  builds for every target in the tree.
 - **Touch**: FT5336 at I2C4 `0x38`, no init needed (powers up in
   working mode). `touch` verifies the chip id then polls for 10 s
   printing points (12-bit panel coordinates); driver is bus-generic in

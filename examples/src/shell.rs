@@ -2316,6 +2316,117 @@ mod hw {
         }
     });
 
+    thyra_kernel::command!("gui", "touch demo: thyra-gui widgets on the panel (60 s)", |_| {
+        use thyra_drivers::ft5336;
+        use thyra_gui::{ui, Color, Rect, Surface};
+
+        /// The library's Surface over one SDRAM framebuffer: bounds
+        /// checks here, DMA2D underneath the fills.
+        struct Fb {
+            base: usize,
+            w: u32,
+            h: u32,
+        }
+        impl Surface for Fb {
+            fn size(&self) -> (u32, u32) {
+                (self.w, self.h)
+            }
+            fn put_pixel(&mut self, x: i32, y: i32, c: Color) {
+                if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+                    return;
+                }
+                let off = (y as usize * self.w as usize + x as usize) * 2;
+                // SAFETY: base..base+w*h*2 is this buffer's slot in the
+                // SDRAM aperture, bounds-checked above.
+                unsafe { ((self.base + off) as *mut u16).write_volatile(c.0) };
+            }
+            fn fill_rect(&mut self, r: Rect, c: Color) {
+                let x0 = r.x.max(0);
+                let y0 = r.y.max(0);
+                let x1 = (r.x + r.w as i32).min(self.w as i32);
+                let y1 = (r.y + r.h as i32).min(self.h as i32);
+                if x1 <= x0 || y1 <= y0 {
+                    return;
+                }
+                let dst = self.base + (y0 as usize * self.w as usize + x0 as usize) * 2;
+                dma2d::fill_rgb565(dst, self.w, (x1 - x0) as u32, (y1 - y0) as u32, c.0);
+            }
+        }
+
+        let Some(front) = lcd_up() else {
+            return kprintln!("gui: display init failed");
+        };
+        let (w, h) = (board::LCD_WIDTH, board::LCD_HEIGHT);
+        let mut bus = i2c4_up();
+        if !matches!(ft5336::probe(&mut bus), Ok(true)) {
+            return kprintln!("gui: no touch controller");
+        }
+
+        let theme = ui::Theme::dark();
+        let mut state = ui::UiState::new();
+        let mut pts = [ft5336::Point::default(); ft5336::MAX_TOUCH];
+        let mut taps = 0u32;
+        let mut drawing = Fb { base: front + FB_SLOT, w, h }; // back buffer first
+        let mut shown = front;
+        let deadline = timer::ticks().wrapping_add(6000); // 60 s
+        loop {
+            if (timer::ticks().wrapping_sub(deadline) as i32) >= 0 {
+                break;
+            }
+            let touch = match ft5336::touches(&mut bus, &mut pts) {
+                Ok(n) if n > 0 => Some((pts[0].x as i32, pts[0].y as i32)),
+                Ok(_) => None,
+                Err(e) => return kprintln!("gui: touch bus error {e:?}"),
+            };
+
+            let mut f = state.frame(&mut drawing, touch);
+            f.surf.fill_rect(Rect::new(0, 0, w, h), theme.background);
+            f.label(12, 10, "ThyraOS", theme.accent, 3);
+            f.label(12, 40, "immediate-mode demo", theme.text, 1);
+            if f.button(Rect::new(12, 60, 200, 48), "TAP ME", &theme) {
+                taps += 1;
+            }
+            let mut count = [0u8; 12];
+            let txt = fmt_u32(&mut count, taps);
+            f.label(230, 76, txt, theme.text, 2);
+            // Sweep the bar once every ~5 s off the tick counter.
+            let permille = (timer::ticks() % 500) * 2;
+            f.progress(Rect::new(12, 130, 456, 20), permille, &theme);
+            let quit = f.button(Rect::new(12, h as i32 - 60, 120, 48), "EXIT", &theme);
+            if let Some((x, y)) = f.touch() {
+                // Cursor: proves the coordinate map on glass.
+                f.surf.fill_rect(Rect::new(x - 3, y - 3, 7, 7), Color::MAGENTA);
+            }
+
+            // Flip: show what was just drawn, draw next into the other.
+            ltdc::set_framebuffer(drawing.base);
+            core::mem::swap(&mut drawing.base, &mut shown);
+            if quit {
+                break;
+            }
+            sched::sleep(3); // ~33 ms/frame; also outlives the vblank reload
+        }
+        ltdc::set_framebuffer(front);
+        kprintln!(
+            "gui: {taps} tap(s) counted: {}",
+            if taps > 0 { "PASS" } else { "ran; no taps seen" }
+        );
+    });
+
+    /// Format a u32 into `buf`, returning the used str (no_std, no fmt).
+    fn fmt_u32(buf: &mut [u8; 12], mut v: u32) -> &str {
+        let mut i = buf.len();
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        core::str::from_utf8(&buf[i..]).unwrap_or("?")
+    }
+
     thyra_kernel::command!("touch", "poll the FT5336: prints touches for 10 s", |_| {
         use thyra_drivers::ft5336;
         let mut bus = i2c4_up();
@@ -2351,7 +2462,13 @@ mod hw {
         );
     });
 
-    thyra_kernel::command!("lcd", "light the panel: DMA2D color bars + scan check", |_| {
+    /// Front framebuffer at the base of SDRAM, back buffer one
+    /// 256 KB slot up (a 480x272 RGB565 frame is 255 KB).
+    const FB_SLOT: usize = 0x4_0000;
+
+    /// SDRAM + panel up once; returns the front framebuffer address,
+    /// or None if the pixel PLL never locked.
+    fn lcd_up() -> Option<usize> {
         static UP: AtomicBool = AtomicBool::new(false);
         sdram_up();
         let fb = board::SDRAM.base;
@@ -2374,9 +2491,19 @@ mod hw {
             }
             if !ltdc::init_rgb565(&board::LTDC_PINS, board::LCD_DISP, &t, fb) {
                 UP.store(false, Ordering::Release);
-                return kprintln!("lcd: PLL3 never locked: FAIL");
+                return None;
             }
         }
+        Some(fb)
+    }
+
+    thyra_kernel::command!("lcd", "light the panel: DMA2D color bars + scan check", |_| {
+        let (w, h) = (board::LCD_WIDTH, board::LCD_HEIGHT);
+        let Some(fb) = lcd_up() else {
+            return kprintln!("lcd: PLL3 never locked: FAIL");
+        };
+        // The demo may have flipped to the back buffer; come home.
+        ltdc::set_framebuffer(fb);
         // Classic eight bars, painted by the blitter.
         const BARS: [u16; 8] = [
             0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,

@@ -19,3 +19,7 @@ Anyone redistributing this software, modified or unmodified, in source
 or binary form, must carry this NOTICE file with it. That is the
 attribution requirement, and it is the whole of what is asked in
 return.
+
+The 8x8 bitmap font embedded in gui/src/font.rs derives from Daniel
+Hepper's font8x8 (github.com/dhepper/font8x8), itself based on Marcel
+Sondaar's original; both released into the public domain.
