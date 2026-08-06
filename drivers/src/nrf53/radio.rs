@@ -23,6 +23,7 @@ const TASKS_DISABLE: usize = 0x010;
 const EVENTS_END: usize = 0x10C;
 const EVENTS_DISABLED: usize = 0x110;
 const CRCSTATUS: usize = 0x400;
+const STATE: usize = 0x550;
 const PACKETPTR: usize = 0x504;
 const FREQUENCY: usize = 0x508;
 const TXPOWER: usize = 0x50C;
@@ -62,6 +63,22 @@ impl Radio {
     }
     fn r(&self, off: usize) -> u32 {
         unsafe { read_volatile((self.base + off) as *const u32) }
+    }
+
+    /// Read back the key config registers, for verifying the running
+    /// setup without a debugger reset. Order: MODE, PCNF0, PCNF1,
+    /// BASE0, PREFIX0, CRCPOLY, TXPOWER, POWER.
+    pub fn dump_config(&self) -> [u32; 8] {
+        [
+            self.r(MODE),
+            self.r(PCNF0),
+            self.r(PCNF1),
+            self.r(BASE0),
+            self.r(PREFIX0),
+            self.r(CRCPOLY),
+            self.r(TXPOWER),
+            self.r(0xFFC),
+        ]
     }
 
     /// Bring up the radio: start HFXO for RF-grade timing and lock the
@@ -115,6 +132,32 @@ impl Radio {
             }
         }
         true
+    }
+
+    /// Diagnostic: transmit once and report the peak RADIO STATE seen
+    /// during the burst. States: 9 TXRU, 10 TXIDLE, 11 TX, 12 TXDISABLE.
+    /// Reaching 11 proves the transmitter actually keyed (RF generated).
+    pub fn tx_probe(&self, pdu: &[u8]) -> u32 {
+        self.w(FREQUENCY, 2);
+        self.w(DATAWHITEIV, 37);
+        self.w(PACKETPTR, pdu.as_ptr() as u32);
+        self.w(EVENTS_END, 0);
+        self.w(EVENTS_DISABLED, 0);
+        self.w(TASKS_TXEN, 1);
+        let mut peak = 0u32;
+        let mut spins = 0u32;
+        while self.r(EVENTS_DISABLED) == 0 {
+            let s = self.r(STATE);
+            if s > peak {
+                peak = s;
+            }
+            spins += 1;
+            if spins > 2_000_000 {
+                self.w(TASKS_DISABLE, 1);
+                break;
+            }
+        }
+        peak
     }
 
     /// Send an advertising PDU (header, length, payload) on all three

@@ -112,13 +112,12 @@ fn advertiser() {
     let mut pdu = [0u8; 39];
     let battery = 100u8; // placeholder; real fuel gauge is a later step
     let len = build_adv_pdu(&mut pdu, battery);
-    let (mut beats, mut tx_done) = (0u32, 0u32);
+    let mut beats = 0u32;
     loop {
-        tx_done += radio.advertise(&pdu[..len]);
+        radio.advertise(&pdu[..len]);
         beats += 1;
-        if beats % 100 == 0 {
-            // tx_done should be 3x beats if every channel keys.
-            thyra_kernel::kprintln!("net: {beats} bursts, {tx_done} TX completed (batt {battery}%)");
+        if beats % 300 == 0 {
+            thyra_kernel::kprintln!("net: advertising, {beats} bursts (batt {battery}%)");
         }
         thyra_kernel::sched::sleep_ms(100); // ~10 Hz advertising
     }

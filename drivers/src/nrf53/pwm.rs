@@ -26,10 +26,14 @@ const SEQ0_ENDDELAY: usize = PWM0 + 0x52C;
 const PSEL_OUT0: usize = PWM0 + 0x560;
 
 pub const TOP: u16 = 1000;
-/// Extra carrier periods each sequence value is held. The carrier is
-/// 1 kHz (1 ms), so ~24 periods keeps the output driven past a 20 ms
-/// colour-update tick with margin: continuous, flicker-free.
-const REFRESH_PERIODS: u32 = 24;
+/// Extra carrier periods each played value is held. The carrier is
+/// 1 kHz (1 ms per period), so this is roughly the hold time in ms.
+/// It must stay UNDER the caller's update interval: a fresh SEQSTART
+/// arriving while the previous sequence is still playing is dropped,
+/// which freezes the colour. Callers update ~every 20 ms, so 18
+/// periods (~19 ms) drives the pins almost continuously yet always
+/// finishes in time to latch the next colour.
+const REFRESH_PERIODS: u32 = 18;
 
 /// The sequence EasyDMA plays from; must live in RAM for the
 /// peripheral to reach it. Bit 15 of each entry selects polarity.

@@ -53,14 +53,19 @@
         button-1 { label = "BTN2"; gpios = "P1.13"; active-low; };
     };
 
-    /* nRF21540 RF front-end module: a PA/LNA between the SoC and the
-     * antenna. Its control pins gate the radio path, so nothing gets
-     * on the air until PDN powers it up and TX_EN keys the PA. All
-     * active high. The app core owns these GPIOs and holds the FEM in
-     * TX mode (we only advertise); DPPI-timed TX/RX switching is a
-     * later refinement. */
+    /* nRF21540 RF front-end (PA/LNA) between the SoC and the antenna.
+     * The FEM has no power-down GPIO on this board (it is hardware
+     * enabled); what firmware must set is the antenna-select line and
+     * TX_EN. ANT_SEL high is the setting that reaches the on-board
+     * antenna, verified on the air: with it low the transmit is dumped
+     * into the terminated port and nothing radiates, though the
+     * receiver still hears strong nearby traffic by coupling. The app
+     * core owns these GPIOs and holds the FEM in TX mode (we only
+     * advertise); DPPI-timed TX/RX switching is a later refinement.
+     * Pin labels are the board's own (P1.10 = SEL, P0.30 = TX_EN,
+     * P1.11 = RX_EN, P1.12 = MODE). */
     pins {
-        FEM_PDN = "P1.10";
+        FEM_ANT_SEL = "P1.10";
         FEM_TX_EN = "P0.30";
         FEM_RX_EN = "P1.11";
         FEM_MODE = "P1.12";
