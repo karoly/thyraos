@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="392" viewBox="0 0 720 392" role="img" aria-label="What cargo xtask test does for each kind of target">
+  <style>
+    .band { fill: #f4f4f4; fill-opacity: 0.55; }
+    .bandlabel { font: 11px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .body { fill: #ffffff; }
+    .title { font: 600 12px 'IBM Plex Sans', system-ui, sans-serif; fill: #161616; }
+    .sub { font: 9px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .edge { stroke: #a8a8a8; stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+    .chip { fill: #f4f4f4; stroke: #a8a8a8; stroke-width: 1; }
+    .chiptext { font: 9.5px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    @media (prefers-color-scheme: dark) {
+      .band { fill: #262626; }
+      .bandlabel { fill: #a8a8a8; }
+      .body { fill: #393939; }
+      .title { fill: #f4f4f4; }
+      .sub { fill: #a8a8a8; }
+      .edge { stroke: #6f6f6f; }
+      .chip { fill: #262626; stroke: #6f6f6f; }
+      .chiptext { fill: #a8a8a8; }
+    }
+  </style>
+
+  <rect class="band" x="120" y="16"  width="584" height="56"/>
+  <rect class="band" x="120" y="112" width="584" height="64"/>
+  <rect class="band" x="120" y="216" width="584" height="64"/>
+  <rect class="band" x="120" y="320" width="584" height="56"/>
+  <text class="bandlabel" x="16" y="48">one command</text>
+  <text class="bandlabel" x="16" y="148">reach the target</text>
+  <text class="bandlabel" x="16" y="252">run and read</text>
+  <text class="bandlabel" x="16" y="352">verdict</text>
+
+  <g>
+    <rect class="body" x="290" y="26" width="170" height="36" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="290" y="26" width="5" height="36" fill="#0f62fe"/>
+    <text class="title" x="306" y="48">cargo xtask test all</text>
+  </g>
+
+  <g>
+    <rect class="body" x="140" y="124" width="164" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="140" y="124" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="156" y="142">QEMU</text>
+    <text class="sub" x="156" y="156">boot headless, read stdout</text>
+  </g>
+  <g>
+    <rect class="body" x="328" y="124" width="164" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="328" y="124" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="344" y="142">probe-flashed board</text>
+    <text class="sub" x="344" y="156">J-Link or file copy, then tail</text>
+  </g>
+  <g>
+    <rect class="body" x="516" y="124" width="164" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="516" y="124" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="532" y="142">U-Boot board</text>
+    <text class="sub" x="532" y="156">Y-modem into DRAM, then go</text>
+  </g>
+
+  <g>
+    <rect class="body" x="140" y="228" width="164" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="140" y="228" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="156" y="246">71 cases at boot</text>
+    <text class="sub" x="156" y="260">TEST, MEASURE, SUITE lines</text>
+  </g>
+  <g>
+    <rect class="body" x="328" y="228" width="164" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="328" y="228" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="344" y="246">merge repeated runs</text>
+    <text class="sub" x="344" y="260">stable ids survive a lossy line</text>
+  </g>
+  <g>
+    <rect class="body" x="516" y="228" width="164" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="516" y="228" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="532" y="246">hex fail mask</text>
+    <text class="sub" x="532" y="260">one short line beats sixty</text>
+  </g>
+
+  <g>
+    <rect class="body" x="188" y="330" width="150" height="36" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="188" y="330" width="5" height="36" fill="#24a148"/>
+    <text class="title" x="204" y="352">PASS 71/71</text>
+  </g>
+  <g>
+    <rect class="body" x="368" y="330" width="150" height="36" stroke="#a8a8a8" stroke-width="1.5"/>
+    <rect x="368" y="330" width="5" height="36" fill="#a8a8a8"/>
+    <text class="title" x="384" y="352">SKIP, board absent</text>
+  </g>
+  <g>
+    <rect class="body" x="548" y="330" width="132" height="36" stroke="#da1e28" stroke-width="1.5"/>
+    <rect x="548" y="330" width="5" height="36" fill="#da1e28"/>
+    <text class="title" x="564" y="352">FAIL, with ids</text>
+  </g>
+
+  <path class="edge" d="M330 62 L222 62 L222 124"/>
+  <path class="edge" d="M375 62 L375 124"/>
+  <path class="edge" d="M420 62 L598 62 L598 124"/>
+  <path class="edge" d="M222 164 L222 228"/>
+  <path class="edge" d="M410 164 L410 228"/>
+  <path class="edge" d="M598 164 L598 228"/>
+  <path class="edge" d="M222 268 L222 330"/>
+  <path class="edge" d="M410 268 L410 330"/>
+  <path class="edge" d="M598 268 L598 330"/>
+
+  <rect class="chip" x="336" y="192" width="148" height="16"/>
+  <text class="chiptext" x="343" y="204">the exit code reflects the matrix</text>
+</svg>

@@ -1,7 +1,14 @@
 # The OS itself
 
-How ThyraOS is put together: the kernel/arch/board layering, the
+How ThyraOS is put together: the kernel, arch and board layering, the
 boot contract, multi-core control, and what porting actually costs.
+
+![How the crates layer](diagrams/architecture.svg)
+
+Dependency runs downward in that picture. The kernel never depends on a
+driver, a board or an architecture; it receives what it needs through
+`BootInfo`, which each image fills in. That is the rule that keeps one
+kernel source running on four instruction sets.
 
 ## Architecture notes
 
@@ -46,22 +53,23 @@ boot contract, multi-core control, and what porting actually costs.
 
 ## Boards and the device tree
 
-Hardware is described **once, as data**: EVERY board has a `board.dts`
-as the single source of its wiring, compiled by `dtc/` from the board crate's
-`build.rs` into named consts, and also into a real DTB the platform
-hands the kernel, so `/dt` shows the same tree the build consumed. A
-typo'd tree fails the build, never the boot. Even the owned-device
-layer is generated: the tree names its driver family
-(`thyra,driver-family`) and `take_led`/`take_button` come out of the
-compiler with identical single-ownership semantics on every board, so
-a dts board crate is two lines (`#![no_std]` and
-`thyra_hal::board_from_dts!()`, its build.rs one call to
-`thyra_dtc::build_board()`) unless the board has something genuinely
-unique to add (a composed constant, say). Pin
-dialects: STM32 letter banks (`PB10.7`), numeric ports (`P3.6`,
-`P1.5.2`), and flat GPIO indices (`G62`, the RTD16xx style). The Duo S
-and T3 trees were migrated blind from their hand-written consts and
-await hardware re-verification.
+Hardware is described **once, as data**. Every board has a `board.dts`
+as the single source of its wiring, compiled by `dtc/` into named
+constants and also into a real device tree blob that the image carries,
+so the shell's `/dt` shows the same tree the build consumed. A tree
+with a typo in it fails the build rather than the boot.
+
+![How board.dts becomes constants and a blob](diagrams/board-as-data.svg)
+
+Even the owned-device layer is generated. The tree names its driver
+family (`thyra,driver-family`), and `take_led` and `take_button` come
+out of the compiler with identical single-ownership semantics on every
+board, so a board contributes no Rust at all unless it has something
+genuinely unique to add. Three pin dialects are understood: STM32
+letter banks (`PB10.7`), numeric ports (`P3.6`, `P1.5.2`), and flat
+GPIO indices (`G62`, the RTD16xx style). The Duo S and T3 trees were
+migrated from hand-written constants without the board in hand and
+still await hardware re-verification.
 
 - `hal::dt` is the vendor-neutral vocabulary: `UartNode`, `PinRef`
   (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with
@@ -70,16 +78,21 @@ await hardware re-verification.
   `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)`: the
   names the datasheet uses. A future SoC adds its own dialect (e.g. flat
   `gpio(17)` for the RTD1619B); all produce the same neutral `PinRef`.
-- `bsp/<name>/board` is the board: device-tree consts (`CONSOLE`,
-  `SHARED_SRAM` + layout offsets) and device tables named by
-  **silkscreen label** (`LED_NAMES = ["LD6", "LD7"]`), never by colour
-  (which no one can verify from code), plus **owned device singletons**:
-  `take_led(i) -> Option<Led>` enforces single ownership, and the
-  returned types are behavioral (`Led::toggle()` knows its polarity,
-  `Button::wait_press()` hides the whole EXTI → NVIC → semaphore chain).
-- On Cortex-A targets the plan is to parse the bootloader's flattened
-  device tree (`BootInfo::dtb`) into the *same* nodes at runtime, so
-  drivers never know where a node came from.
+- The generated board module carries the device-tree constants
+  (`CONSOLE`, `SHARED_SRAM` and its layout offsets) and device tables
+  named by **silkscreen label** (`LED_NAMES = ["LD6", "LD7"]`), never by
+  colour, which no one can verify from code. It also carries **owned
+  device singletons**: `take_led(i) -> Option<Led>` enforces single
+  ownership, and the returned types are behavioural, so `Led::toggle()`
+  knows its own polarity and `Button::wait_press()` hides the whole
+  EXTI to NVIC to semaphore chain.
+- On Cortex-A targets the intention is to parse the bootloader's
+  flattened device tree (`BootInfo::dtb`) into the *same* nodes at
+  runtime, so a driver never knows where a node came from. This is not
+  done yet. Note that the Duo S cannot supply one anyway, because
+  U-Boot's `go` calls the image as `entry(argc, argv)` rather than with
+  a device tree pointer; a real one has to be fetched from U-Boot's
+  `fdtcontroladdr`.
 
 ### Which board is used, and adding a new one
 
@@ -128,9 +141,9 @@ tree, and the console core can do to a peer what it can do to itself:
 ## Porting notes (what a new vendor actually costs)
 
 The XMC4700 port needed **zero kernel changes**: a driver family
-(`drivers/src/xmc4`: SCU, GPIO/IOCR, USIC-UART), a board crate, a
-platform crate, plus one NVIC-table size bump. What it *did* teach, all
-now encoded in the tree:
+(`drivers/src/xmc4`: SCU, GPIO/IOCR, USIC-UART), a `board.dts`, an
+image crate, and one NVIC-table size bump. What it did teach is all now
+encoded in the tree:
 
 - **Never trust remembered register maps.** The first attempt had the SCU
   clock-gate register at the wrong offset and the USIC block uniformly 8

@@ -30,6 +30,8 @@ line survives a lossy console far better than sixty long ones (the
 DISCO's onboard ST-LINK VCP drops bytes; results merge across repeated
 runs keyed by stable test id).
 
+![What the harness does per target](diagrams/test-harness.svg)
+
 `cargo xtask test [target|all]` runs the whole matrix in one command:
 QEMU targets boot headless, probe-flashed boards are flashed and
 driven over their console, and U-Boot boards are chainloaded over

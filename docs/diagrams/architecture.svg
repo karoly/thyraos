@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="428" viewBox="0 0 720 428" role="img" aria-label="ThyraOS crate layering, from application down to silicon">
+  <style>
+    .band { fill: #f4f4f4; fill-opacity: 0.55; }
+    .bandlabel { font: 11px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .body { fill: #ffffff; }
+    .title { font: 600 12px 'IBM Plex Sans', system-ui, sans-serif; fill: #161616; }
+    .sub { font: 9px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .edge { stroke: #a8a8a8; stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+    @media (prefers-color-scheme: dark) {
+      .band { fill: #262626; }
+      .bandlabel { fill: #a8a8a8; }
+      .body { fill: #393939; }
+      .title { fill: #f4f4f4; }
+      .sub { fill: #a8a8a8; }
+      .edge { stroke: #6f6f6f; }
+    }
+  </style>
+
+  <rect class="band" x="96" y="16"  width="608" height="64"/>
+  <rect class="band" x="96" y="104" width="608" height="64"/>
+  <rect class="band" x="96" y="192" width="608" height="64"/>
+  <rect class="band" x="96" y="280" width="608" height="64"/>
+  <rect class="band" x="96" y="368" width="608" height="44"/>
+  <text class="bandlabel" x="16" y="52">application</text>
+  <text class="bandlabel" x="16" y="140">portable kernel</text>
+  <text class="bandlabel" x="16" y="228">portability</text>
+  <text class="bandlabel" x="16" y="316">hardware</text>
+  <text class="bandlabel" x="16" y="394">tooling</text>
+
+  <!-- application band -->
+  <g>
+    <rect class="body" x="120" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="120" y="28" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="136" y="46">application/</text>
+    <text class="sub" x="136" y="60">your tasks</text>
+  </g>
+  <g>
+    <rect class="body" x="294" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="294" y="28" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="310" y="46">examples/</text>
+    <text class="sub" x="310" y="60">demos, validation suite</text>
+  </g>
+  <g>
+    <rect class="body" x="468" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="468" y="28" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="484" y="46">api/</text>
+    <text class="sub" x="484" y="60">loadable-app ABI</text>
+  </g>
+
+  <!-- kernel band -->
+  <g>
+    <rect class="body" x="120" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="120" y="116" width="5" height="40" fill="#0f62fe"/>
+    <text class="title" x="136" y="134">kernel/</text>
+    <text class="sub" x="136" y="148">scheduler, sync, IPC</text>
+  </g>
+  <g>
+    <rect class="body" x="294" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="294" y="116" width="5" height="40" fill="#0f62fe"/>
+    <text class="title" x="310" y="134">macros/</text>
+    <text class="sub" x="310" y="148">#[task] registration</text>
+  </g>
+  <g>
+    <rect class="body" x="468" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="468" y="116" width="5" height="40" fill="#0f62fe"/>
+    <text class="title" x="484" y="134">fs/ fdt/</text>
+    <text class="sub" x="484" y="148">FAT reader, DTB reader</text>
+  </g>
+
+  <!-- portability band -->
+  <g>
+    <rect class="body" x="120" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="120" y="204" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="136" y="222">hal/</text>
+    <text class="sub" x="136" y="236">traits, dt vocabulary</text>
+  </g>
+  <g>
+    <rect class="body" x="294" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="294" y="204" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="310" y="222">arch/*</text>
+    <text class="sub" x="310" y="236">boot, vectors, switch</text>
+  </g>
+  <g>
+    <rect class="body" x="468" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="468" y="204" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="484" y="222">drivers/</text>
+    <text class="sub" x="484" y="236">vendor families</text>
+  </g>
+
+  <!-- hardware band -->
+  <g>
+    <rect class="body" x="120" y="292" width="150" height="40" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="120" y="292" width="5" height="40" fill="#24a148"/>
+    <text class="title" x="136" y="310">bsp/&lt;board&gt;/board.dts</text>
+    <text class="sub" x="136" y="324">hardware as data</text>
+  </g>
+  <g>
+    <rect class="body" x="294" y="292" width="150" height="40" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="294" y="292" width="5" height="40" fill="#24a148"/>
+    <text class="title" x="310" y="310">bsp/current/</text>
+    <text class="sub" x="310" y="324">board selection facade</text>
+  </g>
+  <g>
+    <rect class="body" x="468" y="292" width="150" height="40" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="468" y="292" width="5" height="40" fill="#24a148"/>
+    <text class="title" x="484" y="310">bsp/&lt;board&gt;/&lt;core&gt;/</text>
+    <text class="sub" x="484" y="324">image crate, boot policy</text>
+  </g>
+
+  <!-- tooling band -->
+  <g>
+    <rect class="body" x="120" y="376" width="150" height="28" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="120" y="376" width="5" height="28" fill="#ff832b"/>
+    <text class="title" x="136" y="394">xtask/</text>
+  </g>
+  <g>
+    <rect class="body" x="294" y="376" width="150" height="28" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="294" y="376" width="5" height="28" fill="#ff832b"/>
+    <text class="title" x="310" y="394">dtc/</text>
+  </g>
+
+  <path class="edge" d="M195 68 L195 116"/>
+  <path class="edge" d="M369 68 L369 116"/>
+  <path class="edge" d="M543 68 L543 116"/>
+  <path class="edge" d="M195 156 L195 204"/>
+  <path class="edge" d="M369 156 L369 204"/>
+  <path class="edge" d="M543 156 L543 204"/>
+  <path class="edge" d="M195 244 L195 292"/>
+  <path class="edge" d="M369 244 L369 292"/>
+  <path class="edge" d="M543 244 L543 292"/>
+  <path class="edge" d="M195 332 L195 376"/>
+  <path class="edge" d="M369 332 L369 376"/>
+</svg>

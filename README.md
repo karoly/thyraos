@@ -1,31 +1,30 @@
 # ThyraOS
 
-A real-time operating system written from scratch in Rust: no external
-dependencies, not even in the proc macros. One portable kernel core
-runs on four architectures (ARMv7E-M, ARMv7-A, ARMv8-A, RISC-V), and
-every feature is proven on silicon through a shell command and a
-66-case validation suite before it counts as done.
+A real-time operating system written from scratch in Rust, with no
+external dependencies, not even in the proc macros. One portable kernel
+core runs on four architectures (ARMv7E-M, ARMv7-A, ARMv8-A, RISC-V),
+and every feature is proven on silicon through a shell command and a
+71-case validation suite before it counts as done.
 
 | target | arch | status |
 | --- | --- | --- |
-| QEMU `virt` ×2 | aarch64, riscv64 | all features; regression targets in the automated suite matrix |
-| STM32H745I-DISCO | ARMv7E-M (M7+M4) | primary target: 400 MHz dual-core AMP, full driver wave, FAT filesystem on eMMC, loadable apps, suite green |
-| XMC4700 Relax Kit | ARMv7E-M (M4) | second MCU vendor: 144 MHz PLL, driver bench, microSD (read-only), clock self-measured against its 32 kHz crystal, suite green |
-| PICO-PI-IMX7 (i.MX7D) | ARMv7-A (2×A7 + M4) | first A-profile port: U-Boot chainload, caches + PMU measurement, suite 66/66 at 4 µs context switch; the M4 runs its own kernel instance from DDR under A7 lifecycle control (240 MHz, measured) |
-| Milk-V Duo S | RISC-V (T-Head C906) | first RISC-V silicon: boots to the shell over UART0; not yet in the automated matrix |
-| XpressReal T3 (RTD1619B, 4×A55) | ARMv8-A | EL2 boot with own MMU, GICv3, drivers, MMU stack guards, and **SMP**: one kernel scheduling all four cores; suite 66/66 |
+| QEMU `virt`, two of them | aarch64, riscv64 | all features; the regression targets in the automated suite matrix. 71/71 |
+| STM32H745I-DISCO | ARMv7E-M (M7 + M4) | primary target: 400 MHz dual-core AMP, full driver wave, FAT filesystem on eMMC, loadable apps. 71/71 |
+| XMC4700 Relax Kit | ARMv7E-M (M4) | second MCU vendor: 144 MHz PLL, driver bench, microSD read-only, clock self-measured against its 32 kHz crystal. 71/71 |
+| PICO-PI-IMX7 (i.MX7D) | ARMv7-A (2 × A7 + M4) | first A-profile port: U-Boot chainload, caches and PMU measurement, 3.3 µs context switch. The M4 runs its own kernel instance from DDR under A7 lifecycle control. 71/71 |
+| Milk-V Duo S | RISC-V (T-Head C906) | first RISC-V silicon: shell over UART0, chainloaded into DRAM by U-Boot. 71/71 |
+| XpressReal T3 (RTD1619B) | ARMv8-A, 4 × A55 | EL2 boot with its own MMU, GICv3, MMU stack guards, and **SMP**: one kernel scheduling all four cores. 71/71 |
 
 Highlights: preemptive fixed-priority scheduling with priority
-inheritance; AMP with typed cross-core channels, a boot gate, remote
-spawn and kill; loadable applications behind a versioned ABI
-table (programs on disk are shell commands); a from-scratch FAT16/32
-reader; MPU stack guards with per-thread fault recovery; and a
-certification-style validation suite with hard timing fences, run on
-the whole board matrix by one command.
+inheritance; SMP on four cores and AMP with typed cross-core channels,
+a boot gate, remote spawn and kill; loadable applications behind a
+versioned ABI table, so a program on disk is a shell command; a
+from-scratch FAT16/32 reader; stack guards with per-thread fault
+recovery on both the MPU and the MMU; and a certification-style
+validation suite with hard timing fences, run across the whole board
+matrix by one command.
 
 ## Quick start
-
-Rust via rustup (targets auto-install) and QEMU.
 
 ```sh
 cargo xtask run aarch64 --example shell   # boot in QEMU (ctrl-a x quits)
@@ -35,18 +34,60 @@ cargo xtask run pico --example suite      # i.MX7: chainload via U-Boot Y-modem
 cargo xtask test all                      # the validation matrix, one command
 ```
 
-Your application lives in `application/` (ships as a hello template);
-`--example NAME` swaps in a demo. Consoles: DISCO 460800, XMC and pico
-115200.
+Your application lives in `application/`, which ships as a hello
+template. Passing `--example NAME` swaps in a demo instead.
+
+### What you need installed
+
+| for | tool | notes |
+| --- | --- | --- |
+| everything | Rust via rustup | cross targets install themselves on first build |
+| QEMU targets | `qemu-system-aarch64`, `qemu-system-riscv64` | no board required |
+| STM32H745I-DISCO | nothing beyond a USB cable | it enumerates as a mass-storage drive and is flashed by file copy |
+| XMC4700 | SEGGER J-Link tools, or probe-rs | the harness tries `JLinkExe` first, then `probe-rs` |
+| i.MX7, Duo S, T3 | a 3.3 V USB-TTL serial adapter | the image is streamed into DRAM over Y-modem, so nothing is written to storage |
+
+Console speeds are 460800 on the DISCO and the T3, and 115200 on the
+XMC, the i.MX7 and the Duo S. The harness knows them; you need them
+only when attaching a terminal by hand.
+
+## What ThyraOS is, and what it is not
+
+It is a statically allocated real-time kernel for systems where you own
+the whole machine. There is **no heap**: every thread, stack, queue and
+buffer is a `static` sized at compile time, so there is nothing to
+fragment and no allocation that can fail at an awkward moment. There is
+no virtual memory and no process isolation; loadable applications share
+the kernel's address space and are contained by stack guards and the
+ABI table rather than by hardware separation. It is not POSIX and does
+not aim to be.
+
+The limits are fixed at compile time and are deliberately small:
+
+| limit | value | where |
+| --- | --- | --- |
+| threads per image | 16, including one idle thread per core | `sched::MAX_THREADS` |
+| cores per kernel | 4 | `sched::MAX_CORES` |
+| priorities | 0 to 255, lower is more urgent; 255 is the idle priority | `sched::IDLE_PRIO` |
+| loaded applications | 2 at once | `loader::MAX_APPS` |
+| scheduler tick | 100 Hz | `kernel::timer` |
+
+Thread-table size is not free: `pick` walks a ready bitmask rather than
+the whole table precisely because it once was. See
+[docs/testing.md](docs/testing.md) for the measurements.
 
 ## Layout
 
-`kernel/` portable core · `arch/*` boot/vectors/switch per ISA ·
-`hal/` traits + device-tree vocabulary · `bsp/<board>/` board.dts + image
-crates (`bsp/current` compiles the selected tree) · `drivers/` vendor driver families · `fs/` `fdt/` `dtc/`
-filesystem and device-tree tooling · `examples/` demo suite +
-validation suite · `api/` the application ABI · `xtask/` build/flash/
-test automation.
+`kernel/` is the portable core. `arch/*` supplies boot, vectors and the
+context switch per instruction set. `hal/` holds the traits and the
+device-tree vocabulary. `bsp/<board>/` is a `board.dts` plus one image
+crate per core, with `bsp/current` compiling whichever board is
+selected. `drivers/` holds vendor driver families, `fs/`, `fdt/` and
+`dtc/` the filesystem and device-tree tooling, `examples/` the demos and
+the validation suite, `api/` the application ABI, and `xtask/` the
+build, flash and test automation.
+
+![How the crates layer](docs/diagrams/architecture.svg)
 
 ## Documentation
 
@@ -61,5 +102,14 @@ test automation.
 - [Test methodology and results](docs/testing.md): the validation
   suite, the harness, measured metrics with hard bounds per target.
 - [Tips and tricks](docs/tips.md): what the silicon taught us.
-- [ROADMAP.md](ROADMAP.md): the forward plan; per-board notes in each
-  `bsp/<name>/README.md`.
+- [ROADMAP.md](ROADMAP.md): the forward plan, with per-board notes in
+  each `bsp/<name>/README.md`.
+- [Writing style](docs/writing-style.md) and
+  [diagram style](docs/diagram-style.md): the rules every document and
+  diagram here follows.
+
+## Licence
+
+This repository does not carry a licence file yet, which means no
+permission to use, copy or modify it has been granted. If you intend
+others to use it, add one.

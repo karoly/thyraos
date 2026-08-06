@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="340" viewBox="0 0 720 340" role="img" aria-label="How board.dts becomes constants and a device tree blob inside the image">
+  <style>
+    .band { fill: #f4f4f4; fill-opacity: 0.55; }
+    .bandlabel { font: 11px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .body { fill: #ffffff; }
+    .title { font: 600 12px 'IBM Plex Sans', system-ui, sans-serif; fill: #161616; }
+    .sub { font: 9px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .edge { stroke: #a8a8a8; stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+    .chip { fill: #f4f4f4; stroke: #a8a8a8; stroke-width: 1; }
+    .chiptext { font: 9.5px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    @media (prefers-color-scheme: dark) {
+      .band { fill: #262626; }
+      .bandlabel { fill: #a8a8a8; }
+      .body { fill: #393939; }
+      .title { fill: #f4f4f4; }
+      .sub { fill: #a8a8a8; }
+      .edge { stroke: #6f6f6f; }
+      .chip { fill: #262626; stroke: #6f6f6f; }
+      .chiptext { fill: #a8a8a8; }
+    }
+  </style>
+
+  <rect class="band" x="120" y="16"  width="584" height="64"/>
+  <rect class="band" x="120" y="120" width="584" height="64"/>
+  <rect class="band" x="120" y="224" width="584" height="64"/>
+  <text class="bandlabel" x="16" y="52">written by hand</text>
+  <text class="bandlabel" x="16" y="156">generated at build time</text>
+  <text class="bandlabel" x="16" y="260">visible at run time</text>
+
+  <g>
+    <rect class="body" x="290" y="28" width="170" height="40" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="290" y="28" width="5" height="40" fill="#24a148"/>
+    <text class="title" x="306" y="46">board.dts</text>
+    <text class="sub" x="306" y="60">one file, the only hardware fact</text>
+  </g>
+
+  <g>
+    <rect class="body" x="160" y="132" width="170" height="40" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="160" y="132" width="5" height="40" fill="#0f62fe"/>
+    <text class="title" x="176" y="150">Rust constants</text>
+    <text class="sub" x="176" y="164">no runtime parsing</text>
+  </g>
+  <g>
+    <rect class="body" x="420" y="132" width="170" height="40" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="420" y="132" width="5" height="40" fill="#0f62fe"/>
+    <text class="title" x="436" y="150">device tree blob</text>
+    <text class="sub" x="436" y="164">shipped inside the image</text>
+  </g>
+
+  <g>
+    <rect class="body" x="160" y="236" width="170" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="160" y="236" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="176" y="254">drivers and tasks</text>
+    <text class="sub" x="176" y="268">take_led, CONSOLE, cpus</text>
+  </g>
+  <g>
+    <rect class="body" x="420" y="236" width="170" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="420" y="236" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="436" y="254">/dt in the shell</text>
+    <text class="sub" x="436" y="268">walk what the build consumed</text>
+  </g>
+
+  <path class="edge" d="M330 68 L245 68 L245 132"/>
+  <path class="edge" d="M420 68 L505 68 L505 132"/>
+  <path class="edge" d="M245 172 L245 236"/>
+  <path class="edge" d="M505 172 L505 236"/>
+
+  <rect class="chip" x="196" y="92" width="98" height="16"/>
+  <text class="chiptext" x="203" y="104">thyra-dtc compiles</text>
+  <rect class="chip" x="456" y="92" width="98" height="16"/>
+  <text class="chiptext" x="463" y="104">thyra-dtc compiles</text>
+
+  <rect class="chip" x="196" y="196" width="98" height="16"/>
+  <text class="chiptext" x="203" y="208">typed, greppable</text>
+  <rect class="chip" x="456" y="196" width="98" height="16"/>
+  <text class="chiptext" x="463" y="208">same tree, no drift</text>
+
+  <text class="sub" x="120" y="312">A typo fails the build rather than the boot, and the two outputs cannot disagree because they come from one source.</text>
+</svg>
