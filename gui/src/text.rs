@@ -46,6 +46,7 @@ pub struct TextRenderer {
     slots: [Slot; SLOTS],
     cache_top: u32,
     outline: OutlineScratch,
+    rasterized: u32,
 }
 
 impl TextRenderer {
@@ -65,7 +66,16 @@ impl TextRenderer {
             }; SLOTS],
             cache_top: 0,
             outline: OutlineScratch::new(),
+            rasterized: 0,
         }
+    }
+
+    /// How many glyph rasterizations have happened, ever. A UI that
+    /// redraws the same strings should see this stop growing after
+    /// the first frame; growth per frame means the cache thrashes,
+    /// which at soft-float rasterization cost IS the frame budget.
+    pub fn raster_count(&self) -> u32 {
+        self.rasterized
     }
 
     /// Draw `text` with the baseline at (x, y); returns the pen
@@ -133,6 +143,7 @@ impl TextRenderer {
             }
         }
         let (x0, y0, x1, y1) = font.bbox(glyph)?;
+        self.rasterized = self.rasterized.wrapping_add(1);
         let scale = px as f32 / font.units_per_em as f32;
         // Pixel-space box, one pixel of slack each side for AA spill.
         let bx0 = floorf(x0 as f32 * scale) as i32 - 1;

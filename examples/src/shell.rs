@@ -2410,7 +2410,6 @@ mod hw {
                 Ok(_) => None,
                 Err(e) => return kprintln!("gui: touch bus error {e:?}"),
             };
-
             let mut f = state.frame_with_font(&mut drawing, touch, &mut renderer, font);
             f.surf.fill_rect(Rect::new(0, 0, w, h), theme.background);
             f.label(12, 2, "IBM Plex Sans", 26, theme.accent);
