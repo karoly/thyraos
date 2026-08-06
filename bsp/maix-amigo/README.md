@@ -38,16 +38,20 @@ flash, so the stock MaixPy firmware survives and iteration is fast.
 python3 -m kflash -p /dev/cu.usbserial-<second> -b 115200 -s target/maix-amigo.bin
 ```
 
-**BLOCKED: ISP entry.** kflash's DTR/RTS toggling resets the K210
-(MaixPy re-prints its banner) but does not put it into ISP mode. None
-of kflash's board profiles work: `dan`, `bit`, `bit_mic`, `kd233`,
-`goE`, `goD`, `maixduino`, `trainer` all fail at "Greeting fail", as
-does auto-detection, on both serial ports.
+**The second serial port must be open** for ISP entry to work. With
+`/dev/cu.usbserial-100` (the first of the two) held open by any
+process, kflash reports "Automatically detected goE/kd233/bit_mic" and
+downloads immediately. Without it, every board profile fails at
+"Greeting fail" and auto-detection fails too, though the K210 does
+still reset: MaixPy re-prints its banner. The DTR and RTS states on
+the held port are almost irrelevant; three of four combinations work.
 
-The Amigo is not among kflash's known boards, so its ISP pin is wired
-differently. What has not been tried: holding a BOOT button across a
-reset, and driving the modem-control lines of the first port while
-flashing over the second.
+So a load is two commands:
+
+```sh
+python3 -c "import serial,time; serial.Serial('/dev/cu.usbserial-100',115200); time.sleep(40)" &
+python3 -m kflash -p /dev/cu.usbserial-101 -b 115200 -s target/maix-amigo.bin
+```
 
 ## Status
 
@@ -55,7 +59,8 @@ flashing over the second.
 - [x] `m-mode` feature in `arch/riscv64`: machine CSRs in boot, trap
       and switch assembly, selected by an `MMODE` assembler symbol
 - [x] hart 1 parked at boot, since no SBI released a single hart
-- [ ] **loading the image: blocked on ISP entry**
+- [x] loading into SRAM via kflash, MaixPy left intact
+- [x] **first boot: banner out of UARTHS on hardware**
 - [ ] machine-mode timer via CLINT `mtimecmp` (no SBI to call)
 - [ ] trap dispatch on `mcause`, PLIC through M-mode `mie.MEIE`
 - [ ] scheduler, then the validation suite
