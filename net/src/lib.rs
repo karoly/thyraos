@@ -20,7 +20,7 @@ use thyra_hal::EthDevice;
 pub type Ip = [u8; 4];
 
 pub const RX_LEN: usize = 1600;
-pub const TX_LEN: usize = 700;
+pub const TX_LEN: usize = 1600; // full frames: the speedtest floods 1400-byte payloads
 
 const BCAST_MAC: [u8; 6] = [0xFF; 6];
 pub const BCAST_IP: Ip = [255, 255, 255, 255];
@@ -456,7 +456,7 @@ impl<D: EthDevice> Netif<D> {
 
     /// UDP with checksum 0 (legitimate over IPv4) to keep frames easy
     /// to assemble.
-    fn send_udp(&mut self, dst: Ip, dst_port: u16, src_port: u16, payload: &[u8]) -> bool {
+    pub fn send_udp(&mut self, dst: Ip, dst_port: u16, src_port: u16, payload: &[u8]) -> bool {
         if payload.len() > TX_LEN - 42 {
             return false;
         }
@@ -795,6 +795,54 @@ impl<D: EthDevice> Netif<D> {
         self.dev.send(&self.tx[..total])
     }
 
+    /// Passive open: wait for a SYN to `port`, answer it, return the
+    /// connection once the peer's ACK lands. If that ACK carried data
+    /// it is dropped here; TCP's retransmit covers it.
+    pub fn tcp_accept(&mut self, port: u16, timeout_ms: u32) -> Result<TcpConn, &'static str> {
+        let deadline = self.deadline(timeout_ms);
+        loop {
+            if !self.before(deadline) {
+                return Err("no connection");
+            }
+            let Some(p) = self.poll() else {
+                self.nap();
+                continue;
+            };
+            if p.proto != 6 || p.dst_port != port || p.tcp_flags & (SYN | ACK) != SYN {
+                continue;
+            }
+            let dmac = self.resolve_mac(p.src_ip).ok_or("ARP failed")?;
+            self.salt = self.salt.wrapping_mul(1664525).wrapping_add(1013904223);
+            let mut c = TcpConn {
+                dst: p.src_ip,
+                dmac,
+                sport: port,
+                dport: p.src_port,
+                snd_nxt: self.salt,
+                rcv_nxt: p.tcp_seq.wrapping_add(1),
+            };
+            self.tcp_seg(&mut c, SYN | ACK, &[], true);
+            let hs = self.deadline(3000);
+            while self.before(hs) {
+                let Some(q) = self.poll() else {
+                    self.nap();
+                    continue;
+                };
+                if !self.tcp_matches(&c, &q) {
+                    continue;
+                }
+                if q.tcp_flags & RST != 0 {
+                    return Err("RST in handshake");
+                }
+                if q.tcp_flags & ACK != 0 && q.tcp_ack == c.snd_nxt.wrapping_add(1) {
+                    c.snd_nxt = c.snd_nxt.wrapping_add(1);
+                    return Ok(c);
+                }
+            }
+            return Err("handshake ACK lost");
+        }
+    }
+
     /// Three-way handshake; `snd_nxt`/`rcv_nxt` are live afterwards.
     pub fn tcp_connect(&mut self, dst: Ip, dport: u16) -> Result<TcpConn, &'static str> {
         let dmac = self.resolve_mac(dst).ok_or("ARP failed")?;
@@ -909,7 +957,7 @@ pub const RST: u8 = 0x04;
 pub const PSH: u8 = 0x08;
 pub const ACK: u8 = 0x10;
 
-const TCP_WIN: u16 = 2920;
+const TCP_WIN: u16 = 8760; // six MSS: deep enough to stream, shallow enough for the 8-deep RX ring
 
 pub struct TcpConn {
     dst: Ip,

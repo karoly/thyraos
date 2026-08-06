@@ -32,7 +32,7 @@ use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpStep};
 /// asserts 2 KiB headroom).
 ///
 ///   +0x8000  RX frame scratch (1600 B)
-///   +0x8700  TX frame scratch (700 B)
+///   +0x8700  TX frame scratch (1600 B)
 ///   +0xA000  netd task stack  (8 KiB)
 ///
 /// The scratch refs are created exactly once, in `link_up`.
@@ -346,6 +346,192 @@ thyra_kernel::command!("http", "http <host>[/path]: GET a page, print the body",
         if printed < total { " (print capped at 4 KiB)" } else { "" },
         if fin { "closed cleanly: PASS" } else { "no FIN: FAIL" }
     );
+});
+
+// ---- speedtest --------------------------------------------------------------
+// UDP throughput against tools/speedtest-peer.py: 3 s of upload blast
+// (the peer counts), then 3 s of download flood (we count, the peer
+// reports what it sent). Fixed ports: control 9900, upload sink 9901
+// on the peer, download data to our 9902.
+
+const SPEED_CTL_PORT: u16 = 9900;
+const SPEED_SINK_PORT: u16 = 9901;
+const SPEED_DATA_PORT: u16 = 9902;
+const SPEED_TCP_PORT: u16 = 9904;
+const SPEED_MS: u32 = 3000;
+const SPEED_PAYLOAD: usize = 1400;
+
+/// Leading unsigned decimal in `b`, with the rest of the slice.
+fn take_u32(b: &[u8]) -> (u32, &[u8]) {
+    let mut v = 0u32;
+    let mut i = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        v = v.wrapping_mul(10).wrapping_add((b[i] - b'0') as u32);
+        i += 1;
+    }
+    while i < b.len() && b[i] == b' ' {
+        i += 1;
+    }
+    (v, &b[i..])
+}
+
+/// One control request to the peer; returns up to 63 payload bytes of
+/// the first reply starting with `want`.
+fn speed_ctl(
+    n: &mut Netif<eth::Eth>,
+    peer: thyra_net::Ip,
+    msg: &[u8],
+    want: &[u8],
+    wait_ms: u32,
+) -> Option<([u8; 63], usize)> {
+    for _ in 0..3 {
+        if !n.send_udp(peer, SPEED_CTL_PORT, SPEED_CTL_PORT, msg) {
+            continue;
+        }
+        let deadline = now_ms().wrapping_add(wait_ms);
+        while (now_ms().wrapping_sub(deadline) as i32) < 0 {
+            let Some(p) = n.poll() else {
+                sched::sleep_ms(2);
+                continue;
+            };
+            if p.proto != 17 || p.src_ip != peer || p.dst_port != SPEED_CTL_PORT {
+                continue;
+            }
+            let d = n.payload(&p);
+            if d.starts_with(want) {
+                let mut out = [0u8; 63];
+                let len = d.len().min(63);
+                out[..len].copy_from_slice(&d[..len]);
+                return Some((out, len));
+            }
+        }
+    }
+    None
+}
+
+fn kbps(bytes: u32, ms: u32) -> u32 {
+    ((bytes as u64) * 8 / ms.max(1) as u64) as u32
+}
+
+fn print_rate(dir: &str, bytes: u32, ms: u32, got: u32, sent: u32) {
+    let k = kbps(bytes, ms);
+    let loss_pm = if sent > 0 { ((sent - got.min(sent)) as u64 * 1000 / sent as u64) as u32 } else { 0 };
+    kprintln!(
+        "{dir}: {got}/{sent} packets, {bytes} bytes in {ms} ms: {}.{:02} Mb/s, loss {}.{}%",
+        k / 1000,
+        k % 1000 / 10,
+        loss_pm / 10,
+        loss_pm % 10,
+    );
+}
+
+thyra_kernel::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/speedtest-peer.py", |args| {
+    let want = thyra_net::parse_ip(args.trim());
+    let mut guard = NET.lock();
+    let Some(n) = guard.as_mut().filter(|n| n.bound()) else {
+        return kprintln!("speedtest: run `net` first");
+    };
+
+    // The peer speaks first (HELLO): its firewall then treats our
+    // whole conversation as replies to flows it opened. The frame
+    // also hands us its MAC (gleaned) and its address.
+    kprintln!("waiting for the peer's HELLO (tools/speedtest-peer.py <board-ip>)...");
+    let hello_deadline = now_ms().wrapping_add(15000);
+    let peer = loop {
+        if (now_ms().wrapping_sub(hello_deadline) as i32) >= 0 {
+            return kprintln!("speedtest: no HELLO within 15 s");
+        }
+        let Some(p) = n.poll() else {
+            sched::sleep_ms(2);
+            continue;
+        };
+        if p.proto == 17
+            && p.dst_port == SPEED_CTL_PORT
+            && n.payload(&p).starts_with(b"HELLO")
+            && want.map_or(true, |ip| ip == p.src_ip)
+        {
+            break p.src_ip;
+        }
+    };
+    n.send_udp(peer, SPEED_CTL_PORT, SPEED_CTL_PORT, b"READY");
+    kprintln!("peer is {}", fmt_ip(peer));
+
+    // ---- upload: we blast, the peer counts ----
+    if speed_ctl(n, peer, b"TXRESET", b"OK", 1000).is_none() {
+        return kprintln!("speedtest: peer not answering on {}:{SPEED_CTL_PORT}", fmt_ip(peer));
+    }
+    let payload = [0xA5u8; SPEED_PAYLOAD];
+    let t0 = now_ms();
+    let (mut sent, mut stalls) = (0u32, 0u32);
+    while (now_ms().wrapping_sub(t0.wrapping_add(SPEED_MS)) as i32) < 0 {
+        if n.send_udp(peer, SPEED_SINK_PORT, SPEED_DATA_PORT, &payload) {
+            sent += 1;
+        } else {
+            stalls += 1; // TX ring full: drain a frame and retry
+            n.poll();
+        }
+    }
+    let up_ms = now_ms().wrapping_sub(t0).max(1);
+    // Let the path drain: a three-second flood leaves seconds of
+    // bufferbloat between here and a wireless peer.
+    sched::sleep_ms(800);
+    match speed_ctl(n, peer, b"TXSTAT", b"STAT ", 2500) {
+        None => kprintln!("up: sent {sent}, but no STAT reply from the peer"),
+        Some((buf, len)) => {
+            let (got, rest) = take_u32(&buf[5..len]);
+            let (bytes, _) = take_u32(rest);
+            print_rate("up", bytes, up_ms, got, sent);
+            if stalls > 0 {
+                kprintln!("  ({stalls} TX-ring stalls)");
+            }
+        }
+    }
+
+    // ---- download: the peer pushes a TCP stream at us ----
+    // UDP was tried first and the LAN itself vetoed it: sustained
+    // wireless-to-wired UDP dies after a handful of packets (the
+    // board's raw sniffer proved the frames never reach the wire),
+    // while the reverse direction runs near line rate. TCP passes.
+    n.send_udp(peer, SPEED_CTL_PORT, SPEED_CTL_PORT, b"TCPDOWN");
+    let mut c = match n.tcp_accept(SPEED_TCP_PORT, 8000) {
+        Err(e) => return kprintln!("down: {e}"),
+        Ok(c) => c,
+    };
+    let (mut segs, mut bytes) = (0u32, 0u32);
+    let mut first: Option<u32> = None;
+    let mut last = now_ms();
+    let deadline = now_ms().wrapping_add(SPEED_MS + 12000);
+    while (now_ms().wrapping_sub(deadline) as i32) < 0 {
+        let Some(p) = n.poll() else {
+            if now_ms().wrapping_sub(last) > 2000 {
+                break;
+            }
+            core::hint::spin_loop();
+            continue;
+        };
+        if !n.tcp_matches(&c, &p) {
+            continue;
+        }
+        last = now_ms();
+        if c.in_order(&p) && p.payload_len > 0 {
+            first.get_or_insert(now_ms());
+            segs += 1;
+            bytes += p.payload_len as u32;
+        }
+        match n.tcp_consume(&mut c, &p) {
+            TcpStep::Reset => break,
+            TcpStep::Fin => break,
+            _ => {}
+        }
+    }
+    n.tcp_close(&mut c);
+    match first {
+        None => kprintln!("down: connected, but no data arrived"),
+        Some(t_first) => {
+            let dn_ms = last.wrapping_sub(t_first).max(1);
+            print_rate("down (tcp)", bytes, dn_ms, segs, segs);
+        }
+    }
 });
 
 /// The console drops bytes under sustained load: print in paced

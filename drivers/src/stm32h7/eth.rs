@@ -125,7 +125,7 @@ const RDES3_WB_LD: u32 = 1 << 28;
 const RDES3_WB_ES: u32 = 1 << 15;
 const RDES3_WB_PL: u32 = 0x7FFF;
 
-const TX_COUNT: usize = 4;
+const TX_COUNT: usize = 8;
 const RX_COUNT: usize = 8;
 /// One descriptor per 32-byte cache line: 16 architectural bytes plus
 /// a DSL=4 (four-word) skip.
@@ -135,7 +135,7 @@ const BUF_LEN: usize = 1600; // max frame 1518, rounded to whole lines
 /// Bytes the driver claims from the base of the RAM region the board
 /// tree hands to [`Eth::up`] (descriptors, then buffers); the
 /// platform owns everything above this offset.
-pub const RAM_CLAIM: usize = 0x6000;
+pub const RAM_CLAIM: usize = 0x8000;
 
 const DCIMVAC: usize = 0xE000_EF5C; // d-cache invalidate by address
 const DCCMVAC: usize = 0xE000_EF68; // d-cache clean by address
@@ -274,6 +274,16 @@ impl Eth {
         if unsafe { read_volatile(desc(self.txd, i, 3)) } & TDES3_OWN != 0 {
             return false;
         }
+        // Keep one slot always unarmed: with every descriptor owned by
+        // the DMA the tail pointer would equal its current position,
+        // which the engine reads as an EMPTY ring, and transmission
+        // stops for good. Found by the speedtest flood: request/reply
+        // traffic never had more than a couple in flight.
+        let next = (i + 1) % TX_COUNT;
+        cache_op(DCIMVAC, self.txd + next * DESC_STRIDE, DESC_STRIDE);
+        if unsafe { read_volatile(desc(self.txd, next, 3)) } & TDES3_OWN != 0 {
+            return false;
+        }
         let buf = self.txbuf + i * BUF_LEN;
         unsafe {
             core::ptr::copy_nonoverlapping(frame.as_ptr(), buf as *mut u8, frame.len());
@@ -328,7 +338,14 @@ impl Eth {
                 write_volatile(desc(self.rxd, i, 2), 0);
                 write_volatile(desc(self.rxd, i, 3), RDES3_OWN | RDES3_IOC | RDES3_BUF1V);
                 cache_op(DCCMVAC, d, DESC_STRIDE);
-                write_volatile(DMACRDTPR as *mut u32, d as u32);
+                // Doorbell with the descriptor BEHIND the one just
+                // re-armed: after a full-ring overflow the DMA suspends
+                // with its current pointer exactly here, and a tail
+                // equal to current reads as an empty ring, leaving RX
+                // suspended forever (a line-rate burst found this; the
+                // cost is one descriptor of depth).
+                let behind = self.rxd + ((i + RX_COUNT - 1) % RX_COUNT) * DESC_STRIDE;
+                write_volatile(DMACRDTPR as *mut u32, behind as u32);
             }
             self.rx_next = (i + 1) % RX_COUNT;
             if got.is_some() {
