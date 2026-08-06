@@ -5,8 +5,13 @@
 //! boot; the rest wait in SBI HSM). We set up a stack, zero .bss, and call
 //! the platform's `kmain(hartid, dtb)`.
 //!
-//! Interrupts: the SBI timer drives the tick, `sip.SSIP` provides a
-//! software interrupt (`IRQ_SOFT`), and external interrupts arrive
+//! With the `m-mode` feature there is no SBI: the boot ROM enters
+//! `_start` in machine mode with every hart running (`boot.s` parks all
+//! but hart 0), and the CLINT a board hands to `init_clint` replaces
+//! SBI as the timer and the software-interrupt source.
+//!
+//! Interrupts: the SBI timer (or CLINT `mtimecmp`) drives the tick, the
+//! software interrupt is `IRQ_SOFT`, and external interrupts arrive
 //! through the [`plic`] module once a board calls `init_plic`.
 //! `irq_register` takes `EXTERNAL_BASE + <PLIC source>` for those.
 //!
@@ -55,6 +60,10 @@ mod stub {
     pub fn init_plic(_base: usize, _context: usize) -> bool {
         false
     }
+    pub fn init_clint(_base: usize) {}
+    pub fn timebase_now() -> u64 {
+        0
+    }
 }
 #[cfg(not(target_arch = "riscv64"))]
 pub use stub::*;
@@ -91,11 +100,17 @@ pub fn park() -> ! {
 }
 
 /// Reset the machine through the SBI System Reset extension (EID
-/// "SRST", FID 0, type 1 = cold reboot). Both our RISC-V targets boot
+/// "SRST", FID 0, type 1 = cold reboot). The S-mode targets boot
 /// through OpenSBI, which implements it; if a firmware does not, the
 /// ecall returns an error and we park rather than pretend.
+///
+/// In M-mode there is no SBI to call (the ecall would land in our own
+/// trap handler as "ecall from M"): resetting is the board's job, so a
+/// board passes its own reset in `BootInfo` and this fallback parks.
 pub fn reboot() -> ! {
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(all(target_arch = "riscv64", feature = "m-mode"))]
+    thyra_kernel::kprintln!("reboot: no SBI beneath machine mode; halting instead");
+    #[cfg(all(target_arch = "riscv64", not(feature = "m-mode")))]
     {
         // On success this never returns. SRST is an *optional* extension:
         // QEMU's OpenSBI has it, the SG2000's build does not, so a return
@@ -116,32 +131,36 @@ pub fn reboot() -> ! {
     park()
 }
 
-/// Measure the CPU clock: `cycle` counts core cycles while `time` ticks
-/// at the platform timebase, so their ratio is the real frequency. Both
-/// CSRs are readable from S-mode when M-mode firmware enables them
-/// (OpenSBI does); returns 0 if the timebase is unknown.
+/// Measure the CPU clock: `cycle` counts core cycles while the
+/// platform timebase ticks at a known rate, so their ratio is the real
+/// frequency. The timebase is read through [`timebase_now`] rather
+/// than `rdtime`, because in M-mode there is no firmware to emulate
+/// the `time` CSR and on the K210 the instruction traps; `rdcycle`
+/// reads at every privilege level. Returns 0 if the timebase is
+/// unknown or absent.
 pub fn measure_cpu_hz(#[allow(unused_variables)] timebase_hz: u32) -> u32 {
     #[cfg(target_arch = "riscv64")]
     {
         if timebase_hz == 0 {
             return 0;
         }
-        let rd = |csr: &str| -> u64 {
+        let cycles_now = || -> u64 {
             let v: u64;
-            unsafe {
-                match csr {
-                    "time" => core::arch::asm!("rdtime {}", out(reg) v, options(nomem, nostack)),
-                    _ => core::arch::asm!("rdcycle {}", out(reg) v, options(nomem, nostack)),
-                }
-            }
+            unsafe { core::arch::asm!("rdcycle {}", out(reg) v, options(nomem, nostack)) };
             v
         };
+        let t0 = timebase_now();
+        // A timebase that reads 0 twice is absent (M-mode with no
+        // CLINT adopted), not merely slow; waiting on it would spin
+        // forever.
+        if t0 == 0 && timebase_now() == 0 {
+            return 0;
+        }
         let window = (timebase_hz / 50) as u64; // 20 ms
-        let t0 = rd("time");
-        let c0 = rd("cycle");
-        while rd("time").wrapping_sub(t0) < window {}
-        let dt = rd("time").wrapping_sub(t0);
-        let cycles = rd("cycle").wrapping_sub(c0);
+        let c0 = cycles_now();
+        while timebase_now().wrapping_sub(t0) < window {}
+        let dt = timebase_now().wrapping_sub(t0);
+        let cycles = cycles_now().wrapping_sub(c0);
         if dt == 0 {
             return 0;
         }

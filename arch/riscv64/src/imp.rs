@@ -27,27 +27,229 @@ extern "C" {
     fn _thyra_thread_tramp();
 }
 
-const SCAUSE_INT: u64 = 1 << 63;
-const SCAUSE_S_TIMER: u64 = SCAUSE_INT | 5;
-/// Supervisor software interrupt: cause 1. This is the RISC-V
-/// counterpart of an NVIC pend or a GIC software-generated interrupt,
-/// and S-mode may raise it on itself, because `sip.SSIP` is writable
-/// from S-mode. No PLIC is involved, so it works on any RISC-V board
-/// including one whose external-interrupt controller is not up yet.
-const SCAUSE_S_SOFT: u64 = SCAUSE_INT | 1;
-const SIE_STIE: u64 = 1 << 5;
-const SIE_SSIE: u64 = 1 << 1;
-const SIP_SSIP: u64 = 1 << 1;
-const SSTATUS_SIE: u64 = 1 << 1;
+const CAUSE_INT: u64 = 1 << 63;
 
-/// Supervisor external interrupt: cause 9, the one the PLIC raises.
-const SCAUSE_S_EXT: u64 = SCAUSE_INT | 9;
-const SIE_SEIE: u64 = 1 << 9;
+/// The CSRs and interrupt numbers of the privilege level this build
+/// runs at. RISC-V gives the same three local interrupts different
+/// cause codes per level (software 1/3, timer 5/7, external 9/11 for
+/// S/M), and the machinery behind them differs more than the numbers:
+/// S-mode raises its own software interrupt by writing `sip.SSIP` and
+/// asks SBI for the next timer event, while in M-mode `mip.MSIP` and
+/// `mip.MTIP` are read-only and both are driven by memory-mapped words
+/// in the CLINT, which nobody else owns because there is no firmware
+/// beneath us. Everything below this module is privilege-neutral.
+#[cfg(not(feature = "m-mode"))]
+mod pl {
+    use core::arch::asm;
 
-/// The interrupt line the software interrupt is registered under.
-/// RISC-V numbers its local interrupts by `scause` code, so 1 is the
-/// supervisor software interrupt and the number is not invented here.
-pub const IRQ_SOFT: usize = 1;
+    pub const CAUSE_TIMER: u64 = super::CAUSE_INT | 5;
+    /// The software interrupt is the RISC-V counterpart of an NVIC
+    /// pend or a GIC software-generated interrupt. No PLIC is
+    /// involved, so it works on any RISC-V board including one whose
+    /// external-interrupt controller is not up yet.
+    pub const CAUSE_SOFT: u64 = super::CAUSE_INT | 1;
+    /// External interrupt: the cause the PLIC raises.
+    pub const CAUSE_EXT: u64 = super::CAUSE_INT | 9;
+    pub const IE_TIMER: u64 = 1 << 5;
+    pub const IE_SOFT: u64 = 1 << 1;
+    pub const IE_EXT: u64 = 1 << 9;
+    const IP_SOFT: u64 = 1 << 1;
+    /// sstatus.SIE
+    pub const STATUS_IE: usize = 1 << 1;
+
+    pub fn ie_enable(bits: u64) {
+        unsafe { asm!("csrs sie, {}", in(reg) bits) }
+    }
+
+    pub fn irq_save() -> usize {
+        let old: usize;
+        unsafe { asm!("csrrci {}, sstatus, 2", out(reg) old) };
+        old
+    }
+
+    pub fn irq_enable() {
+        unsafe { asm!("csrsi sstatus, 2") }
+    }
+
+    pub fn set_trap_vector(addr: u64) {
+        unsafe { asm!("csrw stvec, {}", in(reg) addr) } // low bits 0 = direct mode
+    }
+
+    pub fn cause() -> u64 {
+        let v: u64;
+        unsafe { asm!("csrr {}, scause", out(reg) v) };
+        v
+    }
+
+    pub fn epc() -> u64 {
+        let v: u64;
+        unsafe { asm!("csrr {}, sepc", out(reg) v) };
+        v
+    }
+
+    pub fn tval() -> u64 {
+        let v: u64;
+        unsafe { asm!("csrr {}, stval", out(reg) v) };
+        v
+    }
+
+    /// `sip.SSIP` is writable from S-mode, so raising the software
+    /// interrupt on ourselves is one CSR set.
+    pub fn soft_raise() {
+        unsafe { asm!("csrs sip, {}", in(reg) IP_SOFT) }
+    }
+
+    pub fn soft_clear() {
+        unsafe { asm!("csrc sip, {}", in(reg) IP_SOFT) }
+    }
+
+    /// The `time` CSR ticks at the platform timebase; readable from
+    /// S-mode because M-mode firmware delegates the counter (OpenSBI
+    /// does).
+    pub fn now() -> u64 {
+        let v: u64;
+        unsafe { asm!("rdtime {}", out(reg) v, options(nomem, nostack)) };
+        v
+    }
+
+    /// SBI TIME extension: set_timer(stime_value).
+    pub fn timer_set(next: u64) {
+        unsafe {
+            asm!(
+                "ecall",
+                in("a7") 0x54494D45u64, // "TIME"
+                in("a6") 0u64,
+                inout("a0") next => _,
+                lateout("a1") _,
+            );
+        }
+    }
+
+    /// Whether the timer can be armed at all. Under SBI it always can.
+    pub fn timer_ready() -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "m-mode")]
+mod pl {
+    use core::arch::asm;
+    use core::ptr::{read_volatile, write_volatile};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    pub const CAUSE_TIMER: u64 = super::CAUSE_INT | 7;
+    pub const CAUSE_SOFT: u64 = super::CAUSE_INT | 3;
+    pub const CAUSE_EXT: u64 = super::CAUSE_INT | 11;
+    pub const IE_TIMER: u64 = 1 << 7;
+    pub const IE_SOFT: u64 = 1 << 3;
+    pub const IE_EXT: u64 = 1 << 11;
+    /// mstatus.MIE
+    pub const STATUS_IE: usize = 1 << 3;
+
+    /// The CLINT, adopted through [`super::init_clint`]. Hart 0 offsets
+    /// only: `boot.s` parks every other hart.
+    static CLINT: AtomicUsize = AtomicUsize::new(0);
+    const MSIP_HART0: usize = 0x0;
+    const MTIMECMP_HART0: usize = 0x4000;
+    const MTIME: usize = 0xBFF8;
+
+    pub fn set_clint(base: usize) {
+        CLINT.store(base, Ordering::Release);
+    }
+
+    fn clint() -> usize {
+        CLINT.load(Ordering::Acquire)
+    }
+
+    pub fn ie_enable(bits: u64) {
+        unsafe { asm!("csrs mie, {}", in(reg) bits) }
+    }
+
+    pub fn irq_save() -> usize {
+        let old: usize;
+        unsafe { asm!("csrrci {}, mstatus, 8", out(reg) old) };
+        old
+    }
+
+    pub fn irq_enable() {
+        unsafe { asm!("csrsi mstatus, 8") }
+    }
+
+    pub fn set_trap_vector(addr: u64) {
+        unsafe { asm!("csrw mtvec, {}", in(reg) addr) } // low bits 0 = direct mode
+    }
+
+    pub fn cause() -> u64 {
+        let v: u64;
+        unsafe { asm!("csrr {}, mcause", out(reg) v) };
+        v
+    }
+
+    pub fn epc() -> u64 {
+        let v: u64;
+        unsafe { asm!("csrr {}, mepc", out(reg) v) };
+        v
+    }
+
+    pub fn tval() -> u64 {
+        let v: u64;
+        unsafe { asm!("csrr {}, mtval", out(reg) v) };
+        v
+    }
+
+    /// `mip.MSIP` is read-only: the software interrupt is pended and
+    /// cleared through the CLINT's per-hart msip word.
+    pub fn soft_raise() {
+        let b = clint();
+        if b != 0 {
+            unsafe { write_volatile((b + MSIP_HART0) as *mut u32, 1) }
+        }
+    }
+
+    pub fn soft_clear() {
+        let b = clint();
+        if b != 0 {
+            unsafe { write_volatile((b + MSIP_HART0) as *mut u32, 0) }
+        }
+    }
+
+    /// CLINT mtime. NOT the `time` CSR: with no firmware beneath us
+    /// there is nothing to emulate it, and on the K210's Rocket core
+    /// `rdtime` traps as an illegal instruction.
+    pub fn now() -> u64 {
+        let b = clint();
+        if b == 0 {
+            return 0;
+        }
+        unsafe { read_volatile((b + MTIME) as *const u64) }
+    }
+
+    /// Writing mtimecmp above mtime also clears the pending bit; that
+    /// is the whole acknowledge protocol.
+    pub fn timer_set(next: u64) {
+        let b = clint();
+        if b != 0 {
+            unsafe { write_volatile((b + MTIMECMP_HART0) as *mut u64, next) }
+        }
+    }
+
+    /// The timer IS the CLINT here, so one must have been adopted.
+    pub fn timer_ready() -> bool {
+        if clint() == 0 {
+            thyra_kernel::kprintln!(
+                "init_irqs_and_timer: no CLINT adopted; call init_clint first. \
+                 Without it there is no timer and no software interrupt."
+            );
+            return false;
+        }
+        true
+    }
+}
+
+/// The interrupt line the software interrupt is registered under: its
+/// cause code at this privilege level (1 in S-mode, 3 in M-mode), so
+/// the number is not invented here.
+pub const IRQ_SOFT: usize = (pl::CAUSE_SOFT & 0xff) as usize;
 
 /// External interrupt lines are PLIC source numbers, which start at 1
 /// and collide with the local cause numbers. `register` therefore
@@ -68,22 +270,22 @@ static PLIC_BASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUs
 static PLIC_CONTEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// Adopt a PLIC. `context` is the (hart, privilege) pair this kernel
-/// runs as, which is 1 on both boards here: context 0 is hart 0 in
-/// M-mode, context 1 is hart 0 in S-mode.
+/// runs as: hart 0 in S-mode is context 1 on the S-mode boards here,
+/// and hart 0 in M-mode is context 0 on the K210.
 ///
-/// Returns false when S-mode cannot drive the controller. On T-Head
-/// parts a delegation bit at `0x1F_FFFC` must be set from M-mode
-/// before S-mode accesses take effect, and if firmware never set it
-/// the PLIC silently swallows every write. Refusing loudly beats
-/// booting into a system that takes no external interrupts and cannot
-/// say why.
+/// Returns false when this privilege level cannot drive the
+/// controller. On T-Head parts a delegation bit at `0x1F_FFFC` must be
+/// set from M-mode before S-mode accesses take effect, and if firmware
+/// never set it the PLIC silently swallows every write. Refusing
+/// loudly beats booting into a system that takes no external
+/// interrupts and cannot say why.
 pub fn init_plic(base: usize, context: usize) -> bool {
     // SAFETY: the caller passes its board's PLIC base.
     let plic = unsafe { crate::plic::Plic::new(base) };
-    if !plic.s_mode_access_works(context) {
+    if !plic.access_works(context) {
         thyra_kernel::kprintln!(
-            "PLIC at {base:#x}: S-mode access does not take effect. On a T-Head core \
-             this means firmware left the delegation bit at {:#x} clear.",
+            "PLIC at {base:#x}: context {context} ignores configuration writes. On a \
+             T-Head core this means firmware left the delegation bit at {:#x} clear.",
             crate::plic::THEAD_CTRL
         );
         return false;
@@ -91,9 +293,7 @@ pub fn init_plic(base: usize, context: usize) -> bool {
     plic.init_context(context);
     PLIC_BASE.store(base, Ordering::Release);
     PLIC_CONTEXT.store(context, Ordering::Release);
-    unsafe {
-        asm!("csrs sie, {}", in(reg) SIE_SEIE);
-    }
+    pl::ie_enable(pl::IE_EXT);
     true
 }
 
@@ -107,9 +307,7 @@ static SOFT_HANDLER: core::sync::atomic::AtomicUsize =
 pub fn irq_register(line: usize, handler: fn()) {
     if line == IRQ_SOFT {
         SOFT_HANDLER.store(handler as usize, Ordering::Release);
-        unsafe {
-            asm!("csrs sie, {}", in(reg) SIE_SSIE);
-        }
+        pl::ie_enable(pl::IE_SOFT);
         return;
     }
     if line < EXTERNAL_BASE {
@@ -155,34 +353,47 @@ pub fn irq_handler(line: usize) -> Option<fn()> {
     (raw != 0).then(|| unsafe { core::mem::transmute::<usize, fn()>(raw) })
 }
 
-/// Raise the supervisor software interrupt on this core.
+/// Raise the software interrupt on this core.
 pub fn soft_irq_self() {
-    unsafe {
-        asm!("csrs sip, {}", in(reg) SIP_SSIP);
-    }
+    pl::soft_raise();
 }
 
-/// `time` CSR increments per tick of the platform timebase; QEMU virt runs
-/// it at 10 MHz. Set by `init_irqs_and_timer`, used to re-arm each tick.
+/// The platform timebase ticks independently of the CPU clock; QEMU
+/// virt runs it at 10 MHz, the K210's CLINT at 7.8 MHz. Set by
+/// `init_irqs_and_timer`, used to re-arm each tick.
 static TIMER_DELTA: AtomicU64 = AtomicU64::new(0);
 
-/// Install the trap vector, arm the SBI timer at [`timer::TICK_HZ`], and
-/// enable S-mode timer interrupts.
+/// Ticks of the platform timebase since reset: the `time` CSR under
+/// SBI, the CLINT's mtime in M-mode.
+pub fn timebase_now() -> u64 {
+    pl::now()
+}
+
+/// Adopt the CLINT (M-mode only). The timer and the software-interrupt
+/// word live in it, so this must run before [`init_irqs_and_timer`]
+/// and before anything raises [`IRQ_SOFT`].
+#[cfg(feature = "m-mode")]
+pub fn init_clint(base: usize) {
+    pl::set_clint(base);
+}
+
+/// Install the trap vector, arm the tick timer at [`timer::TICK_HZ`],
+/// and enable timer interrupts. The timer is the SBI TIME extension
+/// under SBI, and the CLINT's `mtimecmp` in M-mode, where
+/// [`init_clint`] must already have run.
 pub fn init_irqs_and_timer(timebase_hz: u64) {
     extern "C" {
         static _trap_vector: u8;
     }
-    unsafe {
-        let stvec = core::ptr::addr_of!(_trap_vector) as u64;
-        asm!("csrw stvec, {}", in(reg) stvec); // low bits 0 = direct mode
-    }
+    pl::set_trap_vector(core::ptr::addr_of!(_trap_vector) as u64);
 
+    if !pl::timer_ready() {
+        return; // said why already; a vector with no tick beats neither
+    }
     TIMER_DELTA.store(timebase_hz / timer::TICK_HZ, Ordering::Relaxed);
     timer_rearm();
-    unsafe {
-        asm!("csrs sie, {}", in(reg) SIE_STIE);
-        asm!("csrs sstatus, {}", in(reg) SSTATUS_SIE);
-    }
+    pl::ie_enable(pl::IE_TIMER);
+    pl::irq_enable();
 }
 
 /// Sleep until the next interrupt.
@@ -192,22 +403,14 @@ pub fn wait_for_interrupt() {
     }
 }
 
-const SSTATUS_SIE_BIT: usize = 1 << 1;
-
-/// Mask IRQs, returning the previous sstatus.
+/// Mask IRQs, returning the previous status CSR.
 pub fn irq_save() -> usize {
-    let old: usize;
-    unsafe {
-        asm!("csrrci {}, sstatus, 2", out(reg) old);
-    }
-    old
+    pl::irq_save()
 }
 
 pub fn irq_restore(flags: usize) {
-    if flags & SSTATUS_SIE_BIT != 0 {
-        unsafe {
-            asm!("csrsi sstatus, 2");
-        }
+    if flags & pl::STATUS_IE != 0 {
+        pl::irq_enable();
     }
 }
 
@@ -233,40 +436,17 @@ pub unsafe fn context_switch(save: *mut *mut u8, load: *mut u8) {
     _thyra_switch(save, load);
 }
 
-fn rdtime() -> u64 {
-    let t: u64;
-    unsafe {
-        asm!("csrr {}, time", out(reg) t);
-    }
-    t
-}
-
 fn timer_rearm() {
-    let next = rdtime() + TIMER_DELTA.load(Ordering::Relaxed);
-    // SBI TIME extension: set_timer(stime_value).
-    unsafe {
-        asm!(
-            "ecall",
-            in("a7") 0x54494D45u64, // "TIME"
-            in("a6") 0u64,
-            inout("a0") next => _,
-            lateout("a1") _,
-        );
-    }
+    pl::timer_set(pl::now() + TIMER_DELTA.load(Ordering::Relaxed));
 }
 
 #[no_mangle]
 extern "C" fn riscv_trap_handler() {
-    let scause: u64;
-    unsafe {
-        asm!("csrr {}, scause", out(reg) scause);
-    }
-    if scause == SCAUSE_S_SOFT {
+    let cause = pl::cause();
+    if cause == pl::CAUSE_SOFT {
         // Clear before dispatching: the handler may raise it again,
         // and clearing afterwards would swallow that.
-        unsafe {
-            asm!("csrc sip, {}", in(reg) SIP_SSIP);
-        }
+        pl::soft_clear();
         let h = SOFT_HANDLER.load(Ordering::Acquire);
         if h != 0 {
             // SAFETY: only ever stored from a `fn()` in `irq_register`.
@@ -276,7 +456,7 @@ extern "C" fn riscv_trap_handler() {
         thyra_kernel::sched::maybe_preempt();
         return;
     }
-    if scause == SCAUSE_S_EXT {
+    if cause == pl::CAUSE_EXT {
         let base = PLIC_BASE.load(Ordering::Acquire);
         if base != 0 {
             // SAFETY: validated in `init_plic`.
@@ -307,7 +487,7 @@ extern "C" fn riscv_trap_handler() {
         thyra_kernel::sched::maybe_preempt();
         return;
     }
-    if scause == SCAUSE_S_TIMER {
+    if cause == pl::CAUSE_TIMER {
         timer_rearm();
         timer::tick();
         // Timer re-armed first, so a preempted thread's clock keeps
@@ -316,11 +496,7 @@ extern "C" fn riscv_trap_handler() {
         return;
     }
 
-    let (sepc, stval): (u64, u64);
-    unsafe {
-        asm!("csrr {}, sepc", out(reg) sepc);
-        asm!("csrr {}, stval", out(reg) stval);
-    }
+    let (epc, tval) = (pl::epc(), pl::tval());
     // Name the cause: every trap should say what it was, not just a code.
     const EXCEPTIONS: [&str; 16] = [
         "instruction address misaligned", "instruction access fault",
@@ -335,14 +511,14 @@ extern "C" fn riscv_trap_handler() {
         "user timer", "supervisor timer", "reserved6", "machine timer",
         "user external", "supervisor external", "reserved10", "machine external",
     ];
-    let code = (scause & 0xff) as usize;
-    let name = if scause & SCAUSE_INT != 0 {
+    let code = (cause & 0xff) as usize;
+    let name = if cause & CAUSE_INT != 0 {
         INTERRUPTS.get(code).copied().unwrap_or("unknown interrupt")
     } else {
         EXCEPTIONS.get(code).copied().unwrap_or("unknown exception")
     };
     kprintln!(
-        "\nFATAL TRAP: {name} (scause {scause:#x}), sepc {sepc:#x}, stval {stval:#x}"
+        "\nFATAL TRAP: {name} (cause {cause:#x}), epc {epc:#x}, tval {tval:#x}"
     );
     crate::park()
 }

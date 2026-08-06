@@ -27,17 +27,18 @@
 //!
 //! A **context** is a (hart, privilege level) pair, and the mapping is
 //! per SoC rather than architectural: it comes from the `plic` node's
-//! `interrupts-extended` list in the SoC's own device tree. Both
-//! boards here follow the usual convention, where context 0 is hart 0
-//! in M-mode and context 1 is hart 0 in S-mode. ThyraOS runs in S-mode
-//! under OpenSBI, so it wants context 1.
+//! `interrupts-extended` list in the SoC's own device tree. The boards
+//! here follow the usual convention, where context 0 is hart 0 in
+//! M-mode and context 1 is hart 0 in S-mode: under OpenSBI ThyraOS
+//! runs in S-mode and wants context 1, and on the K210 it IS machine
+//! mode and wants context 0.
 //!
 //! **T-Head delegation.** A C906 or C910 PLIC carries a non-standard
 //! control register at `0x1F_FFFC`; until bit 0 is set, S-mode
 //! accesses may be dropped. Only M-mode can set it, so an S-mode
 //! kernel depends on firmware. Linux matches this as
 //! `thead,c900-plic` and OpenSBI sets the bit in
-//! `thead_plic_plat_init`. [`Plic::s_mode_access_works`] verifies
+//! `thead_plic_plat_init`. [`Plic::access_works`] verifies
 //! access by writing a threshold and reading it back, because the
 //! failure mode is otherwise a controller that ignores configuration
 //! silently. Note that the check proves the registers respond; it does
@@ -82,14 +83,14 @@ impl Plic {
         }
     }
 
-    /// Whether S-mode can actually drive this controller.
+    /// Whether this context's registers actually respond to us.
     ///
     /// Writes a threshold, reads it back, and restores what was there.
     /// On a T-Head part whose firmware never set the delegation bit,
     /// the write is dropped and the read returns 0, so this returns
     /// false and the caller can say so instead of silently taking no
     /// interrupts. On a controller that works, the value comes back.
-    pub fn s_mode_access_works(&self, context: usize) -> bool {
+    pub fn access_works(&self, context: usize) -> bool {
         let r = self.reg(CONTEXT + context * CONTEXT_STRIDE + THRESHOLD);
         unsafe {
             let saved = read_volatile(r);

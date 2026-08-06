@@ -18,6 +18,12 @@ _start:
 0:  wfi
     j       0b
 1:
+    // At reset mstatus.FS is Off and every FP instruction traps; the
+    // context switch saves f-registers, so the first switch would die.
+    // Under SBI the firmware has already turned the FPU on; here that
+    // is our job. FS = Initial (01).
+    li      t0, 0x2000
+    csrs    mstatus, t0
 .endif
     la      sp, __stack_top
 
