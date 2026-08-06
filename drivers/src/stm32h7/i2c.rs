@@ -96,6 +96,17 @@ impl I2c {
                 break;
             }
         }
+        self.start_raw(addr, len, read, autoend);
+    }
+
+    /// Issue START without the not-BUSY gate. This is the ONLY correct
+    /// start for the second phase of a repeated-start transfer: BUSY
+    /// stays set from the first phase until a STOP by design, so
+    /// gating on it there is not caution, it is a full 1M-iteration
+    /// spin (half a second of CPU) before every register read. Found
+    /// by the GUI demo's frame profiler, paid invisibly by every
+    /// `write_read` before it.
+    fn start_raw(&self, addr: u8, len: usize, read: bool, autoend: bool) {
         let mut cr2 = ((addr as u32) << 1) | ((len as u32) << 16) | CR2_START;
         if read {
             cr2 |= CR2_RD_WRN;
@@ -105,7 +116,6 @@ impl I2c {
         }
         unsafe { write_volatile((self.base + CR2) as *mut u32, cr2) };
     }
-
 }
 
 impl I2cBus for I2c {
@@ -144,6 +154,14 @@ impl I2cBus for I2c {
             let _ = self.finish();
             return Err(e);
         }
-        self.read(addr, buf)
+        // TC confirmed the write phase; restart WITHOUT the busy gate.
+        self.start_raw(addr, buf.len(), true, true);
+        for b in buf.iter_mut() {
+            if self.wait(ISR_RXNE).is_err() {
+                break;
+            }
+            *b = unsafe { read_volatile((self.base + RXDR) as *const u32) } as u8;
+        }
+        self.finish()
     }
 }
