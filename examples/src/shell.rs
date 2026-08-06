@@ -2316,7 +2316,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("gui", "touch demo: thyra-gui widgets on the panel (60 s)", |_| {
+    thyra_kernel::command!("gui", "touch demo: thyra-gui widgets on the panel (EXIT ends it)", |_| {
         use thyra_drivers::ft5336;
         use thyra_gui::{ui, Color, Rect, Surface};
 
@@ -2405,7 +2405,9 @@ mod hw {
             unsafe { thyra_gui::Rgb565Fb::new((front + FB_SLOT) as *mut u16, w, h) };
         drawing.accel_fill = Some(dma2d_fill);
         let mut shown = front;
-        let deadline = timer::ticks().wrapping_add(12_000); // 120 s
+        // Runs until EXIT; the cap only rescues the shell if the
+        // touch path ever dies under it.
+        let deadline = timer::ticks().wrapping_add(60_000); // 10 min
         loop {
             if (timer::ticks().wrapping_sub(deadline) as i32) >= 0 {
                 break;
