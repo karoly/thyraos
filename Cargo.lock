@@ -183,6 +183,7 @@ dependencies = [
  "thyra-drivers",
  "thyra-fdt",
  "thyra-fs",
+ "thyra-gui",
  "thyra-hal",
  "thyra-kernel",
 ]
@@ -197,6 +198,10 @@ version = "0.1.0"
 dependencies = [
  "thyra-hal",
 ]
+
+[[package]]
+name = "thyra-gui"
+version = "0.1.0"
 
 [[package]]
 name = "thyra-hal"

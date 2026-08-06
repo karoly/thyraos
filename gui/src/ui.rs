@@ -1,9 +1,17 @@
 //! Immediate-mode widgets: the caller redraws its whole UI every
 //! frame, and widgets answer questions about the input in the same
 //! call that draws them. No retained tree, no ids, no allocation;
-//! the only state that survives a frame is [`UiState`], which turns
-//! the raw input point into a press edge.
+//! the only state that survives a frame is [`UiState`] plus whatever
+//! per-widget state structs the caller keeps ([`TextBox`],
+//! [`ListState`]).
+//!
+//! Text: a frame opened with [`UiState::frame_with_font`] draws every
+//! label through the TTF engine (IBM Plex Sans on the DISCO); without
+//! a font it falls back to the embedded 8x8 bitmap font, so the
+//! widgets run on the smallest build unchanged.
 
+use crate::text::TextRenderer;
+use crate::ttf::Font;
 use crate::{draw_rect, draw_text, text_width, Color, Rect, Surface};
 
 /// Widget colors. One set per UI; make more for dark/light moods.
@@ -44,20 +52,44 @@ impl UiState {
         UiState { last: None }
     }
 
-    /// Start a frame: `touch` is the current contact point, if any.
-    /// The returned [`Frame`] borrows the surface and answers widget
-    /// queries against this frame's input.
+    /// Start a frame with bitmap-font text only.
     pub fn frame<'a, S: Surface>(
         &mut self,
         surf: &'a mut S,
         touch: Option<(i32, i32)>,
     ) -> Frame<'a, S> {
+        self.frame_inner(surf, touch, None)
+    }
+
+    /// Start a frame whose text renders through `font` (TTF).
+    pub fn frame_with_font<'a, S: Surface>(
+        &mut self,
+        surf: &'a mut S,
+        touch: Option<(i32, i32)>,
+        tr: &'a mut TextRenderer,
+        font: Font<'a>,
+    ) -> Frame<'a, S> {
+        self.frame_inner(surf, touch, Some((tr, font)))
+    }
+
+    fn frame_inner<'a, S: Surface>(
+        &mut self,
+        surf: &'a mut S,
+        touch: Option<(i32, i32)>,
+        ttf: Option<(&'a mut TextRenderer, Font<'a>)>,
+    ) -> Frame<'a, S> {
         let pressed_edge = touch.is_some() && self.last.is_none();
+        let drag = match (self.last, touch) {
+            (Some((lx, ly)), Some((x, y))) => Some((x - lx, y - ly)),
+            _ => None,
+        };
         self.last = touch;
         Frame {
             surf,
             touch,
             pressed_edge,
+            drag,
+            ttf,
         }
     }
 }
@@ -67,6 +99,9 @@ pub struct Frame<'a, S: Surface> {
     pub surf: &'a mut S,
     touch: Option<(i32, i32)>,
     pressed_edge: bool,
+    /// Finger movement since last frame, while held.
+    drag: Option<(i32, i32)>,
+    ttf: Option<(&'a mut TextRenderer, Font<'a>)>,
 }
 
 impl<'a, S: Surface> Frame<'a, S> {
@@ -75,21 +110,47 @@ impl<'a, S: Surface> Frame<'a, S> {
         self.touch
     }
 
-    pub fn label(&mut self, x: i32, y: i32, text: &str, color: Color, scale: u32) {
-        draw_text(self.surf, x, y, text, color, scale);
+    /// Draw one line of text with its TOP at `y`, sized `px` high;
+    /// returns the width. TTF when the frame has a font, 8x8 scaled
+    /// otherwise.
+    pub fn text(&mut self, x: i32, y: i32, s: &str, px: u32, color: Color) -> u32 {
+        match &mut self.ttf {
+            Some((tr, font)) => {
+                let f = *font;
+                let base = y + (f.ascender as i64 * px as i64
+                    / (f.ascender as i64 - f.descender as i64)) as i32;
+                tr.draw(self.surf, &f, px, x, base, s, color) as u32
+            }
+            None => {
+                let scale = (px / 8).max(1);
+                draw_text(self.surf, x, y, s, color, scale)
+            }
+        }
+    }
+
+    /// Width `s` would take at `px` without drawing it.
+    pub fn text_w(&mut self, s: &str, px: u32) -> u32 {
+        match &self.ttf {
+            Some((tr, font)) => tr.measure(font, px, s),
+            None => text_width(s, (px / 8).max(1)),
+        }
+    }
+
+    pub fn label(&mut self, x: i32, y: i32, s: &str, px: u32, color: Color) {
+        self.text(x, y, s, px, color);
     }
 
     /// Draw a button; true exactly on the frame a tap lands inside it.
-    /// A held finger keeps it visually pressed but fires only once.
-    pub fn button(&mut self, r: Rect, text: &str, theme: &Theme) -> bool {
+    pub fn button(&mut self, r: Rect, s: &str, theme: &Theme) -> bool {
         let held = self.touch.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
         let fill = if held { theme.pressed } else { theme.button };
         self.surf.fill_rect(r, fill);
         draw_rect(self.surf, r, theme.outline);
-        let scale = 2;
-        let tx = r.x + ((r.w.saturating_sub(text_width(text, scale))) / 2) as i32;
-        let ty = r.y + ((r.h.saturating_sub(8 * scale)) / 2) as i32;
-        draw_text(self.surf, tx, ty, text, theme.button_text, scale);
+        let px = (r.h * 45 / 100).clamp(12, 28);
+        let tw = self.text_w(s, px);
+        let tx = r.x + (r.w.saturating_sub(tw) / 2) as i32;
+        let ty = r.y + (r.h.saturating_sub(px) / 2) as i32 - 1;
+        self.text(tx, ty, s, px, theme.button_text);
         held && self.pressed_edge
     }
 
@@ -102,4 +163,271 @@ impl<'a, S: Surface> Frame<'a, S> {
         self.surf
             .fill_rect(Rect::new(inner.x, inner.y, w, inner.h), theme.accent);
     }
+
+    /// Single-line text box. Draws `tb`, a caret when `focused`, and
+    /// returns true when tapped (the caller decides what has focus).
+    pub fn textbox<const N: usize>(
+        &mut self,
+        r: Rect,
+        tb: &TextBox<N>,
+        focused: bool,
+        theme: &Theme,
+    ) -> bool {
+        self.surf.fill_rect(r, Color::BLACK);
+        draw_rect(
+            self.surf,
+            r,
+            if focused { theme.accent } else { theme.outline },
+        );
+        let px = (r.h * 6 / 10).clamp(12, 28);
+        let pad = 6;
+        let w = self.text(r.x + pad, r.y + (r.h as i32 - px as i32) / 2, tb.as_str(), px, theme.text);
+        if focused {
+            let cx = r.x + pad + w as i32 + 1;
+            self.surf.fill_rect(
+                Rect::new(cx, r.y + 4, 2, r.h.saturating_sub(8)),
+                theme.accent,
+            );
+        }
+        self.touch
+            .map(|(x, y)| r.contains(x, y))
+            .unwrap_or(false)
+            && self.pressed_edge
+    }
+
+    /// Scrollable, tappable list. Tap selects (returned once, and kept
+    /// in `st.selected`); a held drag scrolls. Rows partially outside
+    /// the rect are not drawn, so keep `r.h` a multiple of `row_h` for
+    /// the tidiest look.
+    pub fn list(
+        &mut self,
+        r: Rect,
+        items: &[&str],
+        st: &mut ListState,
+        row_h: u32,
+        theme: &Theme,
+    ) -> Option<usize> {
+        self.surf.fill_rect(r, Color::BLACK);
+        draw_rect(self.surf, r, theme.outline);
+
+        let total = items.len() as i32 * row_h as i32;
+        let max_scroll = (total - r.h as i32).max(0);
+        let inside = self.touch.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
+        if inside {
+            if let Some((_, dy)) = self.drag {
+                st.scroll = (st.scroll - dy).clamp(0, max_scroll);
+            }
+        }
+
+        let mut tapped = None;
+        if inside && self.pressed_edge {
+            let (_, ty) = self.touch.unwrap();
+            let idx = ((ty - r.y + st.scroll) / row_h as i32) as usize;
+            if idx < items.len() {
+                st.selected = Some(idx);
+                tapped = Some(idx);
+            }
+        }
+
+        let px = (row_h * 55 / 100).clamp(10, 24);
+        let first = (st.scroll / row_h as i32) as usize;
+        for (i, s) in items.iter().enumerate().skip(first) {
+            let y = r.y + i as i32 * row_h as i32 - st.scroll;
+            if y < r.y || y + row_h as i32 > r.y + r.h as i32 {
+                continue;
+            }
+            let row = Rect::new(r.x + 1, y, r.w - 2, row_h);
+            if st.selected == Some(i) {
+                self.surf.fill_rect(row, theme.pressed);
+            }
+            self.text(
+                r.x + 8,
+                y + (row_h as i32 - px as i32) / 2,
+                s,
+                px,
+                theme.text,
+            );
+        }
+        tapped
+    }
+
+    /// Polyline chart of `data`, auto-scaled to the rect.
+    pub fn line_chart(&mut self, r: Rect, data: &[i32], color: Color, theme: &Theme) {
+        self.surf.fill_rect(r, Color::BLACK);
+        draw_rect(self.surf, r, theme.outline);
+        if data.len() < 2 {
+            return;
+        }
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for &v in data {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        let span = (hi - lo).max(1);
+        let inner = r.inset(4);
+        let map = |i: usize, v: i32| -> (i32, i32) {
+            let x = inner.x + (i as i64 * (inner.w as i64 - 1) / (data.len() as i64 - 1)) as i32;
+            let y = inner.y + inner.h as i32 - 1
+                - ((v - lo) as i64 * (inner.h as i64 - 1) / span as i64) as i32;
+            (x, y)
+        };
+        let mut prev = map(0, data[0]);
+        for (i, &v) in data.iter().enumerate().skip(1) {
+            let cur = map(i, v);
+            line(self.surf, prev, cur, color);
+            prev = cur;
+        }
+    }
+
+    /// Pie chart at (`cx`, `cy`): each value's share of the total,
+    /// clockwise from 12 o'clock. Zero-total draws nothing.
+    pub fn pie_chart(&mut self, cx: i32, cy: i32, radius: u32, slices: &[(u32, Color)]) {
+        let total: u64 = slices.iter().map(|s| s.0 as u64).sum();
+        if total == 0 {
+            return;
+        }
+        let rad = radius as i32;
+        let r2 = rad * rad;
+        let n = slices.len().min(16);
+        for py in -rad..=rad {
+            for px in -rad..=rad {
+                if px * px + py * py > r2 {
+                    continue;
+                }
+                // Which slice owns this direction? Walk the fractions.
+                let frac = angle_fraction(px, py);
+                let mut acc2 = 0u64;
+                for i in 0..n {
+                    acc2 += slices[i].0 as u64;
+                    if (frac as u64) < acc2 * 65536 / total || i == n - 1 {
+                        self.surf.put_pixel(cx + px, cy + py, slices[i].1);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Caller-owned single-line edit buffer for [`Frame::textbox`].
+pub struct TextBox<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> TextBox<N> {
+    pub const fn new() -> Self {
+        TextBox { buf: [0; N], len: 0 }
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+
+    pub fn push(&mut self, c: char) {
+        if c.is_ascii() && !c.is_ascii_control() && self.len < N {
+            self.buf[self.len] = c as u8;
+            self.len += 1;
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        self.len = self.len.saturating_sub(1);
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+/// Caller-owned scroll/selection state for [`Frame::list`].
+#[derive(Default)]
+pub struct ListState {
+    pub scroll: i32,
+    pub selected: Option<usize>,
+}
+
+impl ListState {
+    pub const fn new() -> Self {
+        ListState { scroll: 0, selected: None }
+    }
+}
+
+/// 1-px Bresenham line via put_pixel; charts do not need more.
+fn line(s: &mut impl Surface, (x0, y0): (i32, i32), (x1, y1): (i32, i32), c: Color) {
+    let dx = (x1 - x0).abs();
+    let dy = -(y1 - y0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let (mut x, mut y) = (x0, y0);
+    let mut err = dx + dy;
+    loop {
+        s.put_pixel(x, y, c);
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+const SIN_Q: [i32; 65] = [
+    0, 804, 1608, 2410, 3212, 4011, 4808, 5602,
+    6393, 7179, 7962, 8739, 9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
+    18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
+    27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
+    32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+    32767,
+];
+
+/// Which fraction of a turn (0..65536) does the vector point
+/// at, clockwise from 12 o'clock. Coarse (256 steps) but pixels only
+/// need slice membership, not degrees.
+fn angle_fraction(x: i32, y: i32) -> u32 {
+    // Walk the 256 directions and find the closest by dot product:
+    // brute force would be slow per pixel, so binary partition by
+    // quadrant then linear scan of 64.
+    let (qx, qy) = (x, -y); // back to math coordinates, 12 o'clock = +y
+    let quad = match (qx >= 0, qy >= 0) {
+        (true, true) => 0,   // 12..3 o'clock
+        (true, false) => 1,  // 3..6
+        (false, false) => 2, // 6..9
+        (false, true) => 3,  // 9..12
+    };
+    // Within the quadrant, fraction rises with |minor|/|major| ratio;
+    // use the sine table inverted by scan (64 steps).
+    let (a, b) = match quad {
+        0 => (qx, qy),
+        1 => (-qy, qx),
+        2 => (-qx, -qy),
+        _ => (qy, -qx),
+    };
+    // a grows from 0, b shrinks to 0 across the quadrant. Find t with
+    // tan(t) ~ a/b by scanning the table once (charts are small).
+    let mut t = 0u32;
+    if b != 0 {
+        while t < 64 {
+            // compare a/b against sin/cos at t: a*cos - b*sin
+            if a as i64 * SIN_Q[(64 - t as usize).min(64)] as i64
+                - b as i64 * SIN_Q[t as usize] as i64
+                <= 0
+            {
+                break;
+            }
+            t += 1;
+        }
+    } else {
+        t = 63;
+    }
+    (quad * 64 + t) * 256
 }

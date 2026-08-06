@@ -59,11 +59,16 @@ number.
   chip mid-scan-out. LCD_DISP is PD7; the backlight has no GPIO on
   this board (UM2488 table 11), and the BSP's PK0/PK7 defines for it
   are stale, trust the UM.
-- **GUI**: `gui` runs the `thyra-gui` immediate-mode demo (widgets,
-  8x8 font, touch cursor) double-buffered across two SDRAM
-  framebuffers with vblank flips; DMA2D backs every fill through the
-  library's Surface trait. The library itself is dependency-free and
-  builds for every target in the tree.
+- **GUI**: `gui` runs the `thyra-gui` immediate-mode demo,
+  double-buffered across two SDRAM framebuffers with vblank flips;
+  DMA2D backs every fill through the library's Surface trait. Text is
+  IBM Plex Sans, rasterized ON the M7 by the library's own TrueType
+  engine (gamma-correct AA, glyph cache in a 33 KB static); widgets:
+  buttons, textbox + keypad, drag-scrollable list, line chart, pie
+  chart, live fps readout. The library is dependency-free and builds
+  for every target in the tree. Silicon lesson recorded in the ttf
+  module: the outline decode buffers must not live on task stacks;
+  the MPU guard caught exactly that.
 - **Touch**: FT5336 at I2C4 `0x38`, no init needed (powers up in
   working mode). `touch` verifies the chip id then polls for 10 s
   printing points (12-bit panel coordinates); driver is bus-generic in

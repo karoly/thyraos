@@ -20,6 +20,8 @@
 #![no_std]
 
 pub mod font;
+pub mod text;
+pub mod ttf;
 pub mod ui;
 
 /// RGB565 color.
@@ -81,6 +83,13 @@ impl Rect {
 pub trait Surface {
     fn size(&self) -> (u32, u32);
     fn put_pixel(&mut self, x: i32, y: i32, c: Color);
+
+    /// What a pixel currently shows; anti-aliased text blends against
+    /// it. The default pretends black, which fringes AA glyphs on any
+    /// other background: implement it if the framebuffer can read.
+    fn get_pixel(&self, _x: i32, _y: i32) -> Color {
+        Color::BLACK
+    }
 
     /// Fill a rectangle. The default is the pixel loop; platforms with
     /// a blitter (the DISCO's DMA2D) override this one method and

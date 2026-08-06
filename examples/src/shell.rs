@@ -2353,8 +2353,21 @@ mod hw {
             }
         }
 
+        use thyra_gui::text::TextRenderer;
+        use thyra_gui::ttf::Font;
+        use thyra_gui::ui::{ListState, TextBox};
+
+        /// IBM Plex Sans Regular (OFL 1.1; see NOTICE and
+        /// gui/assets/OFL.txt). 200 KB of flash buys real typography.
+        static PLEX: &[u8] = include_bytes!("../../gui/assets/IBMPlexSans-Regular.ttf");
+        /// The glyph cache is ~50 KB, so it lives here, not on a stack.
+        static RENDERER: Mutex<TextRenderer> = Mutex::new(TextRenderer::new());
+
         let Some(front) = lcd_up() else {
             return kprintln!("gui: display init failed");
+        };
+        let Some(font) = Font::parse(PLEX) else {
+            return kprintln!("gui: embedded font failed to parse");
         };
         let (w, h) = (board::LCD_WIDTH, board::LCD_HEIGHT);
         let mut bus = i2c4_up();
@@ -2364,14 +2377,56 @@ mod hw {
 
         let theme = ui::Theme::dark();
         let mut state = ui::UiState::new();
+        let mut renderer = RENDERER.lock();
         let mut pts = [ft5336::Point::default(); ft5336::MAX_TOUCH];
         let mut taps = 0u32;
-        let mut drawing = Fb { base: front + FB_SLOT, w, h }; // back buffer first
+        let mut tb: TextBox<20> = TextBox::new();
+        let mut ls = ListState::new();
+        const ITEMS: [&str; 7] = [
+            "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf",
+        ];
+        const WAVE: [i32; 24] = [
+            0, 26, 50, 69, 82, 87, 84, 73, 56, 34, 9, -17, -42, -63, -78, -86,
+            -86, -78, -62, -41, -16, 10, 35, 57,
+        ];
+        // Frame clock for the fps readout (shared with the `now` cmd).
+        static TIM_INIT: AtomicBool = AtomicBool::new(false);
+        if !TIM_INIT.swap(true, Ordering::AcqRel) {
+            tim::micros_init();
+        }
+        struct Buf([u8; 24], usize);
+        impl core::fmt::Write for Buf {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                for &b in s.as_bytes() {
+                    if self.1 < self.0.len() {
+                        self.0[self.1] = b;
+                        self.1 += 1;
+                    }
+                }
+                Ok(())
+            }
+        }
+        let mut fps = 0u32;
+        let mut frame_n = 0u32;
+        let mut window_us = 0u32;
+        let mut t_last = tim::micros();
+
+        let mut drawing = Fb { base: front + FB_SLOT, w, h };
         let mut shown = front;
-        let deadline = timer::ticks().wrapping_add(6000); // 60 s
+        let deadline = timer::ticks().wrapping_add(12_000); // 120 s
         loop {
             if (timer::ticks().wrapping_sub(deadline) as i32) >= 0 {
                 break;
+            }
+            let t_now = tim::micros();
+            window_us = window_us.wrapping_add(t_now.wrapping_sub(t_last));
+            t_last = t_now;
+            frame_n += 1;
+            if frame_n == 15 {
+                // Rounded average over the window.
+                fps = (15_000_000 + window_us / 2) / window_us.max(1);
+                frame_n = 0;
+                window_us = 0;
             }
             let touch = match ft5336::touches(&mut bus, &mut pts) {
                 Ok(n) if n > 0 => Some((pts[0].x as i32, pts[0].y as i32)),
@@ -2379,22 +2434,58 @@ mod hw {
                 Err(e) => return kprintln!("gui: touch bus error {e:?}"),
             };
 
-            let mut f = state.frame(&mut drawing, touch);
+            let mut f = state.frame_with_font(&mut drawing, touch, &mut renderer, font);
             f.surf.fill_rect(Rect::new(0, 0, w, h), theme.background);
-            f.label(12, 10, "ThyraOS", theme.accent, 3);
-            f.label(12, 40, "immediate-mode demo", theme.text, 1);
-            if f.button(Rect::new(12, 60, 200, 48), "TAP ME", &theme) {
-                taps += 1;
+            f.label(12, 2, "IBM Plex Sans", 26, theme.accent);
+            f.label(200, 12, "rasterized on the M7", 13, theme.text);
+            {
+                use core::fmt::Write;
+                let mut b = Buf([0; 24], 0);
+                let _ = write!(b, "{fps} fps");
+                let s = core::str::from_utf8(&b.0[..b.1]).unwrap_or("?");
+                let tw = f.text_w(s, 14);
+                f.label(w as i32 - 12 - tw as i32, 12, s, 14, theme.accent);
             }
-            let mut count = [0u8; 12];
-            let txt = fmt_u32(&mut count, taps);
-            f.label(230, 76, txt, theme.text, 2);
-            // Sweep the bar once every ~5 s off the tick counter.
-            let permille = (timer::ticks() % 500) * 2;
-            f.progress(Rect::new(12, 130, 456, 20), permille, &theme);
-            let quit = f.button(Rect::new(12, h as i32 - 60, 120, 48), "EXIT", &theme);
+
+            // Text box fed by the keypad row under it.
+            f.textbox(Rect::new(12, 40, 210, 30), &tb, true, &theme);
+            for (i, key) in ["A", "B", "C", "<"].iter().enumerate() {
+                let r = Rect::new(12 + i as i32 * 54, 76, 50, 30);
+                if f.button(r, key, &theme) {
+                    taps += 1;
+                    match *key {
+                        "<" => tb.backspace(),
+                        k => tb.push(k.as_bytes()[0] as char),
+                    }
+                }
+            }
+
+            // List: selection feeds the pie below.
+            f.list(Rect::new(250, 40, 218, 100), &ITEMS, &mut ls, 25, &theme);
+            let sel = ls.selected.unwrap_or(0) as u32;
+
+            // Line chart: the wave, phase-shifted by time.
+            let mut data = [0i32; 24];
+            let phase = (timer::ticks() / 20) as usize;
+            for (i, d) in data.iter_mut().enumerate() {
+                *d = WAVE[(i + phase) % WAVE.len()];
+            }
+            f.line_chart(Rect::new(12, 118, 210, 88), &data, Color::GREEN, &theme);
+
+            // Pie: the selected row grows its slice.
+            f.pie_chart(
+                330,
+                200,
+                52,
+                &[
+                    (2 + sel, Color::RED),
+                    (3, Color::YELLOW),
+                    (4, Color::CYAN),
+                ],
+            );
+
+            let quit = f.button(Rect::new(12, h as i32 - 52, 100, 40), "EXIT", &theme);
             if let Some((x, y)) = f.touch() {
-                // Cursor: proves the coordinate map on glass.
                 f.surf.fill_rect(Rect::new(x - 3, y - 3, 7, 7), Color::MAGENTA);
             }
 
@@ -2408,24 +2499,12 @@ mod hw {
         }
         ltdc::set_framebuffer(front);
         kprintln!(
-            "gui: {taps} tap(s) counted: {}",
+            "gui: {taps} key tap(s), textbox \"{}\", selected {:?}: {}",
+            tb.as_str(),
+            ls.selected,
             if taps > 0 { "PASS" } else { "ran; no taps seen" }
         );
     });
-
-    /// Format a u32 into `buf`, returning the used str (no_std, no fmt).
-    fn fmt_u32(buf: &mut [u8; 12], mut v: u32) -> &str {
-        let mut i = buf.len();
-        loop {
-            i -= 1;
-            buf[i] = b'0' + (v % 10) as u8;
-            v /= 10;
-            if v == 0 {
-                break;
-            }
-        }
-        core::str::from_utf8(&buf[i..]).unwrap_or("?")
-    }
 
     thyra_kernel::command!("touch", "poll the FT5336: prints touches for 10 s", |_| {
         use thyra_drivers::ft5336;
