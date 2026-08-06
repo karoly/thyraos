@@ -3,12 +3,9 @@
 ## Where the method comes from
 
 Certification test suites for safety RTOSes (IEC 61508, DO-178C
-artifacts) are proprietary, but their categories are not, and several
-public projects encode the same discipline: Zephyr's kernel tests
-(written for its IEC 61508 auditable branch), the ESA-funded RTEMS SMP
-qualification (open requirements with linked test cases), FreeRTOS's
-CBMC proofs, and the Open POSIX Test Suite. ThyraOS's validation suite
-implements those categories natively: API contract per primitive
+artifacts) are proprietary, but their categories are not: they are
+visible in the public qualification work around such systems. ThyraOS's
+validation suite implements those categories natively: API contract per primitive
 including every error path, robustness under exhaustion, scheduling
 determinism, wakeup ordering, priority inheritance, timing with hard
 bounds, and soak.

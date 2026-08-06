@@ -48,6 +48,30 @@
         thyra,pin-exports = "I2C4_SCL", "I2C4_SDA";
     };
 
+    /* ETH1, the EQOS MAC, wired to a LAN8740A PHY over MII (id read
+     * from silicon; the RMII-only LAN8742 of most ST boards cannot do
+     * MII). Station management rides the two pins here; the 13-line
+     * MII data path is the ETH_MII_PINS array. The DMA works out of
+     * the ETH_SRAM region below: it cannot reach the M7's DTCM. */
+    ethernet@40028000 {
+        compatible = "thyra,mmio";
+        reg = <0x40028000 0x2000>;
+        interrupts = <61>;
+        pins = "PA2.11", "PC1.11"; /* MDIO, MDC */
+        thyra,export = "ETH";
+        thyra,pin-exports = "ETH_MDIO", "ETH_MDC";
+    };
+    /* The top 64 KiB of AXI SRAM, reserved for networking: DMA rings
+     * and buffers at the bottom (driver layout), frame scratch and
+     * the netd stack above (platform layout). Kept out of every
+     * linker script; the region export is the single source of the
+     * base address. */
+    eth-sram {
+        compatible = "thyra,region";
+        reg = <0x24070000 0x10000>;
+        thyra,export = "ETH_SRAM";
+    };
+
     /* True random number generator. */
     rng@48021800 {
         compatible = "thyra,mmio";
@@ -99,9 +123,10 @@
     };
 
     /* LTDC feeding the on-board RK043FN48H 4.3" 480x272 RGB panel.
-     * Timings from ST's panel component (rk043fn48h.h); Zephyr ships a
-     * different but equally working split, so a change here needs a
-     * picture on glass as proof. Pixel clock is PLL3R, programmed by
+     * Timings from ST's panel component (rk043fn48h.h); other splits
+     * of the same blanking budget also drive the glass, so a change
+     * here needs a picture on the panel as proof, not a datasheet
+     * argument. Pixel clock is PLL3R, programmed by
      * the driver: HSI 64 / M8 x N100 / R83 = 9.64 MHz, ST's target
      * reached from our HSI-fed PLL mux instead of their HSE. */
     ltdc@50001000 {
@@ -148,16 +173,10 @@
         LCD_DISP = "PD7";
         /* Panel + touch reset, pulled up in hardware; UM2488 I/O table. */
         LCD_RST = "PB12";
-        /* Ethernet station management to the on-board PHY (MII wiring).
-         * Chip AF per embassy stm32-data, board routing per Zephyr's
-         * stm32h745i_disco tree (eth_mdio_pa2/eth_mdc_pc1); the PHY
-         * answers at MDIO address 1. */
-        ETH_MDIO = "PA2.11";
-        ETH_MDC = "PC1.11";
     };
 
-    /* The SDRAM's 38 lines, all AF12, agreed between the ST BSP
-     * (SDRAM_MspInit) and Zephyr's board tree pin by pin. Order:
+    /* The SDRAM's 38 lines, all AF12 (ST BSP SDRAM_MspInit), proven
+     * by the sdram pattern test. Order:
      * D0..D15, A0..A11, BA0/BA1, then control. */
     pin-arrays {
         SDRAM_PINS =
@@ -173,8 +192,8 @@
             "PG8.12",                                   /* SDCLK    */
             "PF11.12", "PG15.12",                       /* SDNRAS, SDNCAS */
             "PH5.12", "PH6.12", "PH7.12";               /* SDNWE, SDNE1, SDCKE1 */
-        /* The PHY's MII data path, all AF11; chip AFs per embassy
-         * stm32-data, routing per Zephyr's stm32h745i_disco tree. The
+        /* The PHY's MII data path, all AF11 (datasheet AF table),
+         * proven end to end by live DHCP/NTP/HTTP traffic. The
          * half-duplex signals (CRS, COL) stay unrouted: the board
          * shares them with QSPI_BK2 behind open solder bridges, and
          * full duplex never uses them. */
@@ -188,8 +207,8 @@
             "PG11.11",                         /* TX_EN  */
             "PG13.11", "PG12.11",              /* TXD0, TXD1 */
             "PC2.11", "PE2.11";                /* TXD2, TXD3 */
-        /* The panel's 28 LTDC lines, all AF14; UM2488 table 11 and
-         * Zephyr's board tree agree signal by signal. Order:
+        /* The panel's 28 LTDC lines, all AF14, per UM2488 table 11,
+         * signal by signal. Order:
          * R0..R7, G0..G7, B0..B7, DE, CLK, HSYNC, VSYNC. */
         LTDC_PINS =
             "PI15.14", "PJ0.14", "PJ1.14", "PH9.14",    /* R0..R3 */
@@ -236,6 +255,9 @@
     };
 
     constants-u8 {
+        /* The LAN8740A answers here; identified on silicon by its id
+         * registers (0007:c111). The shell still scans on a miss. */
+        ETH_PHY_ADDR = <1>;
         DAC1_OUT1_ADC1_CH = <18>; /* ADC1 INP18 shares the PA4 pad */
         /* The FT5336 is mounted rotated: its raw X runs along the
          * panel's vertical axis and raw Y along the horizontal, with

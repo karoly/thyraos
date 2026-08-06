@@ -3,6 +3,7 @@
 #![no_std]
 
 pub mod ft5336;
+pub mod phy;
 pub mod gicv2;
 pub mod ncring;
 pub mod gicv3;

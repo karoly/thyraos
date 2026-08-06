@@ -83,6 +83,14 @@ pub trait BlockDevice {
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError>;
 }
 
+/// A clause-22 MDIO station-management bus: the two-wire management
+/// side of an ethernet PHY, however the SoC implements the master.
+pub trait MdioBus {
+    /// Read a PHY register; None when the bus never completes.
+    fn read(&mut self, phy: u8, reg: u8) -> Option<u16>;
+    fn write(&mut self, phy: u8, reg: u8, value: u16) -> Option<()>;
+}
+
 /// A frame-level ethernet device: whole frames in, whole frames out,
 /// FCS handled by the hardware on both sides.
 pub trait EthDevice {

@@ -20,24 +20,25 @@ use thyra_kernel::prelude::*;
 use thyra_kernel::sync::Mutex;
 
 use board_current as board;
+use thyra_drivers::phy;
 use thyra_drivers::stm32h7::{eth, gpio, rtc};
 use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpStep};
 
-/// The networking slice of AXI SRAM (top 64 KiB, 0x2407_0000..
-/// 0x2408_0000; the ETH driver owns the bottom for its DMA rings and
-/// buffers, ending at 0x2407_5B00). Nothing here may live in .bss:
-/// the M7's DTCM is nearly full and its last bytes are the
+/// Layout within the board tree's ETH_SRAM region: the driver claims
+/// the first `eth::RAM_CLAIM` bytes for its DMA rings and buffers,
+/// the platform takes the rest. Nothing here may live in .bss: the
+/// M7's DTCM is nearly full and its last bytes are the
 /// boot/interrupt stack; 2.3 KiB of new statics once left it 512
 /// bytes and the board fault-looped at the first tick (the linker now
 /// asserts 2 KiB headroom).
 ///
-///   0x2407_8000  RX frame scratch (1600 B)
-///   0x2407_8700  TX frame scratch (700 B)
-///   0x2407_A000  netd task stack  (8 KiB)
+///   +0x8000  RX frame scratch (1600 B)
+///   +0x8700  TX frame scratch (700 B)
+///   +0xA000  netd task stack  (8 KiB)
 ///
 /// The scratch refs are created exactly once, in `link_up`.
-const RX_SCRATCH: usize = 0x2407_8000;
-const TX_SCRATCH: usize = 0x2407_8700;
+const RX_SCRATCH: usize = board::ETH_SRAM.base + 0x8000;
+const TX_SCRATCH: usize = board::ETH_SRAM.base + 0x8700;
 
 static NET: Mutex<Option<Netif<eth::Eth>>> = Mutex::new(None);
 
@@ -70,34 +71,22 @@ fn link_up() -> Result<(), &'static str> {
     }
     route_pins();
     let mut mdio = eth::Mdio::new();
-    // The PHY answers at address 1 on this board, but scanning is free.
-    let mut phy = None;
-    for addr in 0..32u8 {
-        match mdio.read(addr, eth::PHYID1) {
-            Some(0xFFFF) | Some(0x0000) | None => {}
-            Some(_) => {
-                phy = Some(addr);
-                break;
-            }
-        }
-    }
-    let phy = phy.ok_or("no PHY on MDIO")?;
+    let addr = phy::find(&mut mdio, board::ETH_PHY_ADDR).ok_or("no PHY on MDIO")?;
     let mut bmsr = 0;
     for _ in 0..40 {
-        bmsr = mdio.read(phy, eth::BMSR).unwrap_or(0);
-        if bmsr & eth::BMSR_ANEG_DONE != 0 && bmsr & eth::BMSR_LINK != 0 {
+        bmsr = phy::bmsr(&mut mdio, addr);
+        if bmsr & phy::BMSR_ANEG_DONE != 0 && bmsr & phy::BMSR_LINK != 0 {
             break;
         }
         sched::sleep_ms(100);
     }
-    if bmsr & eth::BMSR_LINK == 0 {
+    if bmsr & phy::BMSR_LINK == 0 {
         return Err("no link (cable?)");
     }
-    let common = mdio.read(phy, eth::ANAR).unwrap_or(0) & mdio.read(phy, eth::ANLPAR).unwrap_or(0);
-    let speed100 = common & (3 << 7) != 0;
-    let full_duplex = common & (1 << 8) != 0 || (common & (3 << 7) == 0 && common & (1 << 6) != 0);
+    let (speed100, full_duplex) = phy::negotiated(&mut mdio, addr);
     let mac = eth::board_mac();
-    let dev = eth::Eth::up(&mac, speed100, full_duplex).ok_or("MAC DMA reset stuck")?;
+    let dev = eth::Eth::up(&board::ETH_SRAM, &mac, speed100, full_duplex)
+        .ok_or("MAC DMA reset stuck")?;
     // SAFETY: fixed scratch addresses nothing else references; taken
     // exactly once (guarded by `net.is_some()` above under the lock).
     let (rx, tx) = unsafe {
@@ -112,10 +101,10 @@ fn link_up() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// netd's stack, also in the AXI carve-out: DTCM has no 8 KiB to
-/// spare (a `Task<8192>` static was the difference between linking
-/// and "section '.bss' will not fit in region 'DTCM'").
-const NETD_STACK: usize = 0x2407_A000;
+/// netd's stack, also inside ETH_SRAM: DTCM has no 8 KiB to spare (a
+/// `Task<8192>` static was the difference between linking and
+/// "section '.bss' will not fit in region 'DTCM'").
+const NETD_STACK: usize = board::ETH_SRAM.base + 0xA000;
 const NETD_STACK_LEN: usize = 8192;
 
 /// Spawn the attendant on first bring-up; before `net` runs there is

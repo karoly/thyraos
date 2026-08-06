@@ -5,8 +5,10 @@
 //! against ST's stm32h7xx_hal_eth.h.
 //!
 //! Memory: the ETH DMA cannot reach the M7's DTCM (where this image's
-//! data lives), so rings and buffers sit in a carved-out top slice of
-//! AXI SRAM. The M7 D-cache is on and no MPU region is spare (0 is
+//! data lives), so rings and buffers live in the DMA-reachable region
+//! the board tree dedicates to ethernet (the `ETH_SRAM` export, a
+//! slice of AXI SRAM on the DISCO), handed to [`Eth::up`] as data.
+//! The M7 D-cache is on and no MPU region is spare (0 is
 //! SRAM3, 1..15 are stack guards), so coherence is explicit: clean
 //! before handing lines to the DMA, invalidate before reading them
 //! back. Descriptors are spaced one per cache line (DSL=4) so a clean
@@ -26,18 +28,6 @@ const MOC_RD: u32 = 0b11 << 2;
 /// CSR clock range 150..250 MHz: MDC = HCLK/102, ~2 MHz at our 200 MHz
 /// AHB, inside the IEEE 2.5 MHz ceiling.
 const CR_DIV102: u32 = 0b0100 << 8;
-
-/// Clause-22 management registers every PHY implements.
-pub const BMCR: u8 = 0;
-pub const BMSR: u8 = 1;
-pub const PHYID1: u8 = 2;
-pub const PHYID2: u8 = 3;
-pub const ANAR: u8 = 4;
-pub const ANLPAR: u8 = 5;
-
-pub const BMSR_LINK: u16 = 1 << 2;
-pub const BMSR_ANEG_DONE: u16 = 1 << 5;
-pub const BMSR_REMOTE_FAULT: u16 = 1 << 4;
 
 pub struct Mdio(());
 
@@ -84,6 +74,15 @@ impl Default for Mdio {
     }
 }
 
+impl thyra_hal::MdioBus for Mdio {
+    fn read(&mut self, phy: u8, reg: u8) -> Option<u16> {
+        Mdio::read(self, phy, reg)
+    }
+    fn write(&mut self, phy: u8, reg: u8, value: u16) -> Option<()> {
+        Mdio::write(self, phy, reg, value)
+    }
+}
+
 // ---- frame TX/RX over the descriptor DMA -------------------------------
 
 const MACCR: usize = ETH_BASE + 0x000;
@@ -126,20 +125,17 @@ const RDES3_WB_LD: u32 = 1 << 28;
 const RDES3_WB_ES: u32 = 1 << 15;
 const RDES3_WB_PL: u32 = 0x7FFF;
 
-/// DMA-reachable scratch: the top 64 KiB of AXI SRAM. Nothing else in
-/// the tree claims it (the linker stays inside DTCM; `dmatest` scrubs
-/// the bottom 128 KiB).
-const ETH_RAM: usize = 0x2407_0000;
 const TX_COUNT: usize = 4;
 const RX_COUNT: usize = 8;
 /// One descriptor per 32-byte cache line: 16 architectural bytes plus
 /// a DSL=4 (four-word) skip.
 const DESC_STRIDE: usize = 32;
-const TXD: usize = ETH_RAM;
-const RXD: usize = ETH_RAM + 0x200;
 const BUF_LEN: usize = 1600; // max frame 1518, rounded to whole lines
-const TXBUF: usize = ETH_RAM + 0x1000;
-const RXBUF: usize = TXBUF + TX_COUNT * BUF_LEN;
+
+/// Bytes the driver claims from the base of the RAM region the board
+/// tree hands to [`Eth::up`] (descriptors, then buffers); the
+/// platform owns everything above this offset.
+pub const RAM_CLAIM: usize = 0x6000;
 
 const DCIMVAC: usize = 0xE000_EF5C; // d-cache invalidate by address
 const DCCMVAC: usize = 0xE000_EF68; // d-cache clean by address
@@ -165,13 +161,31 @@ fn desc(base: usize, i: usize, word: usize) -> *mut u32 {
 pub struct Eth {
     tx_next: usize,
     rx_next: usize,
+    txd: usize,
+    rxd: usize,
+    txbuf: usize,
+    rxbuf: usize,
 }
 
 impl Eth {
-    /// Full MAC + DMA bring-up. The PHY must have negotiated already
+    /// Full MAC + DMA bring-up; `ram` is the DMA-reachable region the
+    /// board tree dedicates to ethernet (the driver claims its first
+    /// [`RAM_CLAIM`] bytes). The PHY must have negotiated already
     /// (the DMA reset needs the PHY's MII clocks: without a live link
     /// it never completes, hence the timeout).
-    pub fn up(mac: &[u8; 6], speed100: bool, full_duplex: bool) -> Option<Eth> {
+    pub fn up(
+        ram: &thyra_hal::dt::MemRegion,
+        mac: &[u8; 6],
+        speed100: bool,
+        full_duplex: bool,
+    ) -> Option<Eth> {
+        if ram.len < RAM_CLAIM {
+            return None;
+        }
+        let txd = ram.base;
+        let rxd = ram.base + 0x200;
+        let txbuf = ram.base + 0x1000;
+        let rxbuf = txbuf + TX_COUNT * BUF_LEN;
         unsafe {
             write_volatile(DMAMR as *mut u32, DMAMR_SWR);
             let mut ok = false;
@@ -188,30 +202,30 @@ impl Eth {
             // Rings: TX idle, every RX descriptor armed with its buffer.
             for i in 0..TX_COUNT {
                 for w in 0..4 {
-                    write_volatile(desc(TXD, i, w), 0);
+                    write_volatile(desc(txd, i, w), 0);
                 }
-                cache_op(DCCMVAC, TXD + i * DESC_STRIDE, DESC_STRIDE);
+                cache_op(DCCMVAC, txd + i * DESC_STRIDE, DESC_STRIDE);
             }
             for i in 0..RX_COUNT {
-                write_volatile(desc(RXD, i, 0), (RXBUF + i * BUF_LEN) as u32);
-                write_volatile(desc(RXD, i, 1), 0);
-                write_volatile(desc(RXD, i, 2), 0);
-                write_volatile(desc(RXD, i, 3), RDES3_OWN | RDES3_IOC | RDES3_BUF1V);
-                cache_op(DCCMVAC, RXD + i * DESC_STRIDE, DESC_STRIDE);
+                write_volatile(desc(rxd, i, 0), (rxbuf + i * BUF_LEN) as u32);
+                write_volatile(desc(rxd, i, 1), 0);
+                write_volatile(desc(rxd, i, 2), 0);
+                write_volatile(desc(rxd, i, 3), RDES3_OWN | RDES3_IOC | RDES3_BUF1V);
+                cache_op(DCCMVAC, rxd + i * DESC_STRIDE, DESC_STRIDE);
                 // No dirty lines may shadow a DMA-owned buffer.
-                cache_op(DCIMVAC, RXBUF + i * BUF_LEN, BUF_LEN);
+                cache_op(DCIMVAC, rxbuf + i * BUF_LEN, BUF_LEN);
             }
 
             // DSL=4 words: 32-byte descriptor stride (one cache line).
             write_volatile(DMACCR as *mut u32, 4 << 18);
             write_volatile(DMACTCR as *mut u32, 32 << 16); // TPBL
             write_volatile(DMACRCR as *mut u32, (32 << 16) | ((BUF_LEN as u32) << 1));
-            write_volatile(DMACTDLAR as *mut u32, TXD as u32);
+            write_volatile(DMACTDLAR as *mut u32, txd as u32);
             write_volatile(DMACTDRLR as *mut u32, TX_COUNT as u32 - 1);
-            write_volatile(DMACTDTPR as *mut u32, TXD as u32);
-            write_volatile(DMACRDLAR as *mut u32, RXD as u32);
+            write_volatile(DMACTDTPR as *mut u32, txd as u32);
+            write_volatile(DMACRDLAR as *mut u32, rxd as u32);
             write_volatile(DMACRDRLR as *mut u32, RX_COUNT as u32 - 1);
-            write_volatile(DMACRDTPR as *mut u32, (RXD + (RX_COUNT - 1) * DESC_STRIDE) as u32);
+            write_volatile(DMACRDTPR as *mut u32, (rxd + (RX_COUNT - 1) * DESC_STRIDE) as u32);
 
             // Store-and-forward both ways: whole frames, no underflow.
             write_volatile(MTLTQOMR as *mut u32, read_volatile(MTLTQOMR as *const u32) | MTLTQOMR_TSF);
@@ -239,7 +253,7 @@ impl Eth {
             write_volatile(DMACTCR as *mut u32, read_volatile(DMACTCR as *const u32) | 1);
             write_volatile(DMACRCR as *mut u32, read_volatile(DMACRCR as *const u32) | 1);
         }
-        Some(Eth { tx_next: 0, rx_next: 0 })
+        Some(Eth { tx_next: 0, rx_next: 0, txd, rxd, txbuf, rxbuf })
     }
 
     /// All-frames mode for sniffing; normal mode filters to our
@@ -255,26 +269,26 @@ impl Eth {
             return false;
         }
         let i = self.tx_next;
-        let d = TXD + i * DESC_STRIDE;
+        let d = self.txd + i * DESC_STRIDE;
         cache_op(DCIMVAC, d, DESC_STRIDE);
-        if unsafe { read_volatile(desc(TXD, i, 3)) } & TDES3_OWN != 0 {
+        if unsafe { read_volatile(desc(self.txd, i, 3)) } & TDES3_OWN != 0 {
             return false;
         }
-        let buf = TXBUF + i * BUF_LEN;
+        let buf = self.txbuf + i * BUF_LEN;
         unsafe {
             core::ptr::copy_nonoverlapping(frame.as_ptr(), buf as *mut u8, frame.len());
             cache_op(DCCMVAC, buf, frame.len());
-            write_volatile(desc(TXD, i, 0), buf as u32);
-            write_volatile(desc(TXD, i, 1), 0);
-            write_volatile(desc(TXD, i, 2), frame.len() as u32 & TDES2_B1L);
+            write_volatile(desc(self.txd, i, 0), buf as u32);
+            write_volatile(desc(self.txd, i, 1), 0);
+            write_volatile(desc(self.txd, i, 2), frame.len() as u32 & TDES2_B1L);
             write_volatile(
-                desc(TXD, i, 3),
+                desc(self.txd, i, 3),
                 TDES3_OWN | TDES3_FD | TDES3_LD | (frame.len() as u32 & TDES3_FL),
             );
             cache_op(DCCMVAC, d, DESC_STRIDE);
             // Doorbell: tail is one past the last armed descriptor.
             let next = (i + 1) % TX_COUNT;
-            write_volatile(DMACTDTPR as *mut u32, (TXD + next * DESC_STRIDE) as u32);
+            write_volatile(DMACTDTPR as *mut u32, (self.txd + next * DESC_STRIDE) as u32);
         }
         self.tx_next = (i + 1) % TX_COUNT;
         true
@@ -286,13 +300,13 @@ impl Eth {
     pub fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
         loop {
             let i = self.rx_next;
-            let d = RXD + i * DESC_STRIDE;
+            let d = self.rxd + i * DESC_STRIDE;
             cache_op(DCIMVAC, d, DESC_STRIDE);
-            let rdes3 = unsafe { read_volatile(desc(RXD, i, 3)) };
+            let rdes3 = unsafe { read_volatile(desc(self.rxd, i, 3)) };
             if rdes3 & RDES3_OWN != 0 {
                 return None;
             }
-            let buf = RXBUF + i * BUF_LEN;
+            let buf = self.rxbuf + i * BUF_LEN;
             let mut got = None;
             // Context descriptors, split frames and error summaries all
             // just recycle the slot.
@@ -309,10 +323,10 @@ impl Eth {
             }
             unsafe {
                 cache_op(DCIMVAC, buf, BUF_LEN);
-                write_volatile(desc(RXD, i, 0), buf as u32);
-                write_volatile(desc(RXD, i, 1), 0);
-                write_volatile(desc(RXD, i, 2), 0);
-                write_volatile(desc(RXD, i, 3), RDES3_OWN | RDES3_IOC | RDES3_BUF1V);
+                write_volatile(desc(self.rxd, i, 0), buf as u32);
+                write_volatile(desc(self.rxd, i, 1), 0);
+                write_volatile(desc(self.rxd, i, 2), 0);
+                write_volatile(desc(self.rxd, i, 3), RDES3_OWN | RDES3_IOC | RDES3_BUF1V);
                 cache_op(DCCMVAC, d, DESC_STRIDE);
                 write_volatile(DMACRDTPR as *mut u32, d as u32);
             }

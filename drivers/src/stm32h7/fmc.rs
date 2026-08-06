@@ -44,8 +44,8 @@ const CMD_CTB2: u32 = 1 << 3;
 const MODE_REGISTER: u32 = 0x230;
 
 /// SDRTR count: 64 ms / 4096 rows at 100 MHz is 1562 cycles; minus the
-/// mandated margin of 20 gives 1542, and ST/Zephyr ship 1539 (0x603)
-/// for this board. Smaller only refreshes more often.
+/// mandated margin of 20 gives 1542, and ST ships 1539 (0x603) for
+/// this board. Smaller only refreshes more often.
 const REFRESH_COUNT: u32 = 1539;
 
 fn reg(a: usize) -> u32 {
