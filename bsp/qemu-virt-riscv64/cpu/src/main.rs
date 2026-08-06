@@ -64,22 +64,50 @@ extern "C" fn kmain(_hartid: usize, dtb: usize) -> ! {
     })
 }
 
-// Poll the UART RX into the kernel's stdin at tick rate, because QEMU virt
-// keyboard input without needing GIC/PLIC wiring yet.
+/// Drain the UART receive FIFO into the kernel's stdin. Runs in
+/// interrupt context, so it does the least work that empties the
+/// hardware: anything longer would hold off every other interrupt.
+fn uart_rx_isr() {
+    while let Some(b) = UART.read_byte() {
+        thyra_kernel::console::stdin_push(b);
+    }
+}
+
+/// Poll the UART at tick rate. Only used when the PLIC is unusable,
+/// so that a console still exists to say why.
 static INPUT_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
 
 fn input_pump() {
     loop {
-        while let Some(b) = UART.read_byte() {
-            thyra_kernel::console::stdin_push(b);
-        }
+        uart_rx_isr();
         thyra_kernel::sched::sleep(2);
     }
 }
 
 fn platform_tasks() {
-    INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+    // Interrupt-driven receive if the PLIC will have us, polling if
+    // not. The fallback matters: a board whose firmware left the
+    // controller undelegated would otherwise boot with a console that
+    // prints but never listens, which looks like a hung kernel.
+    if let (Some(irq), true) = (
+        board::CONSOLE.mmio.irq,
+        thyra_arch_riscv64::init_plic(board::PLIC.base, PLIC_CONTEXT_S_MODE),
+    ) {
+        UART.enable_rx_interrupt();
+        thyra_kernel::irq::register(
+            thyra_arch_riscv64::EXTERNAL_BASE + irq as usize,
+            uart_rx_isr,
+        );
+    } else {
+        thyra_kernel::kprintln!("console: falling back to polled receive");
+        INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+    }
 }
+
+/// Context 1 is hart 0 in S-mode; context 0 is hart 0 in M-mode, which
+/// belongs to OpenSBI. The pairing is per SoC, from its `plic` node's
+/// `interrupts-extended`, not architectural.
+const PLIC_CONTEXT_S_MODE: usize = 1;
 
 fn no_notify() {}
 

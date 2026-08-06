@@ -22,6 +22,12 @@
         thyra,export = "CONSOLE";
     };
 
+    plic@c000000 {
+        compatible = "thyra,mmio";
+        reg = <0x0c000000 0x600000>;
+        thyra,export = "PLIC";
+    };
+
     /* time CSR rate (the DTB's timebase-frequency). */
     constants-u64 {
         TIMEBASE_HZ = <10000000>;

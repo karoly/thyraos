@@ -27,10 +27,62 @@ const SIE_SSIE: u64 = 1 << 1;
 const SIP_SSIP: u64 = 1 << 1;
 const SSTATUS_SIE: u64 = 1 << 1;
 
+/// Supervisor external interrupt: cause 9, the one the PLIC raises.
+const SCAUSE_S_EXT: u64 = SCAUSE_INT | 9;
+const SIE_SEIE: u64 = 1 << 9;
+
 /// The interrupt line the software interrupt is registered under.
 /// RISC-V numbers its local interrupts by `scause` code, so 1 is the
 /// supervisor software interrupt and the number is not invented here.
 pub const IRQ_SOFT: usize = 1;
+
+/// External interrupt lines are PLIC source numbers, which start at 1
+/// and collide with the local cause numbers. `register` therefore
+/// takes an external source as `EXTERNAL_BASE + source`, keeping one
+/// flat line space for `kernel::irq` as every other arch has.
+pub const EXTERNAL_BASE: usize = 0x1000;
+
+/// Highest PLIC source this table holds. The SG2000 declares 101
+/// sources (`riscv,ndev = 0x65`) and QEMU virt declares 53, so 128
+/// covers both with room to spare.
+const MAX_SOURCES: usize = 128;
+
+static EXT_HANDLERS: [core::sync::atomic::AtomicUsize; MAX_SOURCES] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_SOURCES];
+
+/// The PLIC and the context this hart uses, once a board declares one.
+static PLIC_BASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PLIC_CONTEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Adopt a PLIC. `context` is the (hart, privilege) pair this kernel
+/// runs as, which is 1 on both boards here: context 0 is hart 0 in
+/// M-mode, context 1 is hart 0 in S-mode.
+///
+/// Returns false when S-mode cannot drive the controller. On T-Head
+/// parts a delegation bit at `0x1F_FFFC` must be set from M-mode
+/// before S-mode accesses take effect, and if firmware never set it
+/// the PLIC silently swallows every write. Refusing loudly beats
+/// booting into a system that takes no external interrupts and cannot
+/// say why.
+pub fn init_plic(base: usize, context: usize) -> bool {
+    // SAFETY: the caller passes its board's PLIC base.
+    let plic = unsafe { thyra_drivers::plic::Plic::new(base) };
+    if !plic.s_mode_access_works(context) {
+        thyra_kernel::kprintln!(
+            "PLIC at {base:#x}: S-mode access does not take effect. On a T-Head core \
+             this means firmware left the delegation bit at {:#x} clear.",
+            thyra_drivers::plic::THEAD_CTRL
+        );
+        return false;
+    }
+    plic.init_context(context);
+    PLIC_BASE.store(base, Ordering::Release);
+    PLIC_CONTEXT.store(context, Ordering::Release);
+    unsafe {
+        asm!("csrs sie, {}", in(reg) SIE_SEIE);
+    }
+    true
+}
 
 /// Handler for the supervisor software interrupt, or 0 for none.
 static SOFT_HANDLER: core::sync::atomic::AtomicUsize =
@@ -40,16 +92,34 @@ static SOFT_HANDLER: core::sync::atomic::AtomicUsize =
 /// supported today: external lines need the PLIC, which is not written
 /// yet, and a silent no-op for those would be worse than a refusal.
 pub fn irq_register(line: usize, handler: fn()) {
-    if line != IRQ_SOFT {
+    if line == IRQ_SOFT {
+        SOFT_HANDLER.store(handler as usize, Ordering::Release);
+        unsafe {
+            asm!("csrs sie, {}", in(reg) SIE_SSIE);
+        }
+        return;
+    }
+    if line < EXTERNAL_BASE {
         thyra_kernel::kprintln!(
-            "irq_register({line}): riscv64 has no PLIC driver yet; only line {IRQ_SOFT} works"
+            "irq_register({line}): local line {line} has no handler slot; \
+             use IRQ_SOFT, or EXTERNAL_BASE + <plic source>"
         );
         return;
     }
-    SOFT_HANDLER.store(handler as usize, Ordering::Release);
-    unsafe {
-        asm!("csrs sie, {}", in(reg) SIE_SSIE);
+    let src = line - EXTERNAL_BASE;
+    let base = PLIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        thyra_kernel::kprintln!("irq_register: PLIC source {src} needs a PLIC; none adopted");
+        return;
     }
+    if src == 0 || src >= MAX_SOURCES {
+        thyra_kernel::kprintln!("irq_register: PLIC source {src} out of range (1..{MAX_SOURCES})");
+        return;
+    }
+    EXT_HANDLERS[src].store(handler as usize, Ordering::Release);
+    // SAFETY: `base` was validated in `init_plic`.
+    let plic = unsafe { thyra_drivers::plic::Plic::new(base) };
+    plic.enable(PLIC_CONTEXT.load(Ordering::Acquire), src, 1);
 }
 
 /// Raise the supervisor software interrupt on this core.
@@ -169,6 +239,37 @@ extern "C" fn riscv_trap_handler() {
             // SAFETY: only ever stored from a `fn()` in `irq_register`.
             let f: fn() = unsafe { core::mem::transmute(h) };
             f();
+        }
+        thyra_kernel::sched::maybe_preempt();
+        return;
+    }
+    if scause == SCAUSE_S_EXT {
+        let base = PLIC_BASE.load(Ordering::Acquire);
+        if base != 0 {
+            // SAFETY: validated in `init_plic`.
+            let plic = unsafe { thyra_drivers::plic::Plic::new(base) };
+            let ctx = PLIC_CONTEXT.load(Ordering::Acquire);
+            // Drain: one external interrupt can stand for several
+            // pending sources, and leaving one unclaimed would fire
+            // this trap forever.
+            while let Some(src) = plic.claim(ctx) {
+                let h = EXT_HANDLERS
+                    .get(src as usize)
+                    .map(|s| s.load(Ordering::Acquire))
+                    .unwrap_or(0);
+                if h != 0 {
+                    // SAFETY: only ever stored from a `fn()`.
+                    let f: fn() = unsafe { core::mem::transmute(h) };
+                    f();
+                } else {
+                    // Report once and mask it: an unhandled source
+                    // that stays enabled is a livelock, not a warning.
+                    thyra_kernel::kprintln!("unhandled PLIC source {src}, masking it");
+                    plic.disable(ctx, src as usize);
+                }
+                // Complete regardless, or the source stays masked.
+                plic.complete(ctx, src);
+            }
         }
         thyra_kernel::sched::maybe_preempt();
         return;

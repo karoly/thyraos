@@ -21,20 +21,47 @@ fn putc(b: u8) {
     UART.write_byte(b);
 }
 
-/// Poll UART RX into the kernel's stdin until the PLIC driver lands.
+/// Drain the UART receive FIFO into the kernel's stdin, in interrupt
+/// context, so it does the least work that empties the hardware.
+fn uart_rx_isr() {
+    while let Some(b) = UART.read_byte() {
+        thyra_kernel::console::stdin_push(b);
+    }
+}
+
+/// Poll the UART at tick rate, used only when the PLIC is unusable.
 static INPUT_PUMP: thyra_kernel::task::Task<8192> = thyra_kernel::task::Task::new();
 
 fn input_pump() {
     loop {
-        while let Some(b) = UART.read_byte() {
-            thyra_kernel::console::stdin_push(b);
-        }
+        uart_rx_isr();
         thyra_kernel::sched::sleep(2);
     }
 }
 
+/// Context 1 is hart 0 in S-mode; context 0 is hart 0 in M-mode and
+/// belongs to OpenSBI. From the SG2000 device tree's `plic` node.
+const PLIC_CONTEXT_S_MODE: usize = 1;
+
 fn platform_tasks() {
-    INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+    // The C906 is a T-Head core, and a T-Head PLIC ignores S-mode
+    // accesses until firmware sets a delegation bit that only M-mode
+    // can write. `init_plic` tests for that rather than assuming it,
+    // and this board keeps its polled fallback so a console still
+    // exists to report the problem.
+    if let (Some(irq), true) = (
+        board::CONSOLE.mmio.irq,
+        thyra_arch_riscv64::init_plic(board::PLIC.base, PLIC_CONTEXT_S_MODE),
+    ) {
+        UART.enable_rx_interrupt();
+        thyra_kernel::irq::register(
+            thyra_arch_riscv64::EXTERNAL_BASE + irq as usize,
+            uart_rx_isr,
+        );
+    } else {
+        thyra_kernel::kprintln!("console: falling back to polled receive");
+        INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+    }
 }
 
 fn irq_init() {

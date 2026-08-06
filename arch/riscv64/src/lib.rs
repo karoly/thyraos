@@ -35,8 +35,12 @@ mod stub {
         unimplemented!("riscv64 only")
     }
     pub const IRQ_SOFT: usize = 1;
+    pub const EXTERNAL_BASE: usize = 0x1000;
     pub fn irq_register(_line: usize, _handler: fn()) {}
     pub fn soft_irq_self() {}
+    pub fn init_plic(_base: usize, _context: usize) -> bool {
+        false
+    }
 }
 #[cfg(not(target_arch = "riscv64"))]
 pub use stub::*;

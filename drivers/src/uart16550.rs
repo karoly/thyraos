@@ -1,4 +1,4 @@
-//! 16550-compatible UART, transmit-only for now.
+//! 16550-compatible UART.
 //!
 //! Used by QEMU virt riscv64 (ns16550a at 0x1000_0000, byte registers,
 //! `reg_shift = 0`) and later by the RTD1619B, whose UARTs are the same
@@ -10,6 +10,8 @@ use core::ptr;
 
 const THR: usize = 0; // transmit holding register (write)
 const RBR: usize = 0; // receive buffer register (read)
+const IER: usize = 1; // interrupt enable register
+const IER_RDA: u8 = 1 << 0; // received-data-available interrupt
 const LSR: usize = 5; // line status register
 const LSR_DR: u8 = 1 << 0; // receive data ready
 const LSR_THRE: u8 = 1 << 5; // transmit holding register empty
@@ -36,6 +38,19 @@ impl Uart16550 {
         unsafe {
             while ptr::read_volatile(self.reg(LSR)) & LSR_THRE == 0 {}
             ptr::write_volatile(self.reg(THR), b);
+        }
+    }
+
+    /// Ask the UART to raise an interrupt when a byte arrives.
+    ///
+    /// The controller upstream (a PLIC, say) still has to route the
+    /// line, and the previous boot stage has usually left every
+    /// interrupt source disabled here, so this is the half nobody
+    /// remembers until the console silently never wakes.
+    pub fn enable_rx_interrupt(&self) {
+        unsafe {
+            let ier = self.reg(IER);
+            ptr::write_volatile(ier, ptr::read_volatile(ier) | IER_RDA);
         }
     }
 
