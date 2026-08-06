@@ -10,6 +10,27 @@ or an architecture; it receives what it needs through `BootInfo`, which
 each image fills in. That is the rule that keeps one kernel source
 running on four instruction sets.
 
+**Drivers are their own layer, and they are the bulk of the code.** A
+driver owns its peripheral's registers and nothing else touches them,
+which is why the long edge on the right of the diagram runs from the
+driver band straight to the peripherals: there is no HAL crate in
+between, just plain memory-mapped access. A driver reaches back up into
+the kernel for exactly two things, an interrupt registration and a
+primitive to signal a waiting task with, and that is the "wake a task"
+edge. Four vendor families exist today:
+
+| family | what is in it |
+| --- | --- |
+| `stm32h7` | 19 modules: GPIO, EXTI, USART, SDMMC, QUADSPI, ADC, DAC, DMA, TIM, I2C, SPI, RNG, RTC, IWDG, CRC, HSEM, plus clock and pin support |
+| `xmc4` | 10 modules: SCU, GPIO, USIC-UART, CCU4, FCE, SDMMC, plus clock and pin support |
+| `rtd16xx` | GPIO and the die-temperature sensor |
+| `imx7` | the UART |
+
+Alongside them sit the chip-independent drivers that several boards
+share: the GICv2 and GICv3 interrupt controllers, the 16550 and PL011
+UARTs, and `ncring`, the non-coherent ring buffer that carries traffic
+between cores that do not share a cache.
+
 The same layering as a directory map, for finding your way around the
 repository rather than understanding the system, is
 [here](diagrams/repo-structure.svg).
