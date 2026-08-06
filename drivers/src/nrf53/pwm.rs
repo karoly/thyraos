@@ -12,6 +12,7 @@ use thyra_hal::dt::PinRef;
 const PWM0: usize = 0x5002_1000;
 
 const TASKS_SEQSTART0: usize = PWM0 + 0x008;
+const SHORTS: usize = PWM0 + 0x200;
 const ENABLE: usize = PWM0 + 0x500;
 const MODE: usize = PWM0 + 0x504;
 const COUNTERTOP: usize = PWM0 + 0x508;
@@ -50,15 +51,23 @@ impl Rgb {
             write_volatile(PRESCALER as *mut u32, 4); // 16 MHz / 16
             write_volatile(COUNTERTOP as *mut u32, TOP as u32);
             write_volatile(DECODER as *mut u32, 2); // one value per channel
-            write_volatile(LOOP as *mut u32, 0);
             write_volatile(SEQ0_PTR as *mut u32, core::ptr::addr_of!(DUTIES) as u32);
             write_volatile(SEQ0_CNT as *mut u32, 4);
             write_volatile(SEQ0_REFRESH as *mut u32, 0);
             write_volatile(SEQ0_ENDDELAY as *mut u32, 0);
+            // Self-sustaining output: loop the sequence once, then the
+            // LOOPSDONE->SEQSTART0 short restarts it forever. EasyDMA
+            // re-reads DUTIES on every restart, so writing new duties
+            // updates the color live, with no re-trigger and no idle
+            // gap. A one-shot SEQSTART (the first cut) left the pins
+            // dark 19/20 of the time; the LED looked stuck.
+            write_volatile(LOOP as *mut u32, 1);
+            write_volatile(SHORTS as *mut u32, 1 << 2); // LOOPSDONE_SEQSTART0
             write_volatile(ENABLE as *mut u32, 1);
         }
         let mut rgb = Rgb(());
         rgb.set(0, 0, 0);
+        unsafe { write_volatile(TASKS_SEQSTART0 as *mut u32, 1) }; // kick the loop
         rgb
     }
 
@@ -66,14 +75,14 @@ impl Rgb {
     /// bit makes the compare value "time high", matching the
     /// active-high LED: verified on the glass, not the datasheet.
     pub fn set(&mut self, r: u16, g: u16, b: u16) {
+        // Update the duties in place; the looping sequence re-reads
+        // them on its next restart (within one period), no SEQSTART.
         unsafe {
             let d = core::ptr::addr_of_mut!(DUTIES) as *mut u16;
             write_volatile(d, 0x8000 | r.min(TOP));
             write_volatile(d.add(1), 0x8000 | g.min(TOP));
             write_volatile(d.add(2), 0x8000 | b.min(TOP));
             write_volatile(d.add(3), 0x8000);
-            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-            write_volatile(TASKS_SEQSTART0 as *mut u32, 1);
         }
     }
 }
