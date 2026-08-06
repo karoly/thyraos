@@ -96,63 +96,54 @@ S-mode on hart 0.
   technical reference manual, because it is exactly the kind of
   discrepancy a hardcoded constant hides.
 
-## The PLIC, and why this board still polls its console
+## The PLIC, and the day it cost
 
-A PLIC driver exists (`arch/riscv64/src/plic.rs`) and is proven on
-QEMU riscv64, where console receive runs on interrupts and no polling
-task exists at all. **On this board, reading a single PLIC register
-from S-mode stalls the core.** Not a fault, not an ignored access: the
-bus transaction never completes, and the core stops with the console
-still holding whatever it had. So this board keeps the polled pump,
-and does not probe.
+Console receive runs on interrupts through the PLIC. Getting there
+took most of a day, and almost all of it was spent believing wrong
+things, so the record is worth more than the result.
 
-How that was isolated, because the symptom is misleading. Running the
-probe inline during boot produced a board that emitted nothing at all,
-which reads as "the image is broken" and sent three attempts chasing
-the wrong thing. Moving the probe into a task and varying only its
-scheduling priority settled it:
+**The bug was one missing register read.** This is a Synopsys DW APB
+UART, not a plain 16550, and it raises a "busy detect" interrupt that
+the original 16550 has no concept of. Draining the receive FIFO does
+not clear it; only reading the Synopsys status register at index
+`0x1F` does. The T-Head PLIC latches its sources rather than following
+the line, so an interrupt that is never cleared is re-raised the
+instant the handler returns. Enable that source and the handler runs
+forever, the kernel never returns to a thread, and the console dies
+mid-sentence.
 
-| probe priority | result |
-| --- | --- |
-| 4, starved behind a suite helper at 3 | board healthy, shell answers, suite runs 71/71 |
-| 1, runs six seconds after boot | board dies at six seconds, exactly when the probe's sleep expires |
+From the outside that is indistinguishable from a hung board, which is
+how it was misdiagnosed twice: first as firmware never setting the
+T-Head delegation bit, then as PLIC access stalling the core. Both
+were symptom matches stated as conclusions. Neither survived contact
+with a measurement.
 
-Same image, same boot, one number different. The first thing the probe
-does is *read* the threshold register, so this is not a dropped write.
+**What actually settled it** was a scan that printed each address
+BEFORE touching it, so silence itself carried information, run as a
+task at a priority nothing could starve. It produced this, all six
+reads completing:
 
-**The cause is NOT established, and one obvious explanation is already
-contradicted.** The tempting story is the T-Head delegation gate: on a
-C906 the PLIC ignores S-mode until firmware sets a bit at offset
-`0x1F_FFFC` that only M-mode can write, Linux carries this as
-`thead,c900-plic`, and OpenSBI sets it in `thead_plic_plat_init`. The
-symptom fits.
+| register | value | meaning |
+| --- | --- | --- |
+| `+0x4` priority[1] | `0x00000001` | the block reads fine from S-mode |
+| `+0x1004` pending[32..63] | `0x00001000` | bit 12, so source 44, the UART, is asserting |
+| `+0x2084` ctx1 enable[32..63] | `0x00000000` | but nobody enabled it, so claim returns 0 |
+| `+0x201000` threshold ctx1 | `0x00000007` | firmware masked this context deliberately |
+| UART `IIR` | `0x7` | Synopsys busy-detect |
+| UART `USR` | `0x3` | reading it drops `IIR` to `0x1` |
 
-It cannot be the whole story, because **this board boots stock Linux,
-and that Linux drives the same PLIC from S-mode.** If the bit were
-never set, Linux would have no working interrupts either. So something
-about our access differs from Linux's, rather than the controller
-being closed to S-mode outright.
+The last two rows are the whole answer. Everything before them says
+the controller was healthy all along.
 
-Candidates worth testing, cheapest first:
+Three lessons, all paid for:
 
-- **Paging.** ThyraOS runs with `satp = 0`, in bare mode. Linux runs
-  with paging on and the PLIC mapped as a device. A C906 erratum
-  around uncached device access in bare mode would produce exactly
-  this.
-- **PMP.** OpenSBI programs physical memory protection for S-mode. If
-  the PLIC window is not granted, the result should be an access fault
-  rather than a stall, but it is one register read to check whether we
-  ever see a trap.
-- **Access width or alignment**, which some T-Head peripherals are
-  strict about.
-- **Whether U-Boot's `go` leaves the machine in the state OpenSBI set
-  up.** Linux is entered by `booti`, which is a different path.
-
-The consequence stands whatever the cause turns out to be: **the PLIC
-cannot be probed for on this SoC, because probing is itself fatal.** A
-capability test that kills the board is not a capability test. So the
-board polls, deliberately, until someone works out what Linux does
-differently.
+- **Never test a console with the console.** Every silent run taught
+  nothing because the instrument was the thing under test.
+- **A diagnostic that the system can starve is not a diagnostic.** The
+  first attempt sat at priority 4 behind a suite helper at 3 and never
+  ran, and its silence was read as a hang.
+- **Print before you touch, not after.** The address that never gets a
+  value printed beside it is the one that killed you.
 
 ## Recovering a board with no bootable media
 

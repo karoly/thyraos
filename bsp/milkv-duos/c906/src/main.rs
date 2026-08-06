@@ -43,43 +43,133 @@ fn input_pump() {
 /// belongs to OpenSBI. From the SG2000 device tree's `plic` node.
 const PLIC_CONTEXT_S_MODE: usize = 1;
 
+/// Walk the PLIC's register windows one at a time, announcing each
+/// address BEFORE touching it. Console writes poll the transmit
+/// register, so the announcement has physically left the UART before
+/// the access happens: the last address printed without a value beside
+/// it is the exact register that stalls the core.
+///
+/// Runs late and at high priority, so it cannot be starved and so
+/// there is time to attach a terminal and watch it live. The offsets
+/// climb from the cheapest window to the one `init_plic` used, which
+/// tells us whether the whole block is closed or only part of it.
+static PLIC_SCAN: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn plic_scan() {
+    thyra_kernel::sched::sleep_ms(100_000);
+    let base = board::PLIC.base;
+    const PROBES: [(usize, &str); 6] = [
+        (0x0000_0004, "priority[1]"),
+        (0x0000_1000, "pending[0]"),
+        (0x0000_2000, "enable ctx0"),
+        (0x0000_2080, "enable ctx1"),
+        (0x0020_0000, "threshold ctx0"),
+        (0x0020_1000, "threshold ctx1"),
+    ];
+    thyra_kernel::kprintln!("plic-scan: base {base:#x}, reading 6 windows");
+    for (off, what) in PROBES {
+        thyra_kernel::kprintln!("plic-scan: reading +{off:#x} ({what})");
+        let v = unsafe { core::ptr::read_volatile((base + off) as *const u32) };
+        thyra_kernel::kprintln!("plic-scan:   +{off:#x} = {v:#010x}");
+    }
+    thyra_kernel::kprintln!("plic-scan: all six reads completed");
+
+    // Reads are fine, so the earlier hang is in what came next. Take
+    // the remaining steps one at a time, announcing each before doing
+    // it, so whichever one stops the board names itself.
+    //
+    // The order matters and is the opposite of what `init_plic` did.
+    // That enabled `sie.SEIE` while the threshold was open and before
+    // any handler existed, so the first pending source would trap into
+    // a kernel with nothing to dispatch to. Here the enable bits are
+    // read first, the threshold is dropped second, and SEIE comes
+    // last, after we know what is pending.
+    let src44_word = base + 0x2000 + 0x80 + 4; // ctx1, sources 32..63
+    thyra_kernel::kprintln!("plic-scan: reading ctx1 enable word for source 44");
+    let en = unsafe { core::ptr::read_volatile(src44_word as *const u32) };
+    thyra_kernel::kprintln!("plic-scan:   ctx1 enable[32..63] = {en:#010x} (bit 12 is source 44)");
+
+    thyra_kernel::kprintln!("plic-scan: reading pending word for sources 32..63");
+    let pend = unsafe { core::ptr::read_volatile((base + 0x1004) as *const u32) };
+    thyra_kernel::kprintln!("plic-scan:   pending[32..63] = {pend:#010x}");
+
+    thyra_kernel::kprintln!("plic-scan: writing threshold ctx1 = 0 (unmask)");
+    unsafe { core::ptr::write_volatile((base + 0x201000) as *mut u32, 0) };
+    let t = unsafe { core::ptr::read_volatile((base + 0x201000) as *const u32) };
+    thyra_kernel::kprintln!("plic-scan:   threshold ctx1 now {t:#x}; writes work = {}", t == 0);
+
+    thyra_kernel::kprintln!("plic-scan: claiming without enabling SEIE");
+    let claimed = unsafe { core::ptr::read_volatile((base + 0x201004) as *const u32) };
+    thyra_kernel::kprintln!("plic-scan:   claim returned {claimed}");
+    if claimed != 0 {
+        unsafe { core::ptr::write_volatile((base + 0x201004) as *mut u32, claimed) };
+        thyra_kernel::kprintln!("plic-scan:   completed {claimed}");
+    }
+
+    // Source 44 is pending while its enable bit is clear, which is why
+    // claim returned nothing and why the board is still alive. So the
+    // UART is asserting for a reason ThyraOS never asked for. Ask the
+    // UART itself what it wants.
+    //
+    // This is a Synopsys DW APB UART, not a plain 16550. Its interrupt
+    // identification register reports 0x07 for "busy detect", a
+    // condition invented by Synopsys and cleared ONLY by reading their
+    // status register at 0x1F. A generic 16550 driver cannot clear it,
+    // so enabling the source in the PLIC gives an interrupt that
+    // re-asserts forever: the trap handler never returns and the
+    // console dies. That is what happened, and it looked exactly like
+    // a stalled bus from the outside.
+    let ubase = board::CONSOLE.mmio.base;
+    let shift = board::CONSOLE.reg_shift as usize;
+    let ureg = |i: usize| (ubase + (i << shift)) as *const u32;
+    let iir = unsafe { core::ptr::read_volatile(ureg(2)) } & 0x0f;
+    thyra_kernel::kprintln!("plic-scan: uart IIR = {iir:#x} (0x7 means Synopsys busy-detect)");
+    let usr = unsafe { core::ptr::read_volatile(ureg(0x1f)) };
+    thyra_kernel::kprintln!("plic-scan: uart USR = {usr:#x} (reading it clears busy-detect)");
+    let iir2 = unsafe { core::ptr::read_volatile(ureg(2)) } & 0x0f;
+    thyra_kernel::kprintln!("plic-scan: uart IIR after USR read = {iir2:#x} (0x1 means no interrupt)");
+    let pend2 = unsafe { core::ptr::read_volatile((base + 0x1004) as *const u32) };
+    thyra_kernel::kprintln!("plic-scan: pending[32..63] now {pend2:#010x} (was 0x00001000)");
+
+    thyra_kernel::kprintln!("plic-scan: restoring threshold ctx1 = 7 and stopping");
+    unsafe { core::ptr::write_volatile((base + 0x201000) as *mut u32, 7) };
+    thyra_kernel::kprintln!("plic-scan: done, board still alive");
+}
+
 fn platform_tasks() {
-    // The C906 is a T-Head core, and a T-Head PLIC ignores S-mode
-    // accesses until firmware sets a delegation bit that only M-mode
-    // can write. `init_plic` tests for that rather than assuming it,
-    // and this board keeps its polled fallback so a console still
-    // exists to report the problem.
-    // Both paths at once, on purpose.
-    //
-    // Every previous attempt to bring the PLIC up here replaced the
-    // polled pump with interrupts, so when it failed the console went
-    // silent and there was nothing left to ask. The console is the
-    // thing under test; it cannot be the instrument as well.
-    //
-    // So: keep polling (the board stays usable no matter what), ALSO
-    // arm the interrupt path, and count which one actually delivers
-    // each byte. A reporter task prints both counters, so the answer
-    // arrives whether or not interrupts work, and typing one character
-    // is the whole experiment.
-    INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
-    // No PLIC probe on this board. Reading a single PLIC register from
-    // S-mode does not fault and does not return: it stalls the core
-    // dead, taking the console with it. Isolated by running the probe
-    // as a task and varying only its priority: starved at priority 4
-    // the board stayed healthy and served its shell; allowed to run at
-    // priority 1 it died about six seconds after boot, which is the
-    // sleep the probe waits out before its first access.
-    //
-    // The first access is a READ of the threshold register, so this is
-    // not a dropped write. It matches the T-Head delegation gate: on a
-    // C906 the PLIC ignores S-mode until firmware sets a bit at offset
-    // 0x1F_FFFC that only M-mode can write, and Milk-V's OpenSBI
-    // evidently does not. "Ignores" turns out to mean the bus
-    // transaction never completes.
-    //
-    // So the interrupt path cannot be probed for on this SoC: probing
-    // is itself fatal. It would need the firmware fixed, or a device
-    // tree that tells us the PLIC is unusable before we touch it.
+    if let (Some(irq), true) = (
+        board::CONSOLE.mmio.irq,
+        thyra_arch_riscv64::init_plic(board::PLIC.base, PLIC_CONTEXT_S_MODE),
+    ) {
+        // Clear whatever the boot chain left latched BEFORE enabling
+        // the source. See `uart_rx_isr` for why this line exists.
+        UART.clear_busy_detect();
+        UART.enable_rx_interrupt();
+        thyra_kernel::irq::register(
+            thyra_arch_riscv64::EXTERNAL_BASE + irq as usize,
+            uart_rx_isr,
+        );
+    } else {
+        thyra_kernel::kprintln!("console: no usable PLIC, falling back to polled receive");
+        INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
+    }
+}
+
+/// Drain the UART into the kernel's stdin, in interrupt context.
+///
+/// The first line is the one that matters, and it took a day to find.
+/// This is a Synopsys DW APB UART, not a plain 16550, and it raises a
+/// "busy detect" interrupt that draining the receive FIFO does not
+/// clear; only reading the Synopsys status register does. The T-Head
+/// PLIC latches its sources, so an interrupt that is never cleared is
+/// re-raised the instant this handler returns, and the handler runs
+/// forever. From outside that looks like a dead board, which is how it
+/// was misread as "the PLIC stalls the core" for most of a day.
+fn uart_rx_isr() {
+    UART.clear_busy_detect();
+    while let Some(b) = UART.read_byte() {
+        thyra_kernel::console::stdin_push(b);
+    }
 }
 
 fn irq_init() {

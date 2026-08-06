@@ -41,6 +41,38 @@ impl Uart16550 {
         }
     }
 
+    /// Clear a Synopsys DW APB "busy detect" interrupt, if one is up.
+    ///
+    /// The DW variant of this UART invents an interrupt the original
+    /// 16550 has no concept of: writing the line-control register
+    /// while the transmitter is busy latches a condition that reports
+    /// `0x7` in the interrupt identification register and is cleared
+    /// ONLY by reading a Synopsys-specific status register at index
+    /// `0x1F`. Nothing else clears it, including draining the receive
+    /// FIFO.
+    ///
+    /// It has to be called from the interrupt handler, before the
+    /// drain. Miss it and the interrupt re-asserts the instant the
+    /// handler returns, which on a latching controller means the
+    /// handler never stops running and the system livelocks with its
+    /// console apparently dead. That cost this project several hours
+    /// and a good many power cycles on the Milk-V Duo S, where it
+    /// presented as "the PLIC hangs the core".
+    ///
+    /// Harmless on a UART that has no such register only if that
+    /// register is unmapped, so call it only from boards known to
+    /// carry the Synopsys variant (`snps,dw-apb-uart`).
+    pub fn clear_busy_detect(&self) {
+        const IIR: usize = 2;
+        const USR: usize = 0x1f;
+        const IIR_BUSY: u8 = 0x07;
+        unsafe {
+            if ptr::read_volatile(self.reg(IIR)) & 0x0f == IIR_BUSY {
+                let _ = ptr::read_volatile(self.reg(USR));
+            }
+        }
+    }
+
     /// Ask the UART to raise an interrupt when a byte arrives.
     ///
     /// The controller upstream (a PLIC, say) still has to route the

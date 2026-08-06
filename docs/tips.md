@@ -61,6 +61,20 @@ live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
   task made timing tests fail only when the suite ran early. Real-time
   claims need a controlled system state, and the test harness now waits
   for boot-time work to finish.
+- **Never test a console with the console.** When the thing under test
+  is the only instrument, every failure looks the same: silence. The
+  Duo S cost most of a day to two confident wrong diagnoses for this
+  reason. Keep the working path alive alongside the one being tested,
+  print each address BEFORE touching it so silence names the culprit,
+  and run the probe where the system cannot starve it (a diagnostic at
+  a priority the workload outranks never speaks at all).
+- **A 16550 is not always a 16550.** The Synopsys DW APB variant
+  raises a busy-detect interrupt that draining the FIFO does not
+  clear; only reading its own status register does. Pair that with an
+  interrupt controller that latches sources, as T-Head's PLIC does,
+  and one unacknowledged condition becomes a handler that runs
+  forever. Check the compatible string before assuming the register
+  map you know.
 - **Bound an observation in time, never in iterations.** Watching
   another core for "did it run here" with a fixed loop count measures
   how fast the observer spins, not whether the event happened: 200

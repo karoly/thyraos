@@ -351,26 +351,22 @@ soak 68 441, and interrupt latency 0.88 us worst, 0.32 us average, via
 a supervisor software interrupt (`sip.SSIP`). Every target in the
 matrix now measures interrupt latency.
 
-PLIC: the driver exists in `arch/riscv64/src/plic.rs` and works on
-QEMU riscv64, where console receive is interrupt-driven and no polling
-task exists. On the Duo S, reading one PLIC register from S-mode stalls the core.
-That much is proven: run the probe as a task and vary only its
-priority, and the board is healthy when it is starved and dies at
-exactly the second its sleep expires when it is not.
+PLIC: DONE, on both RISC-V targets. Console receive is
+interrupt-driven on QEMU riscv64 and on the Duo S; neither runs a
+polling task any more, and polling remains only as a fallback for a
+board whose PLIC turns out to be unusable.
 
-The CAUSE is open. The T-Head delegation bit at 0x1F_FFFC is the
-tempting answer and the symptom fits, but this board boots stock Linux
-and that Linux drives the same PLIC from S-mode, so the controller is
-not simply closed to S-mode. Something about our access differs.
-Candidates in bsp/milkv-duos/README.md, cheapest first: bare mode
-versus paging, PMP, access width, and `go` versus `booti`.
+The Duo S bug was not the PLIC at all. Its Synopsys DW APB UART raises
+a busy-detect interrupt that draining the FIFO does not clear, and the
+T-Head PLIC latches sources, so enabling it produced a handler that ran
+forever. One register read at the top of the ISR fixes it. Two earlier
+diagnoses (firmware delegation, stalled bus) were wrong and are
+retracted in bsp/milkv-duos/README.md along with the method that
+finally worked.
 
-Meanwhile the board polls its console deliberately, because a probe
-that kills the board cannot be used to decide anything.
-
-OPEN: `reboot` cannot recover this board (no SBI SRST on the SG2000),
-so every iteration costs a power cycle. The harness now says so
-instead of parking the core.
+Still open on riscv64: no stack guards, so an overflow corrupts
+silently rather than faulting. That is the one real safety gap left
+between this architecture and the ARM ones.
 
 ## Parked: mechanism registry for secondary-core images
 
