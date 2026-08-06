@@ -1,12 +1,15 @@
 //! Build/run automation:
-//! `cargo xtask <build|run|test> <aarch64|riscv64|disco|xmc|all> [--release] [--example NAME]`
+//! `cargo xtask <build|run|test> <aarch64|riscv64|disco|duos|pico|t3|xmc|maix|all>
+//!     [--release] [--example NAME]`
 //!
 //! By default the image carries YOUR application (`apps/app`); `--example
 //! NAME` swaps in a demo from `examples/` instead (a feature switch on
 //! the platform build; no other machinery).
 //!
-//! QEMU platforms boot in the emulator; `disco` flashes an STM32H745I-DISCO
-//! via its ST-LINK mass-storage drive and then tails the serial console.
+//! QEMU platforms boot in the emulator; the hardware targets load over
+//! whatever the board offers: ST-LINK mass storage (`disco`), U-Boot
+//! Y-modem (`duos`, `pico`, `t3`), a debug probe (`xmc`), or the K210
+//! ISP (`maix`), each tailing the serial console afterwards.
 
 mod tapp;
 
@@ -35,6 +38,12 @@ enum Run {
         raw: bool,
     },
     DiscoFlash,
+    /// kflash's K210 ISP, straight into SRAM (the SPI flash and its
+    /// stock firmware stay untouched). The board's USB bridge presents
+    /// two ports, and ISP entry only works while the FIRST is held
+    /// open by some process; kflash then talks on the second, which is
+    /// also the console. See bsp/maix-amigo/README.md.
+    Kflash,
 }
 
 struct Platform {
@@ -123,6 +132,18 @@ const PLATFORMS: &[Platform] = &[
         example_features: &["rtd16xx-bench", "board-devices"],
     },
     Platform {
+        arch: "maix",
+        package: "maix-amigo",
+        target: "riscv64gc-unknown-none-elf",
+        run: Run::Kflash,
+        console_baud: 115200,
+        // `reboot` works (sysctl soft reset) but lands in the stock
+        // flash firmware, not U-Boot; only the UBoot run mode reads
+        // this flag, and kflash resets the board itself anyway.
+        soft_reboot: true,
+        example_features: &[],
+    },
+    Platform {
         arch: "xmc",
         package: "xmc4700-relax",
         target: "thumbv7em-none-eabi",
@@ -165,7 +186,9 @@ fn main() {
         .filter(|p| arch == "all" || p.arch == arch)
         .collect();
     if selected.is_empty() {
-        eprintln!("unknown arch '{arch}' (expected aarch64, riscv64, disco, xmc or all)");
+        eprintln!(
+            "unknown arch '{arch}' (expected aarch64, riscv64, disco, duos, pico, t3, xmc, maix or all)"
+        );
         exit(2);
     }
 
@@ -205,6 +228,13 @@ fn main() {
                     flash_probe(p, release, chip, jlink_device, load_addr)
                 }
                 Run::UBoot { load_addr } => uboot_load(p, release, load_addr),
+                Run::Kflash => match kflash_load(p, release) {
+                    Ok(console) => tail_console(&console, p.console_baud, 0, 12),
+                    Err(e) => {
+                        eprintln!("kflash load failed: {e}");
+                        exit(1);
+                    }
+                },
             }
         }
         _ => {
@@ -418,6 +448,88 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
             exit(1);
         }
     }
+}
+
+/// The MAiX Amigo's "Sipeed USB to Dual Uart" bridge: two cu.usbserial
+/// ports, `(first, second)` in name order. The K210 console is the
+/// second; the first only matters as the ISP gate (see [`Run::Kflash`]).
+/// `THYRA_MAIX_TTY` overrides the console half.
+fn maix_ports() -> Option<(String, String)> {
+    let mut c: Vec<String> = std::fs::read_dir("/dev")
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("cu.usbserial") || n.starts_with("ttyUSB"))
+        .map(|n| format!("/dev/{n}"))
+        .collect();
+    c.sort();
+    if c.len() < 2 {
+        return None;
+    }
+    let console = std::env::var("THYRA_MAIX_TTY").unwrap_or_else(|_| c[1].clone());
+    Some((c[0].clone(), console))
+}
+
+/// Build the raw image and push it into the K210's SRAM over kflash's
+/// ISP. Returns the console port, ready for tailing: kflash resets the
+/// chip into the loaded image before exiting.
+fn kflash_load(p: &Platform, release: bool) -> Result<String, String> {
+    let elf = elf_path(p, release);
+    let bin = format!("target/{}.bin", p.package);
+    exec(&mut objcopy_cmd(
+        &llvm_tool("llvm-objcopy"),
+        [&elf, "-O", "binary", &bin],
+    ));
+    let Some((gate, console)) = maix_ports() else {
+        return Err("need both bridge ports (cu.usbserial*); is the Amigo plugged in?".into());
+    };
+
+    // Hold the first port open across the download: without an active
+    // claim on that channel the bridge never asserts the boot pin and
+    // every kflash board profile dies at "Greeting fail". Held through
+    // pyserial, NOT a bare open(): pyserial also applies termios and
+    // raises DTR/RTS, and a bare fd (tried) still greets nothing. The
+    // holder must die again before the loaded image runs, or the
+    // console stays silent, so it is scoped to each attempt. Even held
+    // right, ISP entry only takes about every other try; hence the
+    // retries.
+    println!("+ holding {gate} open via pyserial (gates ISP entry), kflash on {console}");
+    for attempt in 1..=4 {
+        // Leave the console's modem lines deasserted before the dance:
+        // they are the K210's reset/boot straps, and a residual state
+        // from an earlier open produced an unbroken run of eight
+        // "Greeting fail"s that this cleared on the next try.
+        let _ = Command::new("python3")
+            .args([
+                "-c",
+                &format!(
+                    "import serial,time; p=serial.Serial('{console}',115200); \
+                     p.dtr=False; p.rts=False; time.sleep(0.2); p.close()"
+                ),
+            ])
+            .status();
+        let mut gate_open = Command::new("python3")
+            .args([
+                "-c",
+                &format!("import serial,time; serial.Serial('{gate}',115200); time.sleep(600)"),
+            ])
+            .spawn()
+            .map_err(|e| format!("spawning the port holder: {e}"))?;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let mut c = Command::new("python3");
+        c.args(["-m", "kflash", "-p", &console, "-b", "115200", "-s", &bin]);
+        println!("+ python3 -m kflash -p {console} -b 115200 -s {bin} (attempt {attempt})");
+        let result = c.status();
+        let _ = gate_open.kill();
+        let _ = gate_open.wait();
+        match result {
+            Ok(s) if s.success() => return Ok(console),
+            Ok(_) => continue, // "Greeting fail": ISP entry is flaky, go again
+            Err(e) => return Err(format!("running kflash: {e} (pip install kflash)")),
+        }
+    }
+    Err("no ISP greeting in 4 attempts".into())
 }
 
 /// First plausible USB-serial console, honouring `THYRA_DUOS_TTY`.
@@ -770,7 +882,7 @@ fn flash_disco(p: &Platform, release: bool) {
     }
 
     match disco_console_port() {
-        Some(tty) => tail_console(&tty, 10),
+        Some(tty) => tail_console(&tty, 460800, 8, 10),
         None => println!("no console port found (set THYRA_DISCO_TTY); board is flashed"),
     }
 }
@@ -851,6 +963,17 @@ fn test_platform(p: &Platform, release: bool) -> String {
                 return format!("SKIP (U-Boot load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(4));
+            serial_suite(p.console_baud, 3)
+        }
+        Run::Kflash => {
+            if maix_ports().is_none() {
+                return "SKIP (Amigo bridge ports not present)".into();
+            }
+            build(p, release, &example);
+            if let Err(e) = kflash_load(p, release) {
+                return format!("SKIP (kflash load failed: {e})");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
             serial_suite(p.console_baud, 3)
         }
     }
@@ -1121,13 +1244,14 @@ fn disco_console_port() -> Option<String> {
     (0..4).map(|n| format!("/dev/ttyACM{n}")).find(|p| std::path::Path::new(p).exists())
 }
 
-/// Wait out the reflash, then mirror the console for `secs` seconds.
-/// The port stays open across the stty call: macOS reverts termios
-/// settings on last close, so a separate stty-then-cat loses the baud.
-fn tail_console(tty: &str, secs: u64) {
+/// Wait `wait` seconds (a DISCO reflash needs several), then mirror
+/// the console for `secs` seconds. The port stays open across the stty
+/// call: macOS reverts termios settings on last close, so a separate
+/// stty-then-cat loses the baud.
+fn tail_console(tty: &str, baud: u32, wait: u64, secs: u64) {
     use std::io::{Read, Write};
-    println!("+ waiting for reflash, then tailing {tty} ({secs} s)");
-    std::thread::sleep(std::time::Duration::from_secs(8));
+    println!("+ tailing {tty} @ {baud} ({secs} s)");
+    std::thread::sleep(std::time::Duration::from_secs(wait));
     let Ok(mut port) = std::fs::OpenOptions::new().read(true).write(true).open(tty) else {
         eprintln!("cannot open {tty}; board is flashed regardless");
         return;
@@ -1136,7 +1260,7 @@ fn tail_console(tty: &str, secs: u64) {
     let mut stty = Command::new("stty");
     // min 0 / time 5: reads return empty after 0.5 s instead of blocking
     // forever on a silent board, so the deadline below always fires.
-    stty.args([flag, tty, "460800", "raw", "-echo", "min", "0", "time", "5"]);
+    stty.args([flag, tty, &baud.to_string(), "raw", "-echo", "min", "0", "time", "5"]);
     exec(&mut stty);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     let mut out = std::io::stdout();

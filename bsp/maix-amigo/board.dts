@@ -42,9 +42,6 @@
         thyra,export = "CONSOLE";
     };
 
-    /* The three DW APB UARTs, 16550-family, for later use. Not wired
-     * to the USB bridge on this board. VERIFY the pin routing before
-     * using one. */
     plic@c000000 {
         compatible = "thyra,mmio";
         reg = <0x0c000000 0x400000>;
@@ -56,11 +53,24 @@
         thyra,export = "CLINT";
     };
 
-    /* 8 MiB of on-chip SRAM, contiguous: 4 MiB SRAM0, 2 MiB SRAM1 and
-     * 2 MiB of AI SRAM that is plain memory when the KPU is idle.
-     * There is no DRAM on this part. */
+    /* System controller. The soft-reset register is at +0x30, bit 0
+     * (Linux includes it as K210_SYSCTL_SOFT_RESET in
+     * soc/canaan/k210-sysctl.h); `reboot` writes it and lands back in
+     * the stock flash firmware, since ThyraOS lives only in SRAM. */
+    sysctl@50440000 {
+        compatible = "thyra,mmio";
+        reg = <0x50440000 0x1000>;
+        thyra,export = "SYSCTL";
+    };
+
+    /* 6 MiB of on-chip SRAM, contiguous: 4 MiB SRAM0 and 2 MiB SRAM1.
+     * There is no DRAM on this part. The further 2 MiB of AI SRAM at
+     * 0x80600000 is addressable only while the KPU's PLL1 clock runs,
+     * which nothing here enables yet: keep it out of the pool until
+     * that is written and VERIFYed, or the allocator hands out memory
+     * that bus-faults. */
     memory-map {
-        m-sram { label = "SRAM"; kind = "sram"; reg = <0x80000000 0x00800000>; };
+        m-sram { label = "SRAM"; kind = "sram"; reg = <0x80000000 0x00600000>; };
     };
 
     constants-u64 {
