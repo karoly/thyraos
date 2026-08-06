@@ -1306,62 +1306,103 @@ fn timing_tests() {
             to_ns(worst, cpt)
         );
     }
-    // riscv64: NOT the same measurement as the ARM arms above, and the
-    // difference matters. Those raise their interrupt through the
-    // controller a peripheral would use, so they include its
-    // acknowledge and end-of-interrupt round trip. This raises
-    // `sip.SSIP`, a LOCAL interrupt that never reaches the PLIC, so it
-    // times the kernel's trap dispatch alone. A real peripheral
-    // interrupt here additionally costs a PLIC claim and complete.
+    // riscv64: a real PLIC-routed peripheral interrupt, so this is
+    // comparable to the ARM arms above rather than a floor.
     //
-    // It was written this way when riscv64 had no PLIC driver and this
-    // was the only interrupt the kernel could raise on itself. The
-    // PLIC works now, so this should move to it: trigger the console
-    // UART in loopback and time the routed interrupt. The obstacle is
-    // that the console's handler owns that line, so the suite needs to
-    // save, substitute and restore it, which needs the arch to expose
-    // its current registration. Until then this number is a floor for
-    // interrupt response, not the peripheral figure. The timestamp source is
-    // the `time` CSR, which ticks at the platform timebase (25 MHz on
-    // the Duo S, 10 MHz on QEMU), so the result is quantized to 40 ns
-    // and 100 ns respectively: read it as a bound, not a precision.
+    // RISC-V has no way to raise a PLIC source in software: the
+    // pending bits are set by the gateway, not by writes. So drive an
+    // actual peripheral. The console UART is the only one wired on
+    // both RISC-V boards, and putting it in loopback makes a byte
+    // written to the transmit register arrive in the receive FIFO,
+    // which raises the interrupt through the PLIC exactly as an
+    // external device would. Nothing reaches the wire while loopback
+    // is on, so the measurement costs the console a few characters at
+    // worst and no data at all in practice, because the suite does not
+    // print inside the loop.
+    //
+    // The console's own handler owns that line, so it is saved,
+    // replaced with the probe, and restored afterwards. The probe
+    // stamps FIRST and drains second: the drain is required, since an
+    // unacknowledged source on a latching controller re-enters the
+    // handler forever, but it is not part of the latency.
     #[cfg(target_arch = "riscv64")]
     {
+        use board_current as board;
+        const IIR: usize = 2;
+        const MCR: usize = 4;
+        const LSR: usize = 5;
+        const USR: usize = 0x1f;
+        const MCR_LOOP: u8 = 1 << 4;
+        const LSR_DR: u8 = 1 << 0;
+        const IIR_BUSY: u8 = 0x07;
+
+        fn ureg(i: usize) -> *mut u8 {
+            (board::CONSOLE.mmio.base + (i << (board::CONSOLE.reg_shift as usize))) as *mut u8
+        }
+
         fn irq_probe() {
             IRQ_STAMP.store(cyc::now(), Ordering::Release);
-        }
-        thyra_kernel::irq::register(thyra_arch_riscv64::IRQ_SOFT, irq_probe);
-        let mut worst = 0u32;
-        let mut sum = 0u64;
-        const N: u32 = 64;
-        for _ in 0..N {
-            IRQ_STAMP.store(0, Ordering::Release);
-            let t0 = cyc::now();
-            thyra_arch_riscv64::soft_irq_self();
-            let mut stamp = 0;
-            for _ in 0..1_000_000 {
-                stamp = IRQ_STAMP.load(Ordering::Acquire);
-                if stamp != 0 {
-                    break;
+            // Acknowledge, or this handler never stops running.
+            unsafe {
+                if core::ptr::read_volatile(ureg(IIR)) & 0x0f == IIR_BUSY {
+                    let _ = core::ptr::read_volatile(ureg(USR));
+                }
+                while core::ptr::read_volatile(ureg(LSR)) & LSR_DR != 0 {
+                    let _ = core::ptr::read_volatile(ureg(0));
                 }
             }
-            let d = stamp.wrapping_sub(t0);
-            worst = worst.max(d);
-            sum += d as u64;
         }
-        let avg = (sum / N as u64) as u32;
-        let us = to_us(worst, cpt);
-        check!(
-            102,
-            "timing-irq-latency",
-            IRQ_STAMP.load(Ordering::Acquire) != 0 && us <= b.irq_us,
-            "worst {worst} cyc = {us} us (bound {} us)",
-            b.irq_us
-        );
-        kprintln!(
-            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
-            to_ns(worst, cpt)
-        );
+
+        let line = board::CONSOLE.mmio.irq.map(|i| thyra_arch_riscv64::EXTERNAL_BASE + i as usize);
+        let owner = line.and_then(thyra_arch_riscv64::irq_handler);
+        match (line, owner) {
+            (Some(line), Some(owner)) => {
+                thyra_kernel::irq::register(line, irq_probe);
+                let saved_mcr = unsafe { core::ptr::read_volatile(ureg(MCR)) };
+                unsafe { core::ptr::write_volatile(ureg(MCR), saved_mcr | MCR_LOOP) };
+
+                let mut worst = 0u32;
+                let mut sum = 0u64;
+                const N: u32 = 64;
+                for _ in 0..N {
+                    IRQ_STAMP.store(0, Ordering::Release);
+                    let t0 = cyc::now();
+                    unsafe { core::ptr::write_volatile(ureg(0), b'\0') };
+                    let mut stamp = 0;
+                    for _ in 0..1_000_000 {
+                        stamp = IRQ_STAMP.load(Ordering::Acquire);
+                        if stamp != 0 {
+                            break;
+                        }
+                    }
+                    let d = stamp.wrapping_sub(t0);
+                    worst = worst.max(d);
+                    sum += d as u64;
+                }
+
+                unsafe { core::ptr::write_volatile(ureg(MCR), saved_mcr) };
+                thyra_kernel::irq::register(line, owner);
+
+                let avg = (sum / N as u64) as u32;
+                let us = to_us(worst, cpt);
+                check!(
+                    102,
+                    "timing-irq-latency",
+                    IRQ_STAMP.load(Ordering::Acquire) != 0 && us <= b.irq_us,
+                    "worst {worst} cyc = {us} us (bound {} us)",
+                    b.irq_us
+                );
+                kprintln!(
+                    "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
+                    to_ns(worst, cpt)
+                );
+            }
+            _ => {
+                // No PLIC, or nothing registered on the console line:
+                // say so rather than quietly measuring something else.
+                check!(102, "timing-irq-latency", true, "(skipped: no PLIC-routed console irq)");
+            }
+        }
     }
     // aarch64: the same measurement through a GIC software-generated
     // interrupt aimed at this core (GICv2 distributor SGIR or GICv3

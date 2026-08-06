@@ -39,6 +39,9 @@ mod stub {
     pub const IRQ_SOFT: usize = 1;
     pub const EXTERNAL_BASE: usize = 0x1000;
     pub fn irq_register(_line: usize, _handler: fn()) {}
+    pub fn irq_handler(_line: usize) -> Option<fn()> {
+        None
+    }
     pub fn soft_irq_self() {}
     pub fn init_plic(_base: usize, _context: usize) -> bool {
         false

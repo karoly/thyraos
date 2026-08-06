@@ -122,6 +122,26 @@ pub fn irq_register(line: usize, handler: fn()) {
     plic.enable(PLIC_CONTEXT.load(Ordering::Acquire), src, 1);
 }
 
+/// What is currently registered for `line`, if anything.
+///
+/// Exists so a measurement can borrow a line that already has an owner:
+/// the suite's interrupt-latency case needs to time a real PLIC-routed
+/// interrupt, and the only peripheral wired on these boards is the
+/// console, whose own handler owns that line. Save, substitute,
+/// restore.
+pub fn irq_handler(line: usize) -> Option<fn()> {
+    let raw = if line == IRQ_SOFT {
+        SOFT_HANDLER.load(Ordering::Acquire)
+    } else if line >= EXTERNAL_BASE {
+        let src = line - EXTERNAL_BASE;
+        EXT_HANDLERS.get(src).map(|h| h.load(Ordering::Acquire)).unwrap_or(0)
+    } else {
+        0
+    };
+    // SAFETY: only ever stored from a `fn()` in `irq_register`.
+    (raw != 0).then(|| unsafe { core::mem::transmute::<usize, fn()>(raw) })
+}
+
 /// Raise the supervisor software interrupt on this core.
 pub fn soft_irq_self() {
     unsafe {
