@@ -10,7 +10,10 @@ use thyra_kernel::prelude::*;
 
 #[task(prio = 2, stack = 4096)]                          // Placement::Any
 fn blinky() {
-    let mut led = board_current::take_led_green().unwrap();
+    // LEDs are taken by index, and named by silkscreen label in
+    // `board_current::LED_NAMES`. There is deliberately no
+    // `take_led_green`: nobody can verify a colour from code.
+    let mut led = board_current::take_led(0).unwrap();
     let mut every = Periodic::every_ms(250);             // drift-free cadence
     loop { every.wait(); led.toggle(); }
 }
@@ -81,6 +84,31 @@ The API underneath, all in the prelude:
   examples wire to the /dev-/dt-/mnt path tree). Register your own
   commands from any crate with
   `thyra_kernel::command!("name", "help", |args| { ... })`.
+
+## Limits, and what happens when you hit one
+
+Everything is statically allocated, so every limit is a compile-time
+number and every overrun is a value you can handle rather than a
+failure you discover in the field.
+
+| limit | value | how it surfaces |
+| --- | --- | --- |
+| threads per image | `sched::MAX_THREADS` = 16, minus one idle thread per core | `spawn` returns `SpawnError::NoFreeSlot` |
+| one `Task` slot, spawned twice | one thread per slot | `spawn` returns `SpawnError::AlreadySpawned`; `release()` after `join` makes it reusable |
+| cores per kernel | `sched::MAX_CORES` = 4 | placement on a core the board does not have never matches, so the task does not run |
+| loaded applications | `loader::MAX_APPS` = 2 | the loader refuses the third |
+| pool blocks | `Pool<BS, N>` is N blocks | `try_alloc` returns `None`; `alloc` blocks until one is freed |
+| queue depth | fixed per `Queue` | `try_send` returns the item back; `send` blocks |
+| stack per thread | whatever `stack = N` says | overrun hits a guard page and the thread is killed by name, on Cortex-M and aarch64. **riscv64 has no stack guards**, so an overrun there corrupts silently |
+
+That last row is worth reading twice if you are targeting RISC-V. The
+`stacks` shell command prints high-water marks per thread and is the
+cheapest way to find out how close you are; a real overflow bug found
+this way is described in [testing.md](testing.md).
+
+Blocking calls all have a bounded sibling (`acquire_timeout`,
+`recv_timeout`, `wait_notify_timeout`) so that no wait is unbounded
+unless you chose it to be.
 
 ## Examples
 
