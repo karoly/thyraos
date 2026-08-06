@@ -65,10 +65,14 @@ number.
   IBM Plex Sans, rasterized ON the M7 by the library's own TrueType
   engine (gamma-correct AA, glyph cache in a 33 KB static); widgets:
   buttons, textbox + keypad, drag-scrollable list, line chart, pie
-  chart, live fps readout. The library is dependency-free and builds
-  for every target in the tree. Silicon lesson recorded in the ttf
-  module: the outline decode buffers must not live on task stacks;
-  the MPU guard caught exactly that.
+  chart, live fps readout: a confirmed 60 fps, vblank-synced and
+  tear-free (the demo waits for flip_pending() to clear before
+  repainting the freed buffer). The library is dependency-free and
+  builds for every target in the tree. Silicon lessons recorded where
+  they bit: outline decode buffers must not live on task stacks (the
+  MPU guard caught it), monomorphized drawing code compiles in the
+  CALLING crate's profile (hence the dyn Surface layer), and the
+  frame profiler is what finally convicted the i2c busy-gate bug.
 - **Touch**: FT5336 at I2C4 `0x38`, no init needed (powers up in
   working mode). `touch` verifies the chip id then polls for 10 s
   printing points (12-bit panel coordinates); driver is bus-generic in
