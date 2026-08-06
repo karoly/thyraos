@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="416" viewBox="0 0 720 416" role="img" aria-label="The path from a hardware interrupt to the task that was waiting for it">
+  <style>
+    .band { fill: #f4f4f4; fill-opacity: 0.55; }
+    .bandlabel { font: 11px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .body { fill: #ffffff; }
+    .title { font: 600 12px 'IBM Plex Sans', system-ui, sans-serif; fill: #161616; }
+    .sub { font: 9px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .edge { stroke: #a8a8a8; stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+    .chip { fill: #f4f4f4; stroke: #a8a8a8; stroke-width: 1; }
+    .chiptext { font: 9.5px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    @media (prefers-color-scheme: dark) {
+      .band { fill: #262626; }
+      .bandlabel { fill: #a8a8a8; }
+      .body { fill: #393939; }
+      .title { fill: #f4f4f4; }
+      .sub { fill: #a8a8a8; }
+      .edge { stroke: #6f6f6f; }
+      .chip { fill: #262626; stroke: #6f6f6f; }
+      .chiptext { fill: #a8a8a8; }
+    }
+  </style>
+
+  <rect class="band" x="132" y="16"  width="572" height="60"/>
+  <rect class="band" x="132" y="104" width="572" height="60"/>
+  <rect class="band" x="132" y="192" width="572" height="60"/>
+  <rect class="band" x="132" y="280" width="572" height="60"/>
+  <text class="bandlabel" x="14" y="50">the event</text>
+  <text class="bandlabel" x="14" y="138">interrupt context</text>
+  <text class="bandlabel" x="14" y="226">scheduler</text>
+  <text class="bandlabel" x="14" y="314">thread context</text>
+
+  <g>
+    <rect class="body" x="150" y="26" width="184" height="40" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="150" y="26" width="5" height="40" fill="#24a148"/>
+    <text class="title" x="166" y="44">peripheral raises a line</text>
+    <text class="sub" x="166" y="58">a byte, an edge, a fault</text>
+  </g>
+  <g>
+    <rect class="body" x="392" y="26" width="184" height="40" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="392" y="26" width="5" height="40" fill="#24a148"/>
+    <text class="title" x="408" y="44">timer tick, 100 Hz</text>
+    <text class="sub" x="408" y="58">the other way in</text>
+  </g>
+
+  <g>
+    <rect class="body" x="150" y="114" width="184" height="40" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="150" y="114" width="5" height="40" fill="#ff832b"/>
+    <text class="title" x="166" y="132">vector, then dispatch</text>
+    <text class="sub" x="166" y="146">unregistered lines are masked</text>
+  </g>
+  <g>
+    <rect class="body" x="392" y="114" width="184" height="40" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="392" y="114" width="5" height="40" fill="#ff832b"/>
+    <text class="title" x="408" y="132">your handler</text>
+    <text class="sub" x="408" y="146">short: release, do not compute</text>
+  </g>
+
+  <g>
+    <rect class="body" x="150" y="202" width="184" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="150" y="202" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="166" y="220">mark the waiter ready</text>
+    <text class="sub" x="166" y="234">one bit in the ready mask</text>
+  </g>
+  <g>
+    <rect class="body" x="392" y="202" width="184" height="40" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="392" y="202" width="5" height="40" fill="#009d9a"/>
+    <text class="title" x="408" y="220">pick the highest priority</text>
+    <text class="sub" x="408" y="234">per core, honouring affinity</text>
+  </g>
+
+  <g>
+    <rect class="body" x="150" y="290" width="184" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="150" y="290" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="166" y="308">context switch</text>
+    <text class="sub" x="166" y="322">at the tail of the handler</text>
+  </g>
+  <g>
+    <rect class="body" x="392" y="290" width="184" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="392" y="290" width="5" height="40" fill="#8a3ffc"/>
+    <text class="title" x="408" y="308">the task resumes</text>
+    <text class="sub" x="408" y="322">inside its blocking call</text>
+  </g>
+
+  <path class="edge" d="M242 66 L242 114"/>
+  <path class="edge" d="M484 66 L484 88 L300 88 L300 114"/>
+  <path class="edge" d="M334 134 L392 134"/>
+  <path class="edge" d="M484 154 L484 176 L242 176 L242 202"/>
+  <path class="edge" d="M334 222 L392 222"/>
+  <path class="edge" d="M484 242 L484 264 L242 264 L242 290"/>
+  <path class="edge" d="M334 310 L392 310"/>
+
+  <rect class="chip" x="248" y="88" width="44" height="16"/>
+  <text class="chiptext" x="255" y="100">latency</text>
+  <rect class="chip" x="286" y="176" width="120" height="16"/>
+  <text class="chiptext" x="293" y="188">Semaphore::release, notify</text>
+  <rect class="chip" x="286" y="264" width="120" height="16"/>
+  <text class="chiptext" x="293" y="276">only if it outranks the current</text>
+
+  <text class="sub" x="132" y="362">The suite measures the first hop as interrupt latency (worst of 64 tries) and the last as context switch, so both halves of</text>
+  <text class="sub" x="132" y="376">this path carry a number per board and a hard fence that fails the build if a change regresses it.</text>
+  <text class="sub" x="132" y="398">A handler that does work instead of releasing keeps interrupts masked, and the console is the usual offender.</text>
+</svg>

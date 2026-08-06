@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="428" viewBox="0 0 720 428" role="img" aria-label="ThyraOS crate layering, from application down to silicon">
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="470" viewBox="0 0 720 470" role="img" aria-label="ThyraOS runtime architecture: what exists while the system is running, and what depends on what">
   <style>
     .band { fill: #f4f4f4; fill-opacity: 0.55; }
     .bandlabel { font: 11px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
@@ -6,6 +6,8 @@
     .title { font: 600 12px 'IBM Plex Sans', system-ui, sans-serif; fill: #161616; }
     .sub { font: 9px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
     .edge { stroke: #a8a8a8; stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+    .chip { fill: #f4f4f4; stroke: #a8a8a8; stroke-width: 1; }
+    .chiptext { font: 9.5px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
     @media (prefers-color-scheme: dark) {
       .band { fill: #262626; }
       .bandlabel { fill: #a8a8a8; }
@@ -13,121 +15,164 @@
       .title { fill: #f4f4f4; }
       .sub { fill: #a8a8a8; }
       .edge { stroke: #6f6f6f; }
+      .chip { fill: #262626; stroke: #6f6f6f; }
+      .chiptext { fill: #a8a8a8; }
     }
   </style>
 
-  <rect class="band" x="96" y="16"  width="608" height="64"/>
-  <rect class="band" x="96" y="104" width="608" height="64"/>
-  <rect class="band" x="96" y="192" width="608" height="64"/>
-  <rect class="band" x="96" y="280" width="608" height="64"/>
-  <rect class="band" x="96" y="368" width="608" height="44"/>
-  <text class="bandlabel" x="16" y="52">application</text>
-  <text class="bandlabel" x="16" y="140">portable kernel</text>
-  <text class="bandlabel" x="16" y="228">portability</text>
-  <text class="bandlabel" x="16" y="316">hardware</text>
-  <text class="bandlabel" x="16" y="394">tooling</text>
+  <rect class="band" x="110" y="16"  width="594" height="66"/>
+  <rect class="band" x="110" y="106" width="594" height="66"/>
+  <rect class="band" x="110" y="196" width="594" height="66"/>
+  <rect class="band" x="110" y="286" width="594" height="66"/>
+  <rect class="band" x="110" y="376" width="594" height="66"/>
+  <text class="bandlabel" x="14" y="54">what you write</text>
+  <text class="bandlabel" x="14" y="144">kernel services</text>
+  <text class="bandlabel" x="14" y="234">scheduler core</text>
+  <text class="bandlabel" x="14" y="324">arch, one per ISA</text>
+  <text class="bandlabel" x="14" y="414">silicon</text>
 
-  <!-- application band -->
+  <!-- what you write -->
   <g>
-    <rect class="body" x="120" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
-    <rect x="120" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="136" y="46">application/</text>
-    <text class="sub" x="136" y="60">your tasks</text>
+    <rect class="body" x="126" y="28" width="176" height="42" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="126" y="28" width="5" height="42" fill="#8a3ffc"/>
+    <text class="title" x="142" y="46">#[task] threads</text>
+    <text class="sub" x="142" y="60">static stack, fixed priority</text>
   </g>
   <g>
-    <rect class="body" x="294" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
-    <rect x="294" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="310" y="46">examples/</text>
-    <text class="sub" x="310" y="60">demos, validation suite</text>
+    <rect class="body" x="318" y="28" width="176" height="42" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="318" y="28" width="5" height="42" fill="#8a3ffc"/>
+    <text class="title" x="334" y="46">loadable apps</text>
+    <text class="sub" x="334" y="60">relocated at run time</text>
   </g>
   <g>
-    <rect class="body" x="468" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
-    <rect x="468" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="484" y="46">api/</text>
-    <text class="sub" x="484" y="60">loadable-app ABI</text>
-  </g>
-
-  <!-- kernel band -->
-  <g>
-    <rect class="body" x="120" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
-    <rect x="120" y="116" width="5" height="40" fill="#0f62fe"/>
-    <text class="title" x="136" y="134">kernel/</text>
-    <text class="sub" x="136" y="148">scheduler, sync, IPC</text>
-  </g>
-  <g>
-    <rect class="body" x="294" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
-    <rect x="294" y="116" width="5" height="40" fill="#0f62fe"/>
-    <text class="title" x="310" y="134">macros/</text>
-    <text class="sub" x="310" y="148">#[task] registration</text>
-  </g>
-  <g>
-    <rect class="body" x="468" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
-    <rect x="468" y="116" width="5" height="40" fill="#0f62fe"/>
-    <text class="title" x="484" y="134">fs/ fdt/</text>
-    <text class="sub" x="484" y="148">FAT reader, DTB reader</text>
+    <rect class="body" x="510" y="28" width="176" height="42" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="510" y="28" width="5" height="42" fill="#8a3ffc"/>
+    <text class="title" x="526" y="46">shell commands</text>
+    <text class="sub" x="526" y="60">registered from any crate</text>
   </g>
 
-  <!-- portability band -->
+  <!-- kernel services -->
   <g>
-    <rect class="body" x="120" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
-    <rect x="120" y="204" width="5" height="40" fill="#009d9a"/>
-    <text class="title" x="136" y="222">hal/</text>
-    <text class="sub" x="136" y="236">traits, dt vocabulary</text>
+    <rect class="body" x="126" y="118" width="132" height="42" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="126" y="118" width="5" height="42" fill="#0f62fe"/>
+    <text class="title" x="142" y="136">sync</text>
+    <text class="sub" x="142" y="150">mutex, sem, events</text>
   </g>
   <g>
-    <rect class="body" x="294" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
-    <rect x="294" y="204" width="5" height="40" fill="#009d9a"/>
-    <text class="title" x="310" y="222">arch/*</text>
-    <text class="sub" x="310" y="236">boot, vectors, switch</text>
+    <rect class="body" x="274" y="118" width="132" height="42" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="274" y="118" width="5" height="42" fill="#0f62fe"/>
+    <text class="title" x="290" y="136">queues, IPC</text>
+    <text class="sub" x="290" y="150">typed cross-core channels</text>
   </g>
   <g>
-    <rect class="body" x="468" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
-    <rect x="468" y="204" width="5" height="40" fill="#009d9a"/>
-    <text class="title" x="484" y="222">drivers/</text>
-    <text class="sub" x="484" y="236">vendor families</text>
-  </g>
-
-  <!-- hardware band -->
-  <g>
-    <rect class="body" x="120" y="292" width="150" height="40" stroke="#24a148" stroke-width="1.5"/>
-    <rect x="120" y="292" width="5" height="40" fill="#24a148"/>
-    <text class="title" x="136" y="310">bsp/&lt;board&gt;/board.dts</text>
-    <text class="sub" x="136" y="324">hardware as data</text>
+    <rect class="body" x="422" y="118" width="132" height="42" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="422" y="118" width="5" height="42" fill="#0f62fe"/>
+    <text class="title" x="438" y="136">timers</text>
+    <text class="sub" x="438" y="150">Periodic, swtimer</text>
   </g>
   <g>
-    <rect class="body" x="294" y="292" width="150" height="40" stroke="#24a148" stroke-width="1.5"/>
-    <rect x="294" y="292" width="5" height="40" fill="#24a148"/>
-    <text class="title" x="310" y="310">bsp/current/</text>
-    <text class="sub" x="310" y="324">board selection facade</text>
-  </g>
-  <g>
-    <rect class="body" x="468" y="292" width="150" height="40" stroke="#24a148" stroke-width="1.5"/>
-    <rect x="468" y="292" width="5" height="40" fill="#24a148"/>
-    <text class="title" x="484" y="310">bsp/&lt;board&gt;/&lt;core&gt;/</text>
-    <text class="sub" x="484" y="324">image crate, boot policy</text>
+    <rect class="body" x="570" y="118" width="132" height="42" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="570" y="118" width="5" height="42" fill="#0f62fe"/>
+    <text class="title" x="586" y="136">console, fs</text>
+    <text class="sub" x="586" y="150">stdin ring, FAT reader</text>
   </g>
 
-  <!-- tooling band -->
+  <!-- scheduler core -->
   <g>
-    <rect class="body" x="120" y="376" width="150" height="28" stroke="#ff832b" stroke-width="1.5"/>
-    <rect x="120" y="376" width="5" height="28" fill="#ff832b"/>
-    <text class="title" x="136" y="394">xtask/</text>
+    <rect class="body" x="126" y="208" width="176" height="42" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="126" y="208" width="5" height="42" fill="#009d9a"/>
+    <text class="title" x="142" y="226">scheduler</text>
+    <text class="sub" x="142" y="240">ready bitmask, priority, affinity</text>
   </g>
   <g>
-    <rect class="body" x="294" y="376" width="150" height="28" stroke="#ff832b" stroke-width="1.5"/>
-    <rect x="294" y="376" width="5" height="28" fill="#ff832b"/>
-    <text class="title" x="310" y="394">dtc/</text>
+    <rect class="body" x="318" y="208" width="176" height="42" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="318" y="208" width="5" height="42" fill="#009d9a"/>
+    <text class="title" x="334" y="226">critical section</text>
+    <text class="sub" x="334" y="240">IRQs off, plus the lock if SMP</text>
+  </g>
+  <g>
+    <rect class="body" x="510" y="208" width="176" height="42" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="510" y="208" width="5" height="42" fill="#009d9a"/>
+    <text class="title" x="526" y="226">fault recovery</text>
+    <text class="sub" x="526" y="240">kill the thread, keep running</text>
   </g>
 
-  <path class="edge" d="M195 68 L195 116"/>
-  <path class="edge" d="M369 68 L369 116"/>
-  <path class="edge" d="M543 68 L543 116"/>
-  <path class="edge" d="M195 156 L195 204"/>
-  <path class="edge" d="M369 156 L369 204"/>
-  <path class="edge" d="M543 156 L543 204"/>
-  <path class="edge" d="M195 244 L195 292"/>
-  <path class="edge" d="M369 244 L369 292"/>
-  <path class="edge" d="M543 244 L543 292"/>
-  <path class="edge" d="M195 332 L195 376"/>
-  <path class="edge" d="M369 332 L369 376"/>
+  <!-- arch -->
+  <g>
+    <rect class="body" x="126" y="298" width="132" height="42" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="126" y="298" width="5" height="42" fill="#ff832b"/>
+    <text class="title" x="142" y="316">vectors, traps</text>
+    <text class="sub" x="142" y="330">every slot has a handler</text>
+  </g>
+  <g>
+    <rect class="body" x="274" y="298" width="132" height="42" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="274" y="298" width="5" height="42" fill="#ff832b"/>
+    <text class="title" x="290" y="316">context switch</text>
+    <text class="sub" x="290" y="330">direct swap or PendSV</text>
+  </g>
+  <g>
+    <rect class="body" x="422" y="298" width="132" height="42" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="422" y="298" width="5" height="42" fill="#ff832b"/>
+    <text class="title" x="438" y="316">tick source</text>
+    <text class="sub" x="438" y="330">SysTick, generic, SBI</text>
+  </g>
+  <g>
+    <rect class="body" x="570" y="298" width="132" height="42" stroke="#ff832b" stroke-width="1.5"/>
+    <rect x="570" y="298" width="5" height="42" fill="#ff832b"/>
+    <text class="title" x="586" y="316">stack guards</text>
+    <text class="sub" x="586" y="330">MPU region or MMU page</text>
+  </g>
+
+  <!-- silicon -->
+  <g>
+    <rect class="body" x="126" y="388" width="132" height="42" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="126" y="388" width="5" height="42" fill="#24a148"/>
+    <text class="title" x="142" y="406">CPU cores</text>
+    <text class="sub" x="142" y="420">1 to 4, SMP or AMP</text>
+  </g>
+  <g>
+    <rect class="body" x="274" y="388" width="132" height="42" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="274" y="388" width="5" height="42" fill="#24a148"/>
+    <text class="title" x="290" y="406">interrupt ctrl</text>
+    <text class="sub" x="290" y="420">NVIC, GIC, PLIC</text>
+  </g>
+  <g>
+    <rect class="body" x="422" y="388" width="132" height="42" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="422" y="388" width="5" height="42" fill="#24a148"/>
+    <text class="title" x="438" y="406">timer block</text>
+    <text class="sub" x="438" y="420">the tick, and cycle counts</text>
+  </g>
+  <g>
+    <rect class="body" x="570" y="388" width="132" height="42" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="570" y="388" width="5" height="42" fill="#24a148"/>
+    <text class="title" x="586" y="406">peripherals</text>
+    <text class="sub" x="586" y="420">driven by drivers/</text>
+  </g>
+
+  <path class="edge" d="M214 70 L214 118"/>
+  <path class="edge" d="M406 70 L340 70 L340 118"/>
+  <path class="edge" d="M598 70 L598 118"/>
+  <path class="edge" d="M488 118 L488 90 L430 90 L430 70"/>
+
+  <path class="edge" d="M192 160 L192 208"/>
+  <path class="edge" d="M340 160 L280 160 L280 208"/>
+  <path class="edge" d="M488 160 L488 184 L250 184 L250 208"/>
+  <path class="edge" d="M636 160 L636 184 L600 184 L600 208"/>
+
+  <path class="edge" d="M214 250 L214 298"/>
+  <path class="edge" d="M406 250 L340 250 L340 298"/>
+  <path class="edge" d="M598 250 L636 250 L636 298"/>
+  <path class="edge" d="M370 250 L488 250 L488 298"/>
+
+  <path class="edge" d="M192 340 L192 388"/>
+  <path class="edge" d="M340 340 L340 388"/>
+  <path class="edge" d="M488 340 L488 388"/>
+  <path class="edge" d="M636 340 L636 388"/>
+
+  <rect class="chip" x="150" y="176" width="86" height="16"/>
+  <text class="chiptext" x="157" y="188">block and wake</text>
+  <rect class="chip" x="216" y="266" width="98" height="16"/>
+  <text class="chiptext" x="223" y="278">save and restore state</text>
+  <rect class="chip" x="546" y="266" width="86" height="16"/>
+  <text class="chiptext" x="553" y="278">guard hit faults</text>
 </svg>

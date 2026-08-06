@@ -3,12 +3,27 @@
 How ThyraOS is put together: the kernel, arch and board layering, the
 boot contract, multi-core control, and what porting actually costs.
 
-![How the crates layer](diagrams/architecture.svg)
+![The runtime architecture](diagrams/architecture.svg)
 
-Dependency runs downward in that picture. The kernel never depends on a
-driver, a board or an architecture; it receives what it needs through
-`BootInfo`, which each image fills in. That is the rule that keeps one
-kernel source running on four instruction sets.
+Dependency runs downward. The kernel never depends on a driver, a board
+or an architecture; it receives what it needs through `BootInfo`, which
+each image fills in. That is the rule that keeps one kernel source
+running on four instruction sets.
+
+The same layering as a directory map, for finding your way around the
+repository rather than understanding the system, is
+[here](diagrams/repo-structure.svg).
+
+### The path that decides whether it is a real-time system
+
+Everything above exists to serve one path: something happens in
+hardware, and the task that was waiting for it runs.
+
+![From interrupt to task](diagrams/interrupt-path.svg)
+
+Both ends of that path are measured on every board and fenced, so a
+change that makes either slower fails the suite rather than being
+discovered later. The numbers are in [testing.md](testing.md).
 
 ## Architecture notes
 
@@ -118,7 +133,22 @@ bring up a new board:
 
 The examples are untouched, not even their `Cargo.toml`.
 
-## AMP core control (all cores under the RTOS)
+## Multi-core: two different shapes
+
+ThyraOS runs both of the multi-core arrangements an embedded system
+meets, and they are genuinely different things rather than two settings
+of one thing.
+
+![SMP and AMP side by side](diagrams/multicore.svg)
+
+Under **SMP** one kernel schedules every core from one ready set, so a
+thread runs wherever there is room unless affinity pins it. Under
+**AMP** each core boots its own kernel image and they meet only through
+shared memory. The first is a scheduling problem, the second is a
+protocol problem, and conflating them is how people end up with a
+scheduler that tries to be a message bus.
+
+### AMP core control (all cores under the RTOS)
 
 On AMP parts every core runs its own kernel instance from one source
 tree, and the console core can do to a peer what it can do to itself:

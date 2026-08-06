@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="392" viewBox="0 0 720 392" role="img" aria-label="The two multi-core shapes ThyraOS runs: one kernel across four cores, and one kernel per core sharing memory">
+  <style>
+    .band { fill: #f4f4f4; fill-opacity: 0.55; }
+    .bandlabel { font: 11px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .body { fill: #ffffff; }
+    .title { font: 600 12px 'IBM Plex Sans', system-ui, sans-serif; fill: #161616; }
+    .sub { font: 9px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    .edge { stroke: #a8a8a8; stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+    .chip { fill: #f4f4f4; stroke: #a8a8a8; stroke-width: 1; }
+    .chiptext { font: 9.5px 'IBM Plex Sans', system-ui, sans-serif; fill: #6f6f6f; }
+    @media (prefers-color-scheme: dark) {
+      .band { fill: #262626; }
+      .bandlabel { fill: #a8a8a8; }
+      .body { fill: #393939; }
+      .title { fill: #f4f4f4; }
+      .sub { fill: #a8a8a8; }
+      .edge { stroke: #6f6f6f; }
+      .chip { fill: #262626; stroke: #6f6f6f; }
+      .chiptext { fill: #a8a8a8; }
+    }
+  </style>
+
+  <text class="bandlabel" x="14" y="30">SMP, one kernel</text>
+  <text class="bandlabel" x="14" y="216">AMP, one kernel per core</text>
+
+  <rect class="band" x="132" y="16"  width="572" height="56"/>
+  <rect class="band" x="132" y="100" width="572" height="56"/>
+  <rect class="band" x="132" y="202" width="572" height="56"/>
+  <rect class="band" x="132" y="286" width="572" height="56"/>
+
+  <!-- SMP -->
+  <g>
+    <rect class="body" x="264" y="26" width="308" height="36" stroke="#0f62fe" stroke-width="1.5"/>
+    <rect x="264" y="26" width="5" height="36" fill="#0f62fe"/>
+    <text class="title" x="280" y="42">one scheduler, one ready set, one lock</text>
+    <text class="sub" x="280" y="55">threads migrate unless pinned by affinity</text>
+  </g>
+  <g>
+    <rect class="body" x="150" y="110" width="122" height="36" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="150" y="110" width="5" height="36" fill="#24a148"/>
+    <text class="title" x="166" y="132">core 0</text>
+  </g>
+  <g>
+    <rect class="body" x="288" y="110" width="122" height="36" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="288" y="110" width="5" height="36" fill="#24a148"/>
+    <text class="title" x="304" y="132">core 1</text>
+  </g>
+  <g>
+    <rect class="body" x="426" y="110" width="122" height="36" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="426" y="110" width="5" height="36" fill="#24a148"/>
+    <text class="title" x="442" y="132">core 2</text>
+  </g>
+  <g>
+    <rect class="body" x="564" y="110" width="122" height="36" stroke="#24a148" stroke-width="1.5"/>
+    <rect x="564" y="110" width="5" height="36" fill="#24a148"/>
+    <text class="title" x="580" y="132">core 3</text>
+  </g>
+  <path class="edge" d="M320 62 L211 62 L211 110"/>
+  <path class="edge" d="M380 62 L349 62 L349 110"/>
+  <path class="edge" d="M440 62 L487 62 L487 110"/>
+  <path class="edge" d="M500 62 L625 62 L625 110"/>
+  <rect class="chip" x="290" y="80" width="122" height="16"/>
+  <text class="chiptext" x="297" y="92">an IPI wakes an idle core</text>
+
+  <text class="sub" x="132" y="180">Brought up by PSCI. The XpressReal T3 runs four Cortex-A55 cores this way.</text>
+
+  <!-- AMP -->
+  <g>
+    <rect class="body" x="150" y="212" width="242" height="36" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="150" y="212" width="5" height="36" fill="#8a3ffc"/>
+    <text class="title" x="166" y="228">primary kernel</text>
+    <text class="sub" x="166" y="241">owns the console and the peer's lifecycle</text>
+  </g>
+  <g>
+    <rect class="body" x="444" y="212" width="242" height="36" stroke="#8a3ffc" stroke-width="1.5"/>
+    <rect x="444" y="212" width="5" height="36" fill="#8a3ffc"/>
+    <text class="title" x="460" y="228">secondary kernel</text>
+    <text class="sub" x="460" y="241">own image, own scheduler, own tick</text>
+  </g>
+  <g>
+    <rect class="body" x="264" y="296" width="308" height="36" stroke="#009d9a" stroke-width="1.5"/>
+    <rect x="264" y="296" width="5" height="36" fill="#009d9a"/>
+    <text class="title" x="280" y="312">shared memory</text>
+    <text class="sub" x="280" y="325">boot gate, log ring, typed channels, doorbells</text>
+  </g>
+  <path class="edge" d="M271 248 L271 272 L340 272 L340 296"/>
+  <path class="edge" d="M565 248 L565 272 L496 272 L496 296"/>
+  <rect class="chip" x="352" y="264" width="132" height="16"/>
+  <text class="chiptext" x="359" y="276">core start, stop, spawn, kill</text>
+
+  <text class="sub" x="132" y="366">Two kernels never share a scheduler. The STM32H745 pairs an M7 with an M4; the i.MX7D pairs two A7 cores with an M4.</text>
+</svg>

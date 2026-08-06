@@ -87,7 +87,10 @@ selected. `drivers/` holds vendor driver families, `fs/`, `fdt/` and
 the validation suite, `api/` the application ABI, and `xtask/` the
 build, flash and test automation.
 
-![How the crates layer](docs/diagrams/architecture.svg)
+![The crates and how they depend on each other](docs/diagrams/repo-structure.svg)
+
+For how the system is put together at run time rather than on disk, see
+[the runtime architecture](docs/os.md#architecture-notes).
 
 ## Documentation
 
