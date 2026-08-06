@@ -10,7 +10,9 @@
 //! a font it falls back to the embedded 8x8 bitmap font, so the
 //! widgets run on the smallest build unchanged.
 
+#[cfg(feature = "ttf")]
 use crate::text::TextRenderer;
+#[cfg(feature = "ttf")]
 use crate::ttf::Font;
 use crate::{draw_rect, draw_text, text_width, Color, Rect, Surface};
 
@@ -24,6 +26,10 @@ pub struct Theme {
     pub pressed: Color,
     pub outline: Color,
     pub accent: Color,
+    /// Input and data surfaces: text boxes, lists, chart plots.
+    pub field: Color,
+    /// Selected list rows; must keep `text` readable on top.
+    pub selected: Color,
 }
 
 impl Theme {
@@ -37,6 +43,26 @@ impl Theme {
             pressed: Color(0x04A0), // green-ish
             outline: Color(0x8410), // mid gray
             accent: Color::CYAN,
+            field: Color::BLACK,
+            selected: Color(0x04A0),
+        }
+    }
+
+    /// IBM Carbon's White theme, its standard tokens quantized to
+    /// RGB565: Blue 60 primary (#0f62fe, active Blue 80 #002d9c),
+    /// Gray 100 text (#161616), field-01 (#f4f4f4), Gray 50 borders
+    /// (#8d8d8d), Gray 20 selection (#e0e0e0).
+    pub const fn carbon_light() -> Theme {
+        Theme {
+            background: Color::rgb(0xFF, 0xFF, 0xFF),
+            text: Color::rgb(0x16, 0x16, 0x16),
+            button: Color::rgb(0x0F, 0x62, 0xFE),
+            button_text: Color::WHITE,
+            pressed: Color::rgb(0x00, 0x2D, 0x9C),
+            outline: Color::rgb(0x8D, 0x8D, 0x8D),
+            accent: Color::rgb(0x0F, 0x62, 0xFE),
+            field: Color::rgb(0xF4, 0xF4, 0xF4),
+            selected: Color::rgb(0xE0, 0xE0, 0xE0),
         }
     }
 }
@@ -58,10 +84,19 @@ impl UiState {
         surf: &'a mut dyn Surface,
         touch: Option<(i32, i32)>,
     ) -> Frame<'a> {
-        self.frame_inner(surf, touch, None)
+        let (pressed_edge, drag) = self.advance(touch);
+        Frame {
+            surf,
+            touch,
+            pressed_edge,
+            drag,
+            #[cfg(feature = "ttf")]
+            ttf: None,
+        }
     }
 
     /// Start a frame whose text renders through `font` (TTF).
+    #[cfg(feature = "ttf")]
     pub fn frame_with_font<'a>(
         &mut self,
         surf: &'a mut dyn Surface,
@@ -69,28 +104,24 @@ impl UiState {
         tr: &'a mut TextRenderer,
         font: Font<'a>,
     ) -> Frame<'a> {
-        self.frame_inner(surf, touch, Some((tr, font)))
+        let (pressed_edge, drag) = self.advance(touch);
+        Frame {
+            surf,
+            touch,
+            pressed_edge,
+            drag,
+            ttf: Some((tr, font)),
+        }
     }
 
-    fn frame_inner<'a>(
-        &mut self,
-        surf: &'a mut dyn Surface,
-        touch: Option<(i32, i32)>,
-        ttf: Option<(&'a mut TextRenderer, Font<'a>)>,
-    ) -> Frame<'a> {
+    fn advance(&mut self, touch: Option<(i32, i32)>) -> (bool, Option<(i32, i32)>) {
         let pressed_edge = touch.is_some() && self.last.is_none();
         let drag = match (self.last, touch) {
             (Some((lx, ly)), Some((x, y))) => Some((x - lx, y - ly)),
             _ => None,
         };
         self.last = touch;
-        Frame {
-            surf,
-            touch,
-            pressed_edge,
-            drag,
-            ttf,
-        }
+        (pressed_edge, drag)
     }
 }
 
@@ -105,6 +136,7 @@ pub struct Frame<'a> {
     pressed_edge: bool,
     /// Finger movement since last frame, while held.
     drag: Option<(i32, i32)>,
+    #[cfg(feature = "ttf")]
     ttf: Option<(&'a mut TextRenderer, Font<'a>)>,
 }
 
@@ -118,26 +150,24 @@ impl<'a> Frame<'a> {
     /// returns the width. TTF when the frame has a font, 8x8 scaled
     /// otherwise.
     pub fn text(&mut self, x: i32, y: i32, s: &str, px: u32, color: Color) -> u32 {
-        match &mut self.ttf {
-            Some((tr, font)) => {
-                let f = *font;
-                let base = y + (f.ascender as i64 * px as i64
-                    / (f.ascender as i64 - f.descender as i64)) as i32;
-                tr.draw(self.surf, &f, px, x, base, s, color) as u32
-            }
-            None => {
-                let scale = (px / 8).max(1);
-                draw_text(self.surf, x, y, s, color, scale)
-            }
+        #[cfg(feature = "ttf")]
+        if let Some((tr, font)) = &mut self.ttf {
+            let f = *font;
+            let base = y + (f.ascender as i64 * px as i64
+                / (f.ascender as i64 - f.descender as i64)) as i32;
+            return tr.draw(self.surf, &f, px, x, base, s, color) as u32;
         }
+        let scale = (px / 8).max(1);
+        draw_text(self.surf, x, y, s, color, scale)
     }
 
     /// Width `s` would take at `px` without drawing it.
     pub fn text_w(&mut self, s: &str, px: u32) -> u32 {
-        match &self.ttf {
-            Some((tr, font)) => tr.measure(font, px, s),
-            None => text_width(s, (px / 8).max(1)),
+        #[cfg(feature = "ttf")]
+        if let Some((tr, font)) = &self.ttf {
+            return tr.measure(font, px, s);
         }
+        text_width(s, (px / 8).max(1))
     }
 
     pub fn label(&mut self, x: i32, y: i32, s: &str, px: u32, color: Color) {
@@ -145,27 +175,36 @@ impl<'a> Frame<'a> {
     }
 
     /// Draw a button; true exactly on the frame a tap lands inside it.
+    ///
+    /// Carbon-shaped: square, borderless, 14 px label left-aligned at
+    /// the 16 px spacing token when the button has room, centered when
+    /// compact (keyboard keys).
     pub fn button(&mut self, r: Rect, s: &str, theme: &Theme) -> bool {
         let held = self.touch.map(|(x, y)| r.contains(x, y)).unwrap_or(false);
         let fill = if held { theme.pressed } else { theme.button };
         self.surf.fill_rect(r, fill);
-        draw_rect(self.surf, r, theme.outline);
-        let px = (r.h * 45 / 100).clamp(12, 28);
+        let px = 14;
         let tw = self.text_w(s, px);
-        let tx = r.x + (r.w.saturating_sub(tw) / 2) as i32;
+        let tx = if r.w >= tw + 48 {
+            r.x + 16
+        } else {
+            r.x + (r.w.saturating_sub(tw) / 2) as i32
+        };
         let ty = r.y + (r.h.saturating_sub(px) / 2) as i32 - 1;
         self.text(tx, ty, s, px, theme.button_text);
         held && self.pressed_edge
     }
 
-    /// A progress bar, `permille` of the way full.
+    /// A progress bar, `permille` of the way full: a borderless
+    /// Carbon-style track (8 px, vertically centered in `r`) with an
+    /// accent fill.
     pub fn progress(&mut self, r: Rect, permille: u32, theme: &Theme) {
-        self.surf.fill_rect(r, theme.background);
-        draw_rect(self.surf, r, theme.outline);
-        let inner = r.inset(2);
-        let w = (inner.w as u64 * permille.min(1000) as u64 / 1000) as u32;
+        let track_h = 8u32.min(r.h);
+        let ty = r.y + ((r.h - track_h) / 2) as i32;
         self.surf
-            .fill_rect(Rect::new(inner.x, inner.y, w, inner.h), theme.accent);
+            .fill_rect(Rect::new(r.x, ty, r.w, track_h), theme.selected);
+        let w = (r.w as u64 * permille.min(1000) as u64 / 1000) as u32;
+        self.surf.fill_rect(Rect::new(r.x, ty, w, track_h), theme.accent);
     }
 
     /// Single-line text box. Draws `tb`, a caret when `focused`, and
@@ -177,14 +216,16 @@ impl<'a> Frame<'a> {
         focused: bool,
         theme: &Theme,
     ) -> bool {
-        self.surf.fill_rect(r, Color::BLACK);
-        draw_rect(
-            self.surf,
-            r,
-            if focused { theme.accent } else { theme.outline },
+        // Carbon text input: a filled field with only a bottom
+        // border, 1 px strong gray at rest, 2 px accent focused.
+        self.surf.fill_rect(r, theme.field);
+        let (bh, bc) = if focused { (2, theme.accent) } else { (1, theme.outline) };
+        self.surf.fill_rect(
+            Rect::new(r.x, r.y + r.h as i32 - bh as i32, r.w, bh),
+            bc,
         );
-        let px = (r.h * 6 / 10).clamp(12, 28);
-        let pad = 6;
+        let px = 14;
+        let pad = 16;
         let w = self.text(r.x + pad, r.y + (r.h as i32 - px as i32) / 2, tb.as_str(), px, theme.text);
         if focused {
             let cx = r.x + pad + w as i32 + 1;
@@ -211,8 +252,7 @@ impl<'a> Frame<'a> {
         row_h: u32,
         theme: &Theme,
     ) -> Option<usize> {
-        self.surf.fill_rect(r, Color::BLACK);
-        draw_rect(self.surf, r, theme.outline);
+        self.surf.fill_rect(r, theme.field);
 
         let total = items.len() as i32 * row_h as i32;
         let max_scroll = (total - r.h as i32).max(0);
@@ -233,19 +273,27 @@ impl<'a> Frame<'a> {
             }
         }
 
-        let px = (row_h * 55 / 100).clamp(10, 24);
+        let px = 14;
         let first = (st.scroll / row_h as i32) as usize;
         for (i, s) in items.iter().enumerate().skip(first) {
             let y = r.y + i as i32 * row_h as i32 - st.scroll;
             if y < r.y || y + row_h as i32 > r.y + r.h as i32 {
                 continue;
             }
-            let row = Rect::new(r.x + 1, y, r.w - 2, row_h);
+            let row = Rect::new(r.x, y, r.w, row_h);
             if st.selected == Some(i) {
-                self.surf.fill_rect(row, theme.pressed);
+                // Carbon selection: filled row plus an accent bar on
+                // the leading edge.
+                self.surf.fill_rect(row, theme.selected);
+                self.surf.fill_rect(Rect::new(r.x, y, 3, row_h), theme.accent);
             }
+            // Row separator in the subtle border tone.
+            self.surf.fill_rect(
+                Rect::new(r.x, y + row_h as i32 - 1, r.w, 1),
+                theme.selected,
+            );
             self.text(
-                r.x + 8,
+                r.x + 16,
                 y + (row_h as i32 - px as i32) / 2,
                 s,
                 px,
@@ -257,7 +305,7 @@ impl<'a> Frame<'a> {
 
     /// Polyline chart of `data`, auto-scaled to the rect.
     pub fn line_chart(&mut self, r: Rect, data: &[i32], color: Color, theme: &Theme) {
-        self.surf.fill_rect(r, Color::BLACK);
+        self.surf.fill_rect(r, theme.field);
         draw_rect(self.surf, r, theme.outline);
         if data.len() < 2 {
             return;

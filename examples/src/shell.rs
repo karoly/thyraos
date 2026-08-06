@@ -2348,7 +2348,13 @@ mod hw {
             return kprintln!("gui: no touch controller");
         }
 
-        let theme = ui::Theme::dark();
+        // IBM Carbon light, with Carbon's categorical palette for the
+        // charts (purple 70, cyan 50, teal 70).
+        let theme = ui::Theme::carbon_light();
+        const CARBON_BLUE: Color = Color::rgb(0x0F, 0x62, 0xFE);
+        const CARBON_PURPLE: Color = Color::rgb(0x69, 0x29, 0xC4);
+        const CARBON_CYAN: Color = Color::rgb(0x11, 0x92, 0xE8);
+        const CARBON_TEAL: Color = Color::rgb(0x00, 0x5D, 0x5D);
         let mut state = ui::UiState::new();
         let mut renderer = RENDERER.lock();
         let mut pts = [ft5336::Point::default(); ft5336::MAX_TOUCH];
@@ -2463,7 +2469,7 @@ mod hw {
             for (i, d) in data.iter_mut().enumerate() {
                 *d = WAVE[(i + phase) % WAVE.len()];
             }
-            f.line_chart(Rect::new(12, 118, 210, 88), &data, Color::GREEN, &theme);
+            f.line_chart(Rect::new(12, 118, 210, 88), &data, CARBON_BLUE, &theme);
 
             // Pie: rendered into an offscreen sprite only when the
             // selection changes (it is the priciest draw at ~7 ms),
@@ -2478,7 +2484,7 @@ mod hw {
                     PIE_R as i32,
                     PIE_R as i32,
                     PIE_R,
-                    &[(2 + sel, Color::RED), (3, Color::YELLOW), (4, Color::CYAN)],
+                    &[(2 + sel, CARBON_PURPLE), (3, CARBON_CYAN), (4, CARBON_TEAL)],
                 );
                 pie_sel = Some(sel);
             }

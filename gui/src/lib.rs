@@ -20,8 +20,11 @@
 #![no_std]
 
 pub mod font;
+#[cfg(feature = "ttf")]
 pub mod text;
+#[cfg(feature = "ttf")]
 pub mod ttf;
+#[cfg(feature = "widgets")]
 pub mod ui;
 
 /// RGB565 color.

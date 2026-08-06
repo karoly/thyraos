@@ -8,3 +8,13 @@ authors.workspace = true
 # Deliberately dependency-free: the library is pure computation over a
 # pixel surface, so it builds for every target the same way.
 [dependencies]
+
+# Coarse gates for the heavy subsystems. Individual widgets need no
+# flags: the linker dead-strips what an app never calls, but the TTF
+# engine is real code and real compile time next to the 768-byte
+# bitmap font, and `widgets` frees a primitives-only user from the
+# whole immediate-mode layer.
+[features]
+default = ["ttf", "widgets"]
+ttf = []
+widgets = []
