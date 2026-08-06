@@ -49,6 +49,12 @@ struct Platform {
     /// Console rate for chainloading and driving the shell (the DISCO
     /// and T3 run 460800; everything else 115200).
     console_baud: u32,
+    /// Whether ThyraOS's `reboot` gets this board back to U-Boot.
+    /// False on the Duo S: the SG2000's OpenSBI build has no SRST
+    /// extension, so `reboot` prints that it cannot and parks the
+    /// core. Sending it there does not recover the board, it bricks
+    /// the session until someone cuts power.
+    soft_reboot: bool,
 }
 
 const PLATFORMS: &[Platform] = &[
@@ -62,6 +68,7 @@ const PLATFORMS: &[Platform] = &[
             raw: true,
         },
         console_baud: 115200,
+        soft_reboot: true,
         example_features: &[],
     },
     Platform {
@@ -75,6 +82,7 @@ const PLATFORMS: &[Platform] = &[
             raw: false,
         },
         console_baud: 115200,
+        soft_reboot: true,
         example_features: &[],
     },
     Platform {
@@ -83,6 +91,7 @@ const PLATFORMS: &[Platform] = &[
         target: "thumbv7em-none-eabi",
         run: Run::DiscoFlash,
         console_baud: 460800,
+        soft_reboot: true,
         example_features: &["stm32h7-bench", "board-devices"],
     },
     Platform {
@@ -92,6 +101,7 @@ const PLATFORMS: &[Platform] = &[
         run: Run::UBoot { load_addr: "0x80200000" },
         // No user LEDs/buttons declared yet, and no SG2000 driver bench.
         console_baud: 115200,
+        soft_reboot: false,
         example_features: &[],
     },
     Platform {
@@ -100,6 +110,7 @@ const PLATFORMS: &[Platform] = &[
         target: "armv7a-none-eabi",
         run: Run::UBoot { load_addr: "0x80800000" },
         console_baud: 115200,
+        soft_reboot: true,
         example_features: &[],
     },
     Platform {
@@ -108,6 +119,7 @@ const PLATFORMS: &[Platform] = &[
         target: "aarch64-unknown-none",
         run: Run::UBoot { load_addr: "0x10000000" },
         console_baud: 460800,
+        soft_reboot: true,
         example_features: &["rtd16xx-bench", "board-devices"],
     },
     Platform {
@@ -121,6 +133,7 @@ const PLATFORMS: &[Platform] = &[
             load_addr: "0x0C000000",
         },
         console_baud: 115200,
+        soft_reboot: true,
         example_features: &["xmc4-bench", "board-devices"],
     },
 ];
@@ -390,7 +403,7 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
         &[]
     };
 
-    match ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud) {
+    match ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud, p.soft_reboot) {
         Ok(()) => {
             println!("+ transferred; starting at {load_addr}");
             let mut tail = Command::new("sh");
@@ -444,6 +457,7 @@ fn ymodem_to_uboot(
     load_addr: &str,
     pre_go: &[&str],
     baud: u32,
+    soft_reboot: bool,
 ) -> Result<(), String> {
     use std::io::Write;
 
@@ -471,6 +485,15 @@ fn ymodem_to_uboot(
     if is_uboot_prompt(&seen) {
         // Already where we want to be: touch nothing.
     } else if seen.contains("thyra>") {
+        // A board that cannot reboot itself must not be TOLD to: on
+        // the Duo S `reboot` parks the core, so sending it turns a
+        // recoverable state into one only a power cycle fixes. Say
+        // what is needed instead of bricking the session.
+        if !soft_reboot {
+            return Err("board runs ThyraOS and cannot reboot itself \
+                        (no SBI SRST on this SoC); power-cycle it and re-run"
+                .into());
+        }
         println!("+ board runs ThyraOS; rebooting it into U-Boot");
         port.write_all(b"reboot\r").map_err(|e| e.to_string())?;
     } else if seen.contains("login:") {
@@ -824,7 +847,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             } else {
                 &[]
             };
-            if let Err(e) = ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud) {
+            if let Err(e) = ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud, p.soft_reboot) {
                 return format!("SKIP (U-Boot load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(4));
@@ -929,6 +952,25 @@ fn serial_suite(baud: u32, rounds: u32) -> String {
         }
         merged.push_str(&boot);
         if let Some(v) = parse_suite(&merged) {
+            // A pass is not the whole story: the board should still
+            // have a usable shell once its boot run is done. Ask, and
+            // say so either way. The Duo S passes and then stops
+            // answering, which a verdict line alone cannot show.
+            let _ = port.write_all(b"\r");
+            let after = read_for(&mut port, 3);
+            if after.contains("thyra>") {
+                println!("+ shell answers after the run");
+            } else {
+                let sample: String = after
+                    .chars()
+                    .take(120)
+                    .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '.' })
+                    .collect();
+                println!(
+                    "+ NO shell answer after the run ({} bytes: {sample})",
+                    after.len()
+                );
+            }
             return v;
         }
     }

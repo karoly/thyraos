@@ -18,7 +18,7 @@
 //! Every case is bounded by construction except `join` on a wedged
 //! helper, which the outer harness catches by timeout.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use thyra_kernel::prelude::*;
 use thyra_kernel::sync::{EventFlags, Mutex, Semaphore};
@@ -1709,24 +1709,50 @@ fn run_all() {
     RUNNING.store(0, Ordering::Release);
 }
 
+/// The suite thread, so the shell can ask it for another run rather
+/// than running one itself. `usize::MAX` until it starts.
+static SUITE_TID: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// What the shell last asked for: 1 = full suite, 2 = 60 s soak.
+static SUITE_REQ: AtomicU32 = AtomicU32::new(0);
+
 #[task(name = "suite", prio = 2, stack = 8192, on = Placement::core(0))]
 fn suite_main(_: usize) {
+    SUITE_TID.store(sched::current().index(), Ordering::Release);
     // Let boot-time chatter (banner, platform tasks) drain first, so
     // the transcript parses cleanly.
     sched::sleep_ms(300);
     run_all();
+    // Stay alive to serve `suite` from the shell. A run costs 6.1 KiB
+    // of stack, which is why it must happen HERE and not in the shell
+    // thread: the shell has an 8 KiB stack with ~5.3 KiB already
+    // spent on serving, so running the suite inside it overflows. On
+    // Cortex-M and aarch64 a guard page catches that; riscv64 has no
+    // stack guards, so it silently corrupted and wedged the board.
+    // Measured on the Duo S, the first riscv64 board to reach this
+    // path: QEMU riscv64 only ever parses the boot run.
+    loop {
+        sched::wait_notify();
+        match SUITE_REQ.swap(0, Ordering::Acquire) {
+            2 => {
+                PASS.store(0, Ordering::Relaxed);
+                FAIL.store(0, Ordering::Relaxed);
+                soak_run(60, 111);
+            }
+            _ => run_all(),
+        }
+    }
 }
 
 // On hardware the boot run can race the flasher's USB re-enumeration
-// and stream into the void; the shell (auto-spawned by the same
-// feature) reruns it for whoever is attached now. The shell thread and
-// the suite task share the same priority, so the choreography holds.
+// and stream into the void; the shell reruns it for whoever is
+// attached now, by waking the suite thread rather than calling into
+// the suite on its own much shallower stack.
 thyra_kernel::command!("suite", "run the validation suite ('suite soak': 60 s soak)", |args| {
-    if args.trim() == "soak" {
-        PASS.store(0, Ordering::Relaxed);
-        FAIL.store(0, Ordering::Relaxed);
-        soak_run(60, 111);
+    let tid = SUITE_TID.load(Ordering::Acquire);
+    if tid == usize::MAX {
+        kprintln!("suite: the suite task is not running");
     } else {
-        run_all();
+        SUITE_REQ.store(if args.trim() == "soak" { 2 } else { 1 }, Ordering::Release);
+        sched::notify(sched::ThreadId::from_index(tid), 1);
     }
 });

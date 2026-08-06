@@ -116,14 +116,14 @@ but a fence that trips the suite if a change regresses the behavior.
 QEMU targets run the same tests but their timing reflects the host, so
 they get measurement-only fences and no row here.
 
-| Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz |
-|---|---|---|---|---|
-| Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) |
-| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) |
-| Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns |
-| Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs |
-| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
-| Soak throughput (5 s) | 32 602 iterations | 9 935 iterations | 80 776 iterations | 147 500 iterations |
+| Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz | Duo S C906 @1 GHz |
+|---|---|---|---|---|---|
+| Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs |
+| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | not measured (no PLIC path yet) |
+| Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns |
+| Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs |
+| Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
+| Soak throughput (5 s) | 32 602 iterations | 9 935 iterations | 80 776 iterations | 147 500 iterations | 68 145 iterations |
 
 Every column was measured on its own silicon, on 2026-08-06, on the
 current tree. Nothing here is inherited from an older commit. All figures come from debug builds, the profile the
@@ -398,6 +398,8 @@ matrix should be expected to find:
 - **Its Linux prompt is `[root@milkv-duo]~#`, with no trailing
   space**, so neither `"# "` nor `"$ "` matched and the harness sat
   spamming CR at a shell that was waiting for a command.
+- **The `suite` shell command overflowed the shell's stack**, which
+  is the one real kernel-side bug of the set. See below.
 - **It is slow enough to still be running its boot-time suite when
   the harness attaches.** Asking for a second run on top of the first
   collides with it: the helper task slots are still spawned, so every
@@ -406,7 +408,37 @@ matrix should be expected to find:
   round cheaper. The faster boards had simply finished in time to hide
   this.
 
-The middle fault also explains why "no verdict" was uninformative:
+### The suite ran on the wrong stack
+
+`suite` at the shell called `run_all()` directly, so the whole suite
+ran inside the shell thread. Both threads have 8 KiB stacks, but they
+start from very different places, and the board's own `stacks` command
+gave the numbers:
+
+| thread | high water |
+|---|---|
+| suite (running `run_all` as its top frame) | 6104 / 8192 |
+| shell (just serving the prompt) | 5352 / 8192 |
+
+The shell had 2840 bytes left and needed about 6100. It could not fit,
+so it walked off the end. On Cortex-M and aarch64 a guard page catches
+that and reports the thread by name; riscv64 has no stack guards, so
+it corrupted silently and wedged the board.
+
+The fix is that the suite task no longer exits after its boot run. It
+waits for a notification, and the shell command wakes it instead of
+calling into the suite itself, so a run always happens on the stack
+sized for it. Confirmed on the Duo S: `suite` from the shell now
+completes 71/71 and reports its metrics.
+
+Worth noting how this survived: **every ARM board's harness sends
+`suite` to the shell, so that path is well covered there, and the QEMU
+riscv64 target only ever parses the boot run.** The shell path had
+never been exercised on riscv64 at all. A bug can hide in the gap
+between two targets that are each well tested.
+
+The lossy-console fault also explains why "no verdict" was
+uninformative:
 silence and mangled output looked identical in the summary line. The
 harness now prints what it actually received, or says the console said
 nothing at all, and that is what turned a suspected bring-up rot into
@@ -421,10 +453,11 @@ Four harness limitations worth knowing:
 - Probe-flashed boards are given a fixed settling delay before the
   suite is driven, because boot-time work (the XMC's clock
   calibration) otherwise perturbs the timing cases.
-- The Duo S goes silent after its boot-time suite completes, so a
-  second run needs a power cycle and its `MEASURE` lines could not be
-  collected. The 71/71 above is its own boot run's verdict, which is a
-  real result; why the console then stops answering is open.
+- The Duo S cannot be recovered by `reboot`: the SG2000's OpenSBI
+  build has no SRST extension, so ThyraOS says so and parks the core.
+  The harness knows this now (`soft_reboot: false`) and asks for a
+  power cycle instead of sending a command that would brick the
+  session.
 - The i.MX7 cannot be re-run back to back. Its FTDI's DTR/RTS are not
   wired to reset, so once ThyraOS is running there is no way back to
   U-Boot without a physical unplug and replug. A second run in the

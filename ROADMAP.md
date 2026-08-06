@@ -336,10 +336,23 @@ prompt has no trailing space, and it is slow enough that asking for a
 second suite run collides with the boot one). All three are fixed and
 benefit every U-Boot board.
 
-OPEN: the board goes silent once the boot-time suite finishes, so a
-second run needs a power cycle and no MEASURE lines could be
-collected. It has no metrics column yet for that reason. Worth
-chasing, since every other board leaves a usable shell.
+It also found one real kernel-side bug, and the reason it had hidden
+is worth keeping: `suite` at the shell ran the suite INSIDE the shell
+thread, which has 8 KiB with ~5.3 KiB already spent, against the
+~6.1 KiB a run needs. Cortex-M and aarch64 catch that with a guard
+page; riscv64 has no stack guards, so it corrupted silently. The
+suite task now stays alive and the command wakes it, so a run always
+happens on the stack sized for it. Every ARM board exercises the
+shell path and QEMU riscv64 only parses the boot run, so the bug sat
+in the gap between two well-tested targets.
+
+Metrics are collected: context switch 2.9 us, critical section 360 ns,
+soak 68 145. Interrupt latency is not measured on this board yet (the
+ARM targets use their own controller; riscv64 has no PLIC path).
+
+OPEN: `reboot` cannot recover this board (no SBI SRST on the SG2000),
+so every iteration costs a power cycle. The harness now says so
+instead of parking the core.
 
 ## Parked: mechanism registry for secondary-core images
 
