@@ -53,6 +53,19 @@
         button-1 { label = "BTN2"; gpios = "P1.13"; active-low; };
     };
 
+    /* nRF21540 RF front-end module: a PA/LNA between the SoC and the
+     * antenna. Its control pins gate the radio path, so nothing gets
+     * on the air until PDN powers it up and TX_EN keys the PA. All
+     * active high. The app core owns these GPIOs and holds the FEM in
+     * TX mode (we only advertise); DPPI-timed TX/RX switching is a
+     * later refinement. */
+    pins {
+        FEM_PDN = "P1.10";
+        FEM_TX_EN = "P0.30";
+        FEM_RX_EN = "P1.11";
+        FEM_MODE = "P1.12";
+    };
+
     /* nRF5340 map: application core 1 MiB flash + 512 KiB RAM, network
      * core 256 KiB flash (at 0x0100_0000) + 64 KiB RAM (0x2100_0000).
      * The top 8 KiB of app RAM is carved out of the app linker for the

@@ -40,6 +40,27 @@ fn release_net_core() {
     }
 }
 
+/// Put the nRF21540 front-end module into transmit mode: power it up
+/// (PDN), enable the PA (TX_EN), leave the LNA off (RX_EN), default
+/// gain (MODE low). Without this the PA is off and the radio's output
+/// never reaches the antenna, so a scanner sees nothing even though
+/// the RADIO is transmitting. The app core owns these GPIOs; the pin
+/// levels latch and persist, so this runs once at boot. We only
+/// advertise, so a static TX enable is enough (DPPI TX/RX switching
+/// comes with the connection work).
+fn fem_tx_mode() {
+    use thyra_drivers::nrf53::gpio::Pin;
+    use thyra_hal::OutputPin;
+    let mut pdn = Pin::from_ref(board::FEM_PDN).into_output();
+    let mut mode = Pin::from_ref(board::FEM_MODE).into_output();
+    let mut rx_en = Pin::from_ref(board::FEM_RX_EN).into_output();
+    let mut tx_en = Pin::from_ref(board::FEM_TX_EN).into_output();
+    mode.set_low();
+    rx_en.set_low();
+    pdn.set_high();
+    tx_en.set_high();
+}
+
 /// Forward the network core's log ring to the console, like the DISCO's
 /// M7 pumps the M4. Complete lines keep the two cores' output legible.
 static LOG_PUMP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
@@ -99,10 +120,12 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::banner();
     thyra_kernel::kprintln!("clocks: cpu {} MHz (reset tree), console RTT", board::CPU_HZ / 1_000_000);
     // Bring the shared log ring up (consumer side) and release the
-    // network core into it.
+    // network core into it. Enable the RF front-end first, so the very
+    // first advertisement the net core sends actually reaches the air.
+    fem_tx_mode();
     unsafe { ByteRing::at(LOG_RING).reset() };
     release_net_core();
-    thyra_kernel::kprintln!("net core released (radio core, cluster 1)");
+    thyra_kernel::kprintln!("net core released (radio core, cluster 1), FEM in TX mode");
     thyra_kernel::main(&BootInfo {
         arch: "armv8m",
         platform: "thingy53",

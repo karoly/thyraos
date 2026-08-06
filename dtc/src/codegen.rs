@@ -89,8 +89,12 @@ fn pin_ref(spec: &str) -> Result<String, CodegenError> {
         return Err(err(format!("pin '{spec}': bad bank")));
     };
     let pin: u8 = line.parse().map_err(|_| err(format!("pin '{spec}': bad line")))?;
-    if pin > 15 {
-        return Err(err(format!("pin '{spec}': line {pin} > 15")));
+    // Line-count ceiling to catch typos, per dialect: the lettered
+    // STM32 banks are 16 lines, the numeric-port families run wider
+    // (the nRF's P0 has 32). Beyond these is a mistake, not a pin.
+    let max_line = if first.is_ascii_uppercase() { 15 } else { 31 };
+    if pin > max_line {
+        return Err(err(format!("pin '{spec}': line {pin} > {max_line}")));
     }
     Ok(format!(
         "thyra_hal::dt::PinRef {{ port: {port}, pin: {pin}, af: {af} }}"
