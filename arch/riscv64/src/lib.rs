@@ -34,13 +34,19 @@ mod stub {
     pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
         unimplemented!("riscv64 only")
     }
+    pub const IRQ_SOFT: usize = 1;
+    pub fn irq_register(_line: usize, _handler: fn()) {}
+    pub fn soft_irq_self() {}
 }
 #[cfg(not(target_arch = "riscv64"))]
 pub use stub::*;
 
-/// Stack-guard hook: no hardware watchpoint/MMU wiring yet on this arch.
+/// Stack-guard hooks. This architecture has none: there is no MPU, and
+/// the MMU is not wired up, so a stack overflow on riscv64 corrupts
+/// silently instead of faulting. That is a real gap, not an oversight
+/// in this file; see docs/api.md.
 pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
-    pub fn unprotect_stack(_slot: usize) {}
+pub fn unprotect_stack(_slot: usize) {}
 pub fn unprotect_range(_addr: usize, _len: usize) {}
 
 /// The scheduler hooks bundled for `BootInfo::sched_api`.

@@ -1119,7 +1119,6 @@ mod cyc {
 /// fence, in per-mille of nominal period).
 struct Bounds {
     ctx_us: u32,
-    #[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
     irq_us: u32,
     jitter_us: u32,
     tick_permille: u32,
@@ -1138,6 +1137,10 @@ fn bounds() -> Bounds {
         // (GICv3 SGI), jitter and tick deviation below measurement.
         "xpressreal-t3" => Bounds { ctx_us: 15, irq_us: 4, jitter_us: 100, tick_permille: 20 },
         "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 5, jitter_us: 100, tick_permille: 20 },
+        // Milk-V Duo S, C906 @1 GHz: ctx 2.8 us, irq worst 0.88 us
+        // (supervisor software interrupt), avg 0.32 us. The `time` CSR
+        // ticks at 25 MHz, so those are quantized to 40 ns steps.
+        "milkv-duos" => Bounds { ctx_us: 12, irq_us: 3, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
@@ -1300,6 +1303,51 @@ fn timing_tests() {
             to_ns(worst, cpt)
         );
     }
+    // riscv64: the same measurement through the supervisor software
+    // interrupt, which S-mode raises on itself by setting `sip.SSIP`.
+    // No PLIC is involved, so this works on any RISC-V board whether
+    // or not its external controller is up. The timestamp source is
+    // the `time` CSR, which ticks at the platform timebase (25 MHz on
+    // the Duo S, 10 MHz on QEMU), so the result is quantized to 40 ns
+    // and 100 ns respectively: read it as a bound, not a precision.
+    #[cfg(target_arch = "riscv64")]
+    {
+        fn irq_probe() {
+            IRQ_STAMP.store(cyc::now(), Ordering::Release);
+        }
+        thyra_kernel::irq::register(thyra_arch_riscv64::IRQ_SOFT, irq_probe);
+        let mut worst = 0u32;
+        let mut sum = 0u64;
+        const N: u32 = 64;
+        for _ in 0..N {
+            IRQ_STAMP.store(0, Ordering::Release);
+            let t0 = cyc::now();
+            thyra_arch_riscv64::soft_irq_self();
+            let mut stamp = 0;
+            for _ in 0..1_000_000 {
+                stamp = IRQ_STAMP.load(Ordering::Acquire);
+                if stamp != 0 {
+                    break;
+                }
+            }
+            let d = stamp.wrapping_sub(t0);
+            worst = worst.max(d);
+            sum += d as u64;
+        }
+        let avg = (sum / N as u64) as u32;
+        let us = to_us(worst, cpt);
+        check!(
+            102,
+            "timing-irq-latency",
+            IRQ_STAMP.load(Ordering::Acquire) != 0 && us <= b.irq_us,
+            "worst {worst} cyc = {us} us (bound {} us)",
+            b.irq_us
+        );
+        kprintln!(
+            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
+            to_ns(worst, cpt)
+        );
+    }
     // aarch64: the same measurement through a GIC software-generated
     // interrupt aimed at this core (GICv2 distributor SGIR or GICv3
     // ICC_SGI1R_EL1, whichever the board has).
@@ -1342,7 +1390,9 @@ fn timing_tests() {
             to_ns(worst, cpt)
         );
     }
-    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
+    // Nothing left to skip: every architecture has a way to raise an
+    // interrupt on itself, riscv64 included since `sip.SSIP` landed.
+    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64", target_arch = "riscv64")))]
     check!(102, "timing-irq-latency", true, "(skipped: no sw-triggerable irq here)");
 
     // 103 tick period stability, unloaded

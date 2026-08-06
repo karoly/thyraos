@@ -55,7 +55,7 @@ SKIP; the exit code reflects the matrix.
 | 080..083 | software timers: one-shot, periodic + cancel, monotonicity |
 | 019 | app loader: load, run, kill, reap, reload (block recycling proven) |
 | 090..098 | ABI table: version/size, handle-pool recycling, bad handles, out-of-range indices, core table |
-| 100..104 | timing: calibration, context switch, interrupt latency, tick stability, jitter under load (numbers below) |
+| 100..104 | timing: calibration, context switch, interrupt latency (all four architectures), tick stability, jitter under load (numbers below) |
 | 105..106 | SMP: cross-core wakeup lands within a tick (it needs the IPI, not the next tick), affinity honoured; skipped on single-core images |
 | 107 | the cost of one kernel critical section, the tax every primitive pays |
 | 108 | the big kernel lock is engaged if and only if the image is multi-core |
@@ -121,7 +121,7 @@ they get measurement-only fences and no row here.
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz | Duo S C906 @1 GHz |
 |---|---|---|---|---|---|
 | Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs |
-| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | not measured (no PLIC path yet) |
+| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 0.88 µs (sip.SSIP) |
 | Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
@@ -288,11 +288,34 @@ exactly: interrupt latency 592 ns worst of 64 tries, an empty critical
 section 407 ns. At 27 MHz that counter's resolution is 37 ns, so the
 T3's sub-microsecond figures are quantized: 11 ticks, not 11.0.
 
-Every ARM target now measures interrupt latency through its own
-controller: the NVIC on Cortex-M, GICD_SGIR on ARMv7-A, and
-ICC_SGI1R_EL1 on aarch64. All three time a software-generated
-interrupt from the write that raises it to the first instruction of a
-registered handler, through the kernel's real dispatch.
+**Every target now measures interrupt latency**, each through its own
+controller: the NVIC on Cortex-M, GICD_SGIR on ARMv7-A, ICC_SGI1R_EL1
+on aarch64, and `sip.SSIP` on riscv64. All four time a
+software-generated interrupt from the write that raises it to the first
+instruction of a registered handler, through the kernel's real
+dispatch.
+
+RISC-V has no NVIC pend and no GIC, but S-mode may raise a supervisor
+software interrupt on itself by writing `sip.SSIP`, which needs no PLIC
+and so works on a board whose external interrupt controller does not
+exist yet. Adding it exposed two gaps rather than one: `arch/riscv64`
+had no `irq_register` at all, since its trap handler knew only the
+timer and treated every other cause as fatal, and both RISC-V boards
+were passing a `no_irq_register` stub into `BootInfo`, so the first
+attempt registered a handler that was silently never installed.
+Registration now refuses an unsupported line loudly instead of
+accepting it and doing nothing.
+
+The case count is unchanged at 71, because 102 was always counted on
+riscv64; it just reported "skipped: no sw-triggerable irq here" and
+passed. A placeholder that passes is the most comfortable kind of gap
+to leave in a suite, and the least honest, since the matrix looked
+complete while one target measured nothing.
+
+Read the Duo S figure as a bound rather than a precision. Its timestamp
+source is the `time` CSR at the platform's 25 MHz timebase, so results
+are quantized to 40 ns; a worst of 22 ticks means 22 ticks, not 880 ns
+to three figures. The T3 has the same property at 37 ns.
 
 What these mean in practice:
 

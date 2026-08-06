@@ -167,6 +167,7 @@ dependencies = [
  "board-current",
  "thyra-api",
  "thyra-arch-aarch64",
+ "thyra-arch-riscv64",
  "thyra-drivers",
  "thyra-fdt",
  "thyra-fs",

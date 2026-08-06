@@ -16,8 +16,48 @@ extern "C" {
 
 const SCAUSE_INT: u64 = 1 << 63;
 const SCAUSE_S_TIMER: u64 = SCAUSE_INT | 5;
+/// Supervisor software interrupt: cause 1. This is the RISC-V
+/// counterpart of an NVIC pend or a GIC software-generated interrupt,
+/// and S-mode may raise it on itself, because `sip.SSIP` is writable
+/// from S-mode. No PLIC is involved, so it works on any RISC-V board
+/// including one whose external-interrupt controller is not up yet.
+const SCAUSE_S_SOFT: u64 = SCAUSE_INT | 1;
 const SIE_STIE: u64 = 1 << 5;
+const SIE_SSIE: u64 = 1 << 1;
+const SIP_SSIP: u64 = 1 << 1;
 const SSTATUS_SIE: u64 = 1 << 1;
+
+/// The interrupt line the software interrupt is registered under.
+/// RISC-V numbers its local interrupts by `scause` code, so 1 is the
+/// supervisor software interrupt and the number is not invented here.
+pub const IRQ_SOFT: usize = 1;
+
+/// Handler for the supervisor software interrupt, or 0 for none.
+static SOFT_HANDLER: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+/// Register a handler for a local interrupt. Only [`IRQ_SOFT`] is
+/// supported today: external lines need the PLIC, which is not written
+/// yet, and a silent no-op for those would be worse than a refusal.
+pub fn irq_register(line: usize, handler: fn()) {
+    if line != IRQ_SOFT {
+        thyra_kernel::kprintln!(
+            "irq_register({line}): riscv64 has no PLIC driver yet; only line {IRQ_SOFT} works"
+        );
+        return;
+    }
+    SOFT_HANDLER.store(handler as usize, Ordering::Release);
+    unsafe {
+        asm!("csrs sie, {}", in(reg) SIE_SSIE);
+    }
+}
+
+/// Raise the supervisor software interrupt on this core.
+pub fn soft_irq_self() {
+    unsafe {
+        asm!("csrs sip, {}", in(reg) SIP_SSIP);
+    }
+}
 
 /// `time` CSR increments per tick of the platform timebase; QEMU virt runs
 /// it at 10 MHz. Set by `init_irqs_and_timer`, used to re-arm each tick.
@@ -117,6 +157,21 @@ extern "C" fn riscv_trap_handler() {
     let scause: u64;
     unsafe {
         asm!("csrr {}, scause", out(reg) scause);
+    }
+    if scause == SCAUSE_S_SOFT {
+        // Clear before dispatching: the handler may raise it again,
+        // and clearing afterwards would swallow that.
+        unsafe {
+            asm!("csrc sip, {}", in(reg) SIP_SSIP);
+        }
+        let h = SOFT_HANDLER.load(Ordering::Acquire);
+        if h != 0 {
+            // SAFETY: only ever stored from a `fn()` in `irq_register`.
+            let f: fn() = unsafe { core::mem::transmute(h) };
+            f();
+        }
+        thyra_kernel::sched::maybe_preempt();
+        return;
     }
     if scause == SCAUSE_S_TIMER {
         timer_rearm();
