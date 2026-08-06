@@ -110,6 +110,19 @@ build, flash and test automation.
 
 ## Licence
 
-This repository does not carry a licence file yet, which means no
-permission to use, copy or modify it has been granted. If you intend
-others to use it, add one.
+ThyraOS is licensed under the **Apache License 2.0**. See
+[LICENSE](LICENSE) for the full text and [NOTICE](NOTICE) for the
+copyright notice.
+
+In plain terms: you may use, modify, distribute and sell this software,
+commercially or not, without paying anything. It carries an explicit
+patent grant, so contributors cannot later assert patents over what
+they contributed here. Two things are asked in return. Keep the
+copyright and the NOTICE file with any copy you distribute, and if you
+change a file, say in that file that you changed it. Nothing requires
+you to publish your own changes, and nothing forces your own code to
+adopt this licence.
+
+The name "ThyraOS" is not licensed with the code. You may say your work
+is based on ThyraOS; you may not name your fork ThyraOS in a way that
+suggests it is this project.

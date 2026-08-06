@@ -2,6 +2,8 @@
 name = "pico-pi-imx7-m4"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
 
 # The i.MX7D's Cortex-M4, running its own ThyraOS instance from DDR.
 # Started and stopped by the A7 kernel (`m4` shell command), console

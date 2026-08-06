@@ -2,6 +2,8 @@
 name = "xmc4700-relax"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
 autobins = false
 
 [[bin]]

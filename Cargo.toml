@@ -36,6 +36,8 @@ default-members = ["xtask"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
+authors = ["Karoly Olah <kroy@kroy.hu>"]
 
 # One codegen unit per crate so that referencing any symbol of a crate
 # links its whole object, which #[task]'s linker-section approach requires

@@ -2,6 +2,8 @@
 name = "top-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
 
 # A btop-flavoured process monitor as a LOADABLE application: like
 # hello-app it links thyra-api and nothing else, and everything it

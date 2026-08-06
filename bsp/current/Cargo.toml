@@ -2,6 +2,8 @@
 name = "board-current"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
 
 # THE board crate: the platform selects a board by feature, this
 # crate's build.rs compiles that board's ../<name>/board.dts, and every

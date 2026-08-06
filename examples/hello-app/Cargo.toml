@@ -2,6 +2,8 @@
 name = "hello-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
 
 # A loadable application, living beside the demo suite but deliberately
 # NOT part of it: this crate links thyra-api and nothing else, is built
