@@ -1104,10 +1104,14 @@ mod cyc {
     #[cfg(target_arch = "aarch64")]
     pub fn enable() {}
 
+    /// `rdcycle`, not `rdtime`: the K210 runs in M-mode with no
+    /// firmware beneath to emulate the `time` CSR, so `rdtime` traps
+    /// there, while the cycle counter reads at every privilege level
+    /// and resolves finer than any platform timebase anyway.
     #[cfg(target_arch = "riscv64")]
     pub fn now() -> u32 {
         let v: u64;
-        unsafe { core::arch::asm!("rdtime {v}", v = out(reg) v) };
+        unsafe { core::arch::asm!("rdcycle {v}", v = out(reg) v) };
         v as u32
     }
 
@@ -1142,6 +1146,10 @@ fn bounds() -> Bounds {
         // 25 MHz `time` CSR, repeatable to a tick across runs). Fence
         // at roughly 3x worst, as everywhere else here.
         "milkv-duos" => Bounds { ctx_us: 12, irq_us: 7, jitter_us: 100, tick_permille: 20 },
+        // MAiX Amigo, K210 @ ~400 MHz in M-mode: ctx 7.8 us, irq avg
+        // 2.1 us and worst 2.8 us through the PLIC (UARTHS txwm
+        // trigger), tick deviation 0, loaded jitter 1 us.
+        "maix-amigo" => Bounds { ctx_us: 25, irq_us: 9, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
@@ -1373,13 +1381,57 @@ fn timing_tests() {
             }
         }
 
+        // The two RISC-V consoles are different UART families, and
+        // poking one with the other's register map is not harmless:
+        // the K210's UARTHS has no LSR, so waiting on LSR.TEMT reads a
+        // zero byte out of the middle of rxdata forever and the suite
+        // wedges at its own priority (found the hard way, as a board
+        // that died exactly at this test). The UARTHS trigger is the
+        // TX watermark with txcnt = 1, which asserts the instant the
+        // FIFO is empty: the same no-serialisation trigger as THRE.
+        const HS_TXCTRL: usize = 0x08;
+        const HS_IE: usize = 0x10;
+        const HS_IP: usize = 0x14;
+        const HS_IE_TXWM: u32 = 1 << 0;
+        const HS_IE_RXWM: u32 = 1 << 1;
+        const HS_TXCNT_1: u32 = 1 << 16;
+
+        fn hs_reg(i: usize) -> *mut u32 {
+            (board::CONSOLE.mmio.base + i) as *mut u32
+        }
+
+        fn irq_probe_uarths() {
+            IRQ_STAMP.store(cyc::now(), Ordering::Release);
+            // Disarm the (level) trigger, keep receive alive. Nothing
+            // to acknowledge beyond that: UARTHS pending bits follow
+            // FIFO state, there is no latch.
+            unsafe { core::ptr::write_volatile(hs_reg(HS_IE), HS_IE_RXWM) };
+        }
+
+        let uarths = thyra_kernel::platform_name() == "maix-amigo";
         let line = board::CONSOLE.mmio.irq.map(|i| thyra_arch_riscv64::EXTERNAL_BASE + i as usize);
         let owner = line.and_then(thyra_arch_riscv64::irq_handler);
         match (line, owner) {
             (Some(line), Some(owner)) => {
-                thyra_kernel::irq::register(line, irq_probe);
-                let saved_ier = unsafe { core::ptr::read_volatile(ureg(IER)) };
-                unsafe { core::ptr::write_volatile(ureg(IER), 0) };
+                thyra_kernel::irq::register(
+                    line,
+                    if uarths { irq_probe_uarths } else { irq_probe },
+                );
+                let (saved_ier, saved_hs_ie, saved_hs_txctrl) = unsafe {
+                    if uarths {
+                        let ie = core::ptr::read_volatile(hs_reg(HS_IE));
+                        let txctrl = core::ptr::read_volatile(hs_reg(HS_TXCTRL));
+                        core::ptr::write_volatile(hs_reg(HS_IE), HS_IE_RXWM);
+                        // Watermark 1: txwm pends while the FIFO holds
+                        // fewer than one byte, i.e. exactly when empty.
+                        core::ptr::write_volatile(hs_reg(HS_TXCTRL), txctrl | HS_TXCNT_1);
+                        (0, ie, txctrl)
+                    } else {
+                        let ier = core::ptr::read_volatile(ureg(IER));
+                        core::ptr::write_volatile(ureg(IER), 0);
+                        (ier, 0, 0)
+                    }
+                };
 
                 let mut worst = 0u32;
                 let mut sum = 0u64;
@@ -1392,12 +1444,24 @@ fn timing_tests() {
                     // interrupt waits for it to clock out and the
                     // sample records a character time instead of a
                     // latency: one such outlier put the Duo S worst at
-                    // 82 us against a 2.1 us average.
+                    // 82 us against a 2.1 us average. (On the UARTHS
+                    // the watermark condition ignores the shift
+                    // register, so FIFO-empty is the whole story.)
+                    let t0;
                     unsafe {
-                        while core::ptr::read_volatile(ureg(LSR)) & LSR_TEMT == 0 {}
+                        if uarths {
+                            while core::ptr::read_volatile(hs_reg(HS_IP)) & HS_IE_TXWM == 0 {}
+                            t0 = cyc::now();
+                            core::ptr::write_volatile(
+                                hs_reg(HS_IE),
+                                HS_IE_RXWM | HS_IE_TXWM,
+                            );
+                        } else {
+                            while core::ptr::read_volatile(ureg(LSR)) & LSR_TEMT == 0 {}
+                            t0 = cyc::now();
+                            core::ptr::write_volatile(ureg(IER), IER_THRE);
+                        }
                     }
-                    let t0 = cyc::now();
-                    unsafe { core::ptr::write_volatile(ureg(IER), IER_THRE) };
                     let mut stamp = 0;
                     for _ in 0..1_000_000 {
                         stamp = IRQ_STAMP.load(Ordering::Acquire);
@@ -1410,7 +1474,14 @@ fn timing_tests() {
                     sum += d as u64;
                 }
 
-                unsafe { core::ptr::write_volatile(ureg(IER), saved_ier) };
+                unsafe {
+                    if uarths {
+                        core::ptr::write_volatile(hs_reg(HS_TXCTRL), saved_hs_txctrl);
+                        core::ptr::write_volatile(hs_reg(HS_IE), saved_hs_ie);
+                    } else {
+                        core::ptr::write_volatile(ureg(IER), saved_ier);
+                    }
+                }
                 thyra_kernel::irq::register(line, owner);
 
                 let avg = (sum / N as u64) as u32;
