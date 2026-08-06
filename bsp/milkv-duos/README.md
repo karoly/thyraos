@@ -120,20 +120,39 @@ scheduling priority settled it:
 Same image, same boot, one number different. The first thing the probe
 does is *read* the threshold register, so this is not a dropped write.
 
-That matches the known T-Head behaviour, with a harsher failure than
-the documentation suggests. On a C906 the PLIC ignores S-mode until
-firmware sets a delegation bit at offset `0x1F_FFFC` that only M-mode
-can write; Linux carries this as `thead,c900-plic` and OpenSBI sets it
-in `thead_plic_plat_init`. Milk-V's firmware evidently does not, and
-"ignores" turns out to mean the access hangs rather than returning
-zero.
+**The cause is NOT established, and one obvious explanation is already
+contradicted.** The tempting story is the T-Head delegation gate: on a
+C906 the PLIC ignores S-mode until firmware sets a bit at offset
+`0x1F_FFFC` that only M-mode can write, Linux carries this as
+`thead,c900-plic`, and OpenSBI sets it in `thead_plic_plat_init`. The
+symptom fits.
 
-The consequence is that **the PLIC cannot be probed for on this SoC,
-because probing is itself fatal.** A capability test that kills the
-board is not a capability test. Making this work needs one of: firmware
-that sets the delegation bit, a device tree property saying the
-controller is unusable so we never touch it, or an M-mode shim. Until
-then the polled pump is not a workaround, it is the correct behaviour.
+It cannot be the whole story, because **this board boots stock Linux,
+and that Linux drives the same PLIC from S-mode.** If the bit were
+never set, Linux would have no working interrupts either. So something
+about our access differs from Linux's, rather than the controller
+being closed to S-mode outright.
+
+Candidates worth testing, cheapest first:
+
+- **Paging.** ThyraOS runs with `satp = 0`, in bare mode. Linux runs
+  with paging on and the PLIC mapped as a device. A C906 erratum
+  around uncached device access in bare mode would produce exactly
+  this.
+- **PMP.** OpenSBI programs physical memory protection for S-mode. If
+  the PLIC window is not granted, the result should be an access fault
+  rather than a stall, but it is one register read to check whether we
+  ever see a trap.
+- **Access width or alignment**, which some T-Head peripherals are
+  strict about.
+- **Whether U-Boot's `go` leaves the machine in the state OpenSBI set
+  up.** Linux is entered by `booti`, which is a different path.
+
+The consequence stands whatever the cause turns out to be: **the PLIC
+cannot be probed for on this SoC, because probing is itself fatal.** A
+capability test that kills the board is not a capability test. So the
+board polls, deliberately, until someone works out what Linux does
+differently.
 
 ## Recovering a board with no bootable media
 

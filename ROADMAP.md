@@ -353,18 +353,20 @@ matrix now measures interrupt latency.
 
 PLIC: the driver exists in `arch/riscv64/src/plic.rs` and works on
 QEMU riscv64, where console receive is interrupt-driven and no polling
-task exists. On the Duo S it is BLOCKED BY FIRMWARE, now isolated:
-reading a single PLIC register from S-mode stalls the core, because
-Milk-V's OpenSBI never sets the T-Head delegation bit at 0x1F_FFFC
-that only M-mode can write. Proven by running the probe as a task and
-varying only its priority: starved, the board is healthy; allowed to
-run, it dies at exactly the second its sleep expires.
+task exists. On the Duo S, reading one PLIC register from S-mode stalls the core.
+That much is proven: run the probe as a task and vary only its
+priority, and the board is healthy when it is starved and dies at
+exactly the second its sleep expires when it is not.
 
-The consequence is that the PLIC cannot even be probed for here, since
-probing is fatal, so the board polls its console deliberately rather
-than as a workaround. Unblocking it needs firmware that sets the bit,
-a device tree property that warns us off before we touch it, or an
-M-mode shim. Details in bsp/milkv-duos/README.md.
+The CAUSE is open. The T-Head delegation bit at 0x1F_FFFC is the
+tempting answer and the symptom fits, but this board boots stock Linux
+and that Linux drives the same PLIC from S-mode, so the controller is
+not simply closed to S-mode. Something about our access differs.
+Candidates in bsp/milkv-duos/README.md, cheapest first: bare mode
+versus paging, PMP, access width, and `go` versus `booti`.
+
+Meanwhile the board polls its console deliberately, because a probe
+that kills the board cannot be used to decide anything.
 
 OPEN: `reboot` cannot recover this board (no SBI SRST on the SG2000),
 so every iteration costs a power cycle. The harness now says so
