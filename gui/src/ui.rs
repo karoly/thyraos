@@ -53,31 +53,31 @@ impl UiState {
     }
 
     /// Start a frame with bitmap-font text only.
-    pub fn frame<'a, S: Surface>(
+    pub fn frame<'a>(
         &mut self,
-        surf: &'a mut S,
+        surf: &'a mut dyn Surface,
         touch: Option<(i32, i32)>,
-    ) -> Frame<'a, S> {
+    ) -> Frame<'a> {
         self.frame_inner(surf, touch, None)
     }
 
     /// Start a frame whose text renders through `font` (TTF).
-    pub fn frame_with_font<'a, S: Surface>(
+    pub fn frame_with_font<'a>(
         &mut self,
-        surf: &'a mut S,
+        surf: &'a mut dyn Surface,
         touch: Option<(i32, i32)>,
         tr: &'a mut TextRenderer,
         font: Font<'a>,
-    ) -> Frame<'a, S> {
+    ) -> Frame<'a> {
         self.frame_inner(surf, touch, Some((tr, font)))
     }
 
-    fn frame_inner<'a, S: Surface>(
+    fn frame_inner<'a>(
         &mut self,
-        surf: &'a mut S,
+        surf: &'a mut dyn Surface,
         touch: Option<(i32, i32)>,
         ttf: Option<(&'a mut TextRenderer, Font<'a>)>,
-    ) -> Frame<'a, S> {
+    ) -> Frame<'a> {
         let pressed_edge = touch.is_some() && self.last.is_none();
         let drag = match (self.last, touch) {
             (Some((lx, ly)), Some((x, y))) => Some((x - lx, y - ly)),
@@ -94,9 +94,13 @@ impl UiState {
     }
 }
 
-/// One frame's drawing context plus input answers.
-pub struct Frame<'a, S: Surface> {
-    pub surf: &'a mut S,
+/// One frame's drawing context plus input answers. Deliberately NOT
+/// generic over the surface: dyn dispatch costs a few cycles per
+/// call, while monomorphized widget code lands in the CALLING crate
+/// and inherits its optimization level, which on the DISCO meant
+/// debug-built pixels and single-digit frame rates.
+pub struct Frame<'a> {
+    pub surf: &'a mut dyn Surface,
     touch: Option<(i32, i32)>,
     pressed_edge: bool,
     /// Finger movement since last frame, while held.
@@ -104,7 +108,7 @@ pub struct Frame<'a, S: Surface> {
     ttf: Option<(&'a mut TextRenderer, Font<'a>)>,
 }
 
-impl<'a, S: Surface> Frame<'a, S> {
+impl<'a> Frame<'a> {
     /// The live contact point, if a finger is down this frame.
     pub fn touch(&self) -> Option<(i32, i32)> {
         self.touch
@@ -376,7 +380,7 @@ impl ListState {
 }
 
 /// 1-px Bresenham line via put_pixel; charts do not need more.
-fn line(s: &mut impl Surface, (x0, y0): (i32, i32), (x1, y1): (i32, i32), c: Color) {
+fn line(s: &mut dyn Surface, (x0, y0): (i32, i32), (x1, y1): (i32, i32), c: Color) {
     let dx = (x1 - x0).abs();
     let dy = -(y1 - y0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };

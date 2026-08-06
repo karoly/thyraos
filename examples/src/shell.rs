@@ -2318,39 +2318,12 @@ mod hw {
 
     thyra_kernel::command!("gui", "touch demo: thyra-gui widgets on the panel (60 s)", |_| {
         use thyra_drivers::ft5336;
-        use thyra_gui::{ui, Color, Rect, Surface};
+        use thyra_gui::{ui, Color, Rect};
 
-        /// The library's Surface over one SDRAM framebuffer: bounds
-        /// checks here, DMA2D underneath the fills.
-        struct Fb {
-            base: usize,
-            w: u32,
-            h: u32,
-        }
-        impl Surface for Fb {
-            fn size(&self) -> (u32, u32) {
-                (self.w, self.h)
-            }
-            fn put_pixel(&mut self, x: i32, y: i32, c: Color) {
-                if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
-                    return;
-                }
-                let off = (y as usize * self.w as usize + x as usize) * 2;
-                // SAFETY: base..base+w*h*2 is this buffer's slot in the
-                // SDRAM aperture, bounds-checked above.
-                unsafe { ((self.base + off) as *mut u16).write_volatile(c.0) };
-            }
-            fn fill_rect(&mut self, r: Rect, c: Color) {
-                let x0 = r.x.max(0);
-                let y0 = r.y.max(0);
-                let x1 = (r.x + r.w as i32).min(self.w as i32);
-                let y1 = (r.y + r.h as i32).min(self.h as i32);
-                if x1 <= x0 || y1 <= y0 {
-                    return;
-                }
-                let dst = self.base + (y0 as usize * self.w as usize + x0 as usize) * 2;
-                dma2d::fill_rgb565(dst, self.w, (x1 - x0) as u32, (y1 - y0) as u32, c.0);
-            }
+        /// DMA2D as the library framebuffer's fill hook: called once
+        /// per rectangle, so its debug-build home costs nothing.
+        fn dma2d_fill(dst: usize, pitch_px: u32, w: u32, h: u32, c: u16) -> bool {
+            dma2d::fill_rgb565(dst, pitch_px, w, h, c)
         }
 
         use thyra_gui::text::TextRenderer;
@@ -2411,7 +2384,11 @@ mod hw {
         let mut window_us = 0u32;
         let mut t_last = tim::micros();
 
-        let mut drawing = Fb { base: front + FB_SLOT, w, h };
+        // SAFETY: the two framebuffer slots at the base of the SDRAM
+        // aperture belong to the display path alone.
+        let mut drawing =
+            unsafe { thyra_gui::Rgb565Fb::new((front + FB_SLOT) as *mut u16, w, h) };
+        drawing.accel_fill = Some(dma2d_fill);
         let mut shown = front;
         let deadline = timer::ticks().wrapping_add(12_000); // 120 s
         loop {
@@ -2490,8 +2467,11 @@ mod hw {
             }
 
             // Flip: show what was just drawn, draw next into the other.
-            ltdc::set_framebuffer(drawing.base);
-            core::mem::swap(&mut drawing.base, &mut shown);
+            let drawn = drawing.base_addr();
+            ltdc::set_framebuffer(drawn);
+            // SAFETY: `shown` is the other framebuffer slot.
+            unsafe { drawing.set_base(shown as *mut u16) };
+            shown = drawn;
             if quit {
                 break;
             }

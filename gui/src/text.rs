@@ -73,7 +73,7 @@ impl TextRenderer {
     /// the surface already shows (via `get_pixel`).
     pub fn draw(
         &mut self,
-        s: &mut impl Surface,
+        s: &mut dyn Surface,
         font: &Font,
         px: u32,
         x: i32,
@@ -218,7 +218,7 @@ impl TextRenderer {
 /// stroke is ALL partial pixels, which is how light-on-dark text
 /// turns faint and barely readable. Found on the panel, not in the
 /// math, which is why the test suite now checks midpoint brightness.
-fn blend(s: &mut impl Surface, x: i32, y: i32, c: Color, a: u8) {
+fn blend(s: &mut dyn Surface, x: i32, y: i32, c: Color, a: u8) {
     if a >= 250 {
         s.put_pixel(x, y, c);
         return;

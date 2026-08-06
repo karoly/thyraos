@@ -103,8 +103,101 @@ pub trait Surface {
     }
 }
 
+/// A framebuffer of little-endian RGB565 pixels in plain memory: the
+/// Surface every scanned-out display ends up being. Living here (and
+/// not in platform code) matters twice over: it is genuinely
+/// platform-independent, and it keeps the per-pixel code compiled in
+/// THIS crate, which builds optimized even in debug workspaces. The
+/// first DISCO demo implemented this struct in an unoptimized crate
+/// and every pixel of every glyph paid for it.
+pub struct Rgb565Fb {
+    base: *mut u16,
+    w: u32,
+    h: u32,
+    /// Platform fill hook (a 2D blitter like the DISCO's DMA2D):
+    /// `(first_pixel_addr, pitch_px, w, h, color)`, return false to
+    /// fall back to the CPU loop.
+    pub accel_fill: Option<fn(usize, u32, u32, u32, u16) -> bool>,
+}
+
+impl Rgb565Fb {
+    /// # Safety
+    /// `base` must point at `w * h` writable u16 pixels that outlive
+    /// the surface and belong to it (nothing else writes there,
+    /// except a display controller reading concurrently).
+    pub const unsafe fn new(base: *mut u16, w: u32, h: u32) -> Rgb565Fb {
+        Rgb565Fb { base, w, h, accel_fill: None }
+    }
+
+    pub fn base_addr(&self) -> usize {
+        self.base as usize
+    }
+
+    /// Repoint at another buffer of the same geometry (page flipping).
+    ///
+    /// # Safety
+    /// Same contract as [`Rgb565Fb::new`].
+    pub unsafe fn set_base(&mut self, base: *mut u16) {
+        self.base = base;
+    }
+}
+
+impl Surface for Rgb565Fb {
+    fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+
+    fn put_pixel(&mut self, x: i32, y: i32, c: Color) {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        // SAFETY: bounds-checked against the constructor's contract.
+        unsafe {
+            self.base
+                .add(y as usize * self.w as usize + x as usize)
+                .write_volatile(c.0)
+        };
+    }
+
+    fn get_pixel(&self, x: i32, y: i32) -> Color {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return Color::BLACK;
+        }
+        // SAFETY: bounds-checked against the constructor's contract.
+        Color(unsafe {
+            self.base
+                .add(y as usize * self.w as usize + x as usize)
+                .read_volatile()
+        })
+    }
+
+    fn fill_rect(&mut self, r: Rect, c: Color) {
+        let x0 = r.x.max(0);
+        let y0 = r.y.max(0);
+        let x1 = (r.x + r.w as i32).min(self.w as i32);
+        let y1 = (r.y + r.h as i32).min(self.h as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        if let Some(accel) = self.accel_fill {
+            let dst = self.base as usize + (y0 as usize * self.w as usize + x0 as usize) * 2;
+            if accel(dst, self.w, cw, ch, c.0) {
+                return;
+            }
+        }
+        for y in y0..y1 {
+            let row = unsafe { self.base.add(y as usize * self.w as usize + x0 as usize) };
+            for i in 0..cw as usize {
+                // SAFETY: row bounds established above.
+                unsafe { row.add(i).write_volatile(c.0) };
+            }
+        }
+    }
+}
+
 /// A 1-pixel rectangle outline.
-pub fn draw_rect(s: &mut impl Surface, r: Rect, c: Color) {
+pub fn draw_rect(s: &mut dyn Surface, r: Rect, c: Color) {
     s.fill_rect(Rect::new(r.x, r.y, r.w, 1), c);
     s.fill_rect(Rect::new(r.x, r.y + r.h as i32 - 1, r.w, 1), c);
     s.fill_rect(Rect::new(r.x, r.y, 1, r.h), c);
@@ -113,7 +206,7 @@ pub fn draw_rect(s: &mut impl Surface, r: Rect, c: Color) {
 
 /// Draw `text` with its top-left at (x, y), each glyph 8x8 scaled by
 /// `scale`. Unknown bytes render as spaces. Returns the width drawn.
-pub fn draw_text(s: &mut impl Surface, x: i32, y: i32, text: &str, c: Color, scale: u32) -> u32 {
+pub fn draw_text(s: &mut dyn Surface, x: i32, y: i32, text: &str, c: Color, scale: u32) -> u32 {
     let scale = scale.max(1);
     let mut cx = x;
     for b in text.bytes() {
