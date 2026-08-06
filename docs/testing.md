@@ -121,7 +121,7 @@ they get measurement-only fences and no row here.
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz | Duo S C906 @1 GHz |
 |---|---|---|---|---|---|
 | Context switch | 9.6 µs | 26.5 µs | 3.3 µs | 4.9 µs (cross-core) | 2.9 µs |
-| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 0.88 µs (trap only, see below) |
+| Interrupt latency (worst) | 1.8 µs (NVIC) | 4.4 µs (NVIC) | 0.9 µs (GICv2 SGI) | 0.6 µs (GICv3 SGI) | 2.3 µs (PLIC) |
 | Critical section (empty) | 1.06 µs | 3.19 µs | 414 ns | 407 ns | 360 ns |
 | Jitter under load (worst) | < 1 µs | < 1 µs | < 1 µs | < 1 µs | 1 µs |
 | Tick-period deviation | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ | 0 ‰ |
@@ -288,67 +288,47 @@ exactly: interrupt latency 592 ns worst of 64 tries, an empty critical
 section 407 ns. At 27 MHz that counter's resolution is 37 ns, so the
 T3's sub-microsecond figures are quantized: 11 ticks, not 11.0.
 
-Every target measures interrupt latency, but **the riscv64 figure is
-not measuring the same thing as the other three, and is not comparable
-to them.**
+**Every target measures interrupt latency through the controller a real
+peripheral would use**, so the five figures are comparable: the NVIC on
+Cortex-M, GICD_SGIR on ARMv7-A, ICC_SGI1R_EL1 on aarch64, and the PLIC
+on riscv64. Each times a real interrupt from the write that raises it
+to the first instruction of a registered handler, through the kernel's
+dispatch, including the controller's acknowledge and end-of-interrupt.
 
-The ARM targets raise their interrupt through the controller a real
-peripheral would use: the NVIC on Cortex-M, GICD_SGIR on ARMv7-A,
-ICC_SGI1R_EL1 on aarch64. Each of those includes the controller's
-acknowledge and end-of-interrupt round trip, which every hardware
-interrupt pays.
+The riscv64 arm was the last to get there and was the hardest to get
+right, because RISC-V offers no way to raise a PLIC source in software:
+pending bits are set by the gateway, not by writes. It therefore drives
+a real peripheral, the console UART, by arming its
+transmit-holding-register-empty interrupt. The transmitter is already
+idle, so the condition is true the instant it is unmasked. The console
+handler owns that line, so the suite saves it, substitutes a probe, and
+restores it.
 
-riscv64 raises `sip.SSIP`, which is a *local* interrupt. It never
-touches the PLIC, so it measures the kernel's trap dispatch and
-nothing else. A real peripheral interrupt on RISC-V additionally costs
-a PLIC claim (an MMIO read) and a complete (an MMIO write), neither of
-which is in the 0.88 µs above. Read that number as a floor for
-interrupt response on this architecture, not as the peripheral figure.
+Three earlier attempts measured the wrong thing, and all three failed
+the same way, by coupling to a peripheral four orders of magnitude
+slower than the quantity being measured:
 
-The reason it was written that way no longer applies: when case 102
-gained its riscv64 arm there was no PLIC driver, and `sip.SSIP` was
-the only interrupt the kernel could raise on itself. The PLIC works
-now, on both RISC-V targets, so the measurement should move to it.
-Doing that needs a peripheral that can be triggered on demand, and the
-obvious candidate is the console UART in loopback: write a byte, it
-arrives in the receive FIFO, the PLIC routes it. The awkward part is
-that the console's own handler is registered on that line, so the
-suite would have to save it, substitute a probe, and restore it, which
-needs the arch to expose what is currently registered. That is the
-work, and it is not done.
+| attempt | what it actually measured |
+| --- | --- |
+| `sip.SSIP`, a local interrupt | kernel trap dispatch only, omitting the PLIC entirely: 0.88 µs |
+| a byte sent in loopback | one character time at 115200 baud, 86.8 µs, reported as 87.1 µs |
+| transmit-empty, without waiting for an idle transmitter | mostly right, but one stale character in the shift register put the worst at 82 µs against a 2.1 µs average |
 
-RISC-V has no NVIC pend and no GIC, but S-mode may raise a supervisor
-software interrupt on itself by writing `sip.SSIP`, which needs no PLIC
-and so works on a board whose external interrupt controller does not
-exist yet. Adding it exposed two gaps rather than one: `arch/riscv64`
-had no `irq_register` at all, since its trap handler knew only the
-timer and treated every other cause as fatal, and both RISC-V boards
-were passing a `no_irq_register` stub into `BootInfo`, so the first
-attempt registered a handler that was silently never installed.
-Registration now refuses an unsupported line loudly instead of
-accepting it and doing nothing.
+The lesson generalizes past this board: **when the trigger is slower
+than the thing being timed, the measurement is of the trigger.** Each
+of those numbers looked plausible on its own and only the arithmetic
+gave them away, since 87.1 µs is the character time to three figures.
 
-The case count is unchanged at 71, because 102 was always counted on
-riscv64; it just reported "skipped: no sw-triggerable irq here" and
-passed. A placeholder that passes is the most comfortable kind of gap
-to leave in a suite, and the least honest, since the matrix looked
-complete while one target measured nothing.
+What the correct measurement shows is what the old one was hiding. The
+PLIC's claim and complete cost about 0.56 µs on this board: the
+trap-only path averaged 8 ticks of the 25 MHz counter and the routed
+path averages 22.
 
-Read the Duo S figure as a bound rather than a precision, for two
-reasons. Its timestamp source is the `time` CSR at the platform's
-25 MHz timebase, so results are quantized to 40 ns: a worst of 22 ticks
-means 22 ticks, not 880 ns to three figures. The T3 has the same
-property at 37 ns.
-
-More importantly, **this is the one metric in the table that is not
-repeatable run to run.** Over six runs the worst ranged from 13 to 22
-ticks, which is 0.52 to 0.88 µs, while the average sat at exactly 8
-every single time. Everything else here reproduces to the cycle. The
-table quotes the top of that range and the fence is set from it,
-because a worst-case number that quietly reports its best observation
-is worse than no number. The suite prints the average beside the worst
-on every run, and on the Duo S that is 0.32 µs; with a spread this wide
-the average carries more information than the worst does.
+Read the Duo S figure as quantized rather than precise. Its timestamp
+source is the `time` CSR at the platform's 25 MHz timebase, so results
+come in 40 ns steps: the worst is 58 ticks and the average 22, which
+is where 2.3 µs and 0.88 µs come from. The T3 has the same property at
+37 ns. Both are repeatable to a tick across runs.
 
 What these mean in practice:
 

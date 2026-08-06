@@ -1137,13 +1137,11 @@ fn bounds() -> Bounds {
         // (GICv3 SGI), jitter and tick deviation below measurement.
         "xpressreal-t3" => Bounds { ctx_us: 15, irq_us: 4, jitter_us: 100, tick_permille: 20 },
         "pico-pi-imx7" => Bounds { ctx_us: 15, irq_us: 5, jitter_us: 100, tick_permille: 20 },
-        // Milk-V Duo S, C906 @1 GHz: ctx 2.8 us. The irq figure is the
-        // one metric here that is not repeatable to the cycle: worst
-        // ranged 13 to 22 ticks over six runs (0.52 to 0.88 us) while
-        // the average sat at 8 every time. The `time` CSR ticks at
-        // 25 MHz, so each tick is 40 ns and the worst is a handful of
-        // them; the fence is set from the top of the observed range.
-        "milkv-duos" => Bounds { ctx_us: 12, irq_us: 3, jitter_us: 100, tick_permille: 20 },
+        // Milk-V Duo S, C906 @1 GHz: ctx 2.8 us, irq worst 2.3 us and
+        // average 0.88 us through the PLIC (58 and 22 ticks of the
+        // 25 MHz `time` CSR, repeatable to a tick across runs). Fence
+        // at roughly 3x worst, as everywhere else here.
+        "milkv-duos" => Bounds { ctx_us: 12, irq_us: 7, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
@@ -1346,6 +1344,7 @@ fn timing_tests() {
         const USR: usize = 0x1f;
         const IER_THRE: u8 = 1 << 1; // transmit register empty
         const LSR_DR: u8 = 1 << 0;
+        const LSR_TEMT: u8 = 1 << 6; // transmitter completely idle
         const IIR_BUSY: u8 = 0x07;
 
         fn ureg(i: usize) -> *mut u8 {
@@ -1386,6 +1385,16 @@ fn timing_tests() {
                 const N: u32 = 64;
                 for _ in 0..N {
                     IRQ_STAMP.store(0, Ordering::Release);
+                    // Wait until the transmitter is genuinely idle, not
+                    // merely accepting. If a character from an earlier
+                    // print is still in the shift register, arming the
+                    // interrupt waits for it to clock out and the
+                    // sample records a character time instead of a
+                    // latency: one such outlier put the Duo S worst at
+                    // 82 us against a 2.1 us average.
+                    unsafe {
+                        while core::ptr::read_volatile(ureg(LSR)) & LSR_TEMT == 0 {}
+                    }
                     let t0 = cyc::now();
                     unsafe { core::ptr::write_volatile(ureg(IER), IER_THRE) };
                     let mut stamp = 0;

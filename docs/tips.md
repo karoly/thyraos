@@ -68,6 +68,13 @@ live in each `bsp/<name>/README.md`; these are the cross-cutting rules.
   print each address BEFORE touching it so silence names the culprit,
   and run the probe where the system cannot starve it (a diagnostic at
   a priority the workload outranks never speaks at all).
+- **When the trigger is slower than the quantity, you measure the
+  trigger.** Timing interrupt latency by sending a byte in loopback
+  gave 87.1 us on a board whose real latency is 2.3 us, because a
+  character at 115200 baud takes 86.8 us. The number looked plausible;
+  only the arithmetic gave it away. Trigger with something that
+  asserts in a cycle, such as unmasking a condition that is already
+  true, and make sure the peripheral is idle before you start.
 - **A 16550 is not always a 16550.** The Synopsys DW APB variant
   raises a busy-detect interrupt that draining the FIFO does not
   clear; only reading its own status register does. Pair that with an
