@@ -1685,6 +1685,70 @@ mod xmc_hw {
 
 // ---- STM32H7 driver test bench ---------------------------------------------
 
+#[cfg(feature = "nrf53-bench")]
+mod nrf_hw {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use board_current as board;
+    use thyra_drivers::nrf53::pwm;
+
+    static CYCLING: AtomicBool = AtomicBool::new(true);
+
+    /// Hue wheel position (0..768) to RGB in per mille: three linear
+    /// crossfades, red to green to blue and back.
+    fn wheel(pos: u32) -> (u16, u16, u16) {
+        let seg = (pos / 256) % 3;
+        let up = ((pos % 256) * pwm::TOP as u32 / 255) as u16;
+        let down = pwm::TOP - up;
+        match seg {
+            0 => (down, up, 0),
+            1 => (0, down, up),
+            _ => (up, 0, down),
+        }
+    }
+
+    /// The whole hue wheel every five seconds on the RGB LED. While
+    /// this owns the pads (PWM PSEL), the `led` command has no visible
+    /// effect; `colorcycle off` parks the LED dark.
+    #[task(name = "colorcycle", prio = 3, stack = 2048, on = core(0))]
+    fn colorcycle_main(_: usize) {
+        let mut led = pwm::Rgb::new(
+            board::LED_NODES[0].pin,
+            board::LED_NODES[1].pin,
+            board::LED_NODES[2].pin,
+        );
+        const PERIOD_MS: u32 = 5000;
+        const STEP_MS: u32 = 20;
+        let mut t = 0u32;
+        loop {
+            if CYCLING.load(Ordering::Relaxed) {
+                let (r, g, b) = wheel(t * 768 / PERIOD_MS);
+                led.set(r, g, b);
+                t = (t + STEP_MS) % PERIOD_MS;
+            } else {
+                led.set(0, 0, 0);
+                t = 0;
+            }
+            sched::sleep_ms(STEP_MS);
+        }
+    }
+
+    thyra_kernel::command!("colorcycle", "colorcycle on|off: 5 s hue wheel on the RGB LED", |args| {
+        match args.trim() {
+            "on" | "" => {
+                CYCLING.store(true, Ordering::Relaxed);
+                kprintln!("colorcycle: on (full wheel every 5 s)");
+            }
+            "off" => {
+                CYCLING.store(false, Ordering::Relaxed);
+                kprintln!("colorcycle: off");
+            }
+            _ => kprintln!("usage: colorcycle [on|off]"),
+        }
+    });
+}
+
 #[cfg(feature = "stm32h7-bench")]
 mod hw {
     use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
