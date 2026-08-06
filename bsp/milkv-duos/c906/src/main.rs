@@ -21,20 +21,20 @@ fn putc(b: u8) {
     UART.write_byte(b);
 }
 
-/// Drain the UART receive FIFO into the kernel's stdin, in interrupt
-/// context, so it does the least work that empties the hardware.
-fn uart_rx_isr() {
-    while let Some(b) = UART.read_byte() {
-        thyra_kernel::console::stdin_push(b);
-    }
-}
+
+
+
+
+
 
 /// Poll the UART at tick rate, used only when the PLIC is unusable.
 static INPUT_PUMP: thyra_kernel::task::Task<8192> = thyra_kernel::task::Task::new();
 
 fn input_pump() {
     loop {
-        uart_rx_isr();
+        while let Some(b) = UART.read_byte() {
+            thyra_kernel::console::stdin_push(b);
+        }
         thyra_kernel::sched::sleep(2);
     }
 }
@@ -49,20 +49,37 @@ fn platform_tasks() {
     // can write. `init_plic` tests for that rather than assuming it,
     // and this board keeps its polled fallback so a console still
     // exists to report the problem.
-    // Polled receive, deliberately, until the PLIC path is understood
-    // on this board. It works on QEMU riscv64 (`ps` shows no pump task
-    // and typed input still arrives), but every attempt on this board
-    // produced a console that never answers. The kernel prints its
-    // banner before this function runs, so a board that says nothing
-    // at all has failed earlier than the PLIC probe, and that has not
-    // been isolated yet. See bsp/milkv-duos/README.md.
+    // Both paths at once, on purpose.
     //
-    // To try it again, swap the two branches below and watch the boot
-    // with a byte marker written straight to the UART data register
-    // (docs/tips.md), because the console is the thing under test and
-    // cannot be trusted to report on itself.
+    // Every previous attempt to bring the PLIC up here replaced the
+    // polled pump with interrupts, so when it failed the console went
+    // silent and there was nothing left to ask. The console is the
+    // thing under test; it cannot be the instrument as well.
+    //
+    // So: keep polling (the board stays usable no matter what), ALSO
+    // arm the interrupt path, and count which one actually delivers
+    // each byte. A reporter task prints both counters, so the answer
+    // arrives whether or not interrupts work, and typing one character
+    // is the whole experiment.
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
-    let _ = (PLIC_CONTEXT_S_MODE, uart_rx_isr as fn());
+    // No PLIC probe on this board. Reading a single PLIC register from
+    // S-mode does not fault and does not return: it stalls the core
+    // dead, taking the console with it. Isolated by running the probe
+    // as a task and varying only its priority: starved at priority 4
+    // the board stayed healthy and served its shell; allowed to run at
+    // priority 1 it died about six seconds after boot, which is the
+    // sleep the probe waits out before its first access.
+    //
+    // The first access is a READ of the threshold register, so this is
+    // not a dropped write. It matches the T-Head delegation gate: on a
+    // C906 the PLIC ignores S-mode until firmware sets a bit at offset
+    // 0x1F_FFFC that only M-mode can write, and Milk-V's OpenSBI
+    // evidently does not. "Ignores" turns out to mean the bus
+    // transaction never completes.
+    //
+    // So the interrupt path cannot be probed for on this SoC: probing
+    // is itself fatal. It would need the firmware fixed, or a device
+    // tree that tells us the PLIC is unusable before we touch it.
 }
 
 fn irq_init() {

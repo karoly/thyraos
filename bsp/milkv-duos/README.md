@@ -100,33 +100,40 @@ S-mode on hart 0.
 
 A PLIC driver exists (`arch/riscv64/src/plic.rs`) and is proven on
 QEMU riscv64, where console receive runs on interrupts and no polling
-task exists at all. **On this board it does not work yet, and the
-failure is not understood.** Every attempt ends with a console that
-never answers, so the board keeps the polled pump.
+task exists at all. **On this board, reading a single PLIC register
+from S-mode stalls the core.** Not a fault, not an ignored access: the
+bus transaction never completes, and the core stops with the console
+still holding whatever it had. So this board keeps the polled pump,
+and does not probe.
 
-What makes it worth another look rather than another guess: the kernel
-prints its banner *before* the PLIC probe runs, so a board that emits
-nothing at all failed earlier than the probe. That does not fit the
-obvious explanation, and it means the next attempt should not start by
-staring at PLIC registers.
+How that was isolated, because the symptom is misleading. Running the
+probe inline during boot produced a board that emitted nothing at all,
+which reads as "the image is broken" and sent three attempts chasing
+the wrong thing. Moving the probe into a task and varying only its
+scheduling priority settled it:
 
-Two facts to start from, both established rather than assumed:
+| probe priority | result |
+| --- | --- |
+| 4, starved behind a suite helper at 3 | board healthy, shell answers, suite runs 71/71 |
+| 1, runs six seconds after boot | board dies at six seconds, exactly when the probe's sleep expires |
 
-- **T-Head parts gate S-mode access behind a delegation bit** at PLIC
-  offset `0x1F_FFFC`, writable only from M-mode. Until firmware sets
-  it, S-mode writes are dropped and reads return zero. Linux carries
-  this as `thead,c900-plic`; OpenSBI sets it in
-  `thead_plic_plat_init`. Whether Milk-V's firmware includes that
-  commit is unknown, which is exactly why `init_plic` writes a
-  threshold and reads it back instead of assuming.
-- **A register round-trip is not proof of routing.** That check
-  catches a PLIC that swallows writes; it would not catch one that
-  accepts configuration and still delivers to M-mode.
+Same image, same boot, one number different. The first thing the probe
+does is *read* the threshold register, so this is not a dropped write.
 
-The method to use is the one this board taught us in the first place:
-byte markers written straight to the UART data register with no
-readiness poll (docs/tips.md). The console is the thing under test
-here, so it cannot be trusted to report on itself.
+That matches the known T-Head behaviour, with a harsher failure than
+the documentation suggests. On a C906 the PLIC ignores S-mode until
+firmware sets a delegation bit at offset `0x1F_FFFC` that only M-mode
+can write; Linux carries this as `thead,c900-plic` and OpenSBI sets it
+in `thead_plic_plat_init`. Milk-V's firmware evidently does not, and
+"ignores" turns out to mean the access hangs rather than returning
+zero.
+
+The consequence is that **the PLIC cannot be probed for on this SoC,
+because probing is itself fatal.** A capability test that kills the
+board is not a capability test. Making this work needs one of: firmware
+that sets the delegation bit, a device tree property saying the
+controller is unusable so we never touch it, or an M-mode shim. Until
+then the polled pump is not a workaround, it is the correct behaviour.
 
 ## Recovering a board with no bootable media
 

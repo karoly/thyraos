@@ -353,13 +353,18 @@ matrix now measures interrupt latency.
 
 PLIC: the driver exists in `arch/riscv64/src/plic.rs` and works on
 QEMU riscv64, where console receive is interrupt-driven and no polling
-task exists. It does NOT work on the Duo S and the reason is not
-isolated: the board ends up with a console that never answers, yet the
-banner is printed before the probe runs, so it fails earlier than the
-PLIC code. Board README carries the two facts worth starting from (the
-T-Head delegation bit at 0x1F_FFFC, and that a register round-trip
-proves access but not routing). Use byte markers, not more guesses;
-each attempt costs a power cycle because this SoC has no SBI SRST.
+task exists. On the Duo S it is BLOCKED BY FIRMWARE, now isolated:
+reading a single PLIC register from S-mode stalls the core, because
+Milk-V's OpenSBI never sets the T-Head delegation bit at 0x1F_FFFC
+that only M-mode can write. Proven by running the probe as a task and
+varying only its priority: starved, the board is healthy; allowed to
+run, it dies at exactly the second its sleep expires.
+
+The consequence is that the PLIC cannot even be probed for here, since
+probing is fatal, so the board polls its console deliberately rather
+than as a workaround. Unblocking it needs firmware that sets the bit,
+a device tree property that warns us off before we touch it, or an
+M-mode shim. Details in bsp/milkv-duos/README.md.
 
 OPEN: `reboot` cannot recover this board (no SBI SRST on the SG2000),
 so every iteration costs a power cycle. The harness now says so
