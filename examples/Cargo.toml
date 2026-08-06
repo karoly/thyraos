@@ -10,6 +10,7 @@ thyra-kernel = { path = "../kernel" }
 thyra-hal = { path = "../hal" }
 thyra-drivers = { path = "../drivers" }
 thyra-gui = { path = "../gui" }
+thyra-net = { path = "../net" }
 thyra-fs = { path = "../fs" }
 thyra-fdt = { path = "../fdt" }
 thyra-api = { path = "../api" }

@@ -324,6 +324,15 @@ impl Eth {
     }
 }
 
+impl thyra_hal::EthDevice for Eth {
+    fn send(&mut self, frame: &[u8]) -> bool {
+        Eth::send(self, frame)
+    }
+    fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
+        Eth::recv(self, out)
+    }
+}
+
 /// A locally-administered MAC address seeded from the die's unique id
 /// (UID at 0x1FF1_E800, RM0399): stable per board, colliding with
 /// nothing manufactured.

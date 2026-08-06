@@ -83,6 +83,17 @@ pub trait BlockDevice {
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError>;
 }
 
+/// A frame-level ethernet device: whole frames in, whole frames out,
+/// FCS handled by the hardware on both sides.
+pub trait EthDevice {
+    /// Queue one frame for transmit; false when the ring is full or
+    /// the frame does not fit.
+    fn send(&mut self, frame: &[u8]) -> bool;
+    /// Take the next received frame into `out` (truncating to fit);
+    /// None when nothing is pending.
+    fn recv(&mut self, out: &mut [u8]) -> Option<usize>;
+}
+
 /// A source of hardware random numbers.
 pub trait Rng {
     fn next_u32(&mut self) -> u32;

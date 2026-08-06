@@ -186,6 +186,7 @@ dependencies = [
  "thyra-gui",
  "thyra-hal",
  "thyra-kernel",
+ "thyra-net",
 ]
 
 [[package]]
@@ -219,6 +220,13 @@ dependencies = [
 [[package]]
 name = "thyra-macros"
 version = "0.1.0"
+
+[[package]]
+name = "thyra-net"
+version = "0.1.0"
+dependencies = [
+ "thyra-hal",
+]
 
 [[package]]
 name = "top-app"

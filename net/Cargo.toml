@@ -1,0 +1,9 @@
+[package]
+name = "thyra-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thyra-hal = { path = "../hal" }
