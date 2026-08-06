@@ -144,6 +144,19 @@ const PLATFORMS: &[Platform] = &[
         example_features: &[],
     },
     Platform {
+        arch: "thingy",
+        package: "thingy53",
+        target: "thumbv8m.main-none-eabi",
+        run: Run::Probe {
+            chip: "nRF5340_xxAA",
+            jlink_device: "NRF5340_XXAA_APP",
+            load_addr: "0x0",
+        },
+        console_baud: 0, // console is RTT, not a UART
+        soft_reboot: true,
+        example_features: &["nrf53-bench", "board-devices"],
+    },
+    Platform {
         arch: "xmc",
         package: "xmc4700-relax",
         target: "thumbv7em-none-eabi",
@@ -187,7 +200,7 @@ fn main() {
         .collect();
     if selected.is_empty() {
         eprintln!(
-            "unknown arch '{arch}' (expected aarch64, riscv64, disco, duos, pico, t3, xmc, maix or all)"
+            "unknown arch '{arch}' (expected aarch64, riscv64, disco, duos, pico, t3, xmc, thingy, maix or all)"
         );
         exit(2);
     }

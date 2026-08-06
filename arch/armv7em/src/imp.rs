@@ -343,6 +343,14 @@ const MPU_TYPE: usize = 0xE000_ED90;
 /// thread past slot 7 unguarded on the M7, so an overflow there runs
 /// through the whole stack into whatever follows it.
 pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
+    // v8-M's MPU speaks a different register format (RLAR limits, not
+    // RASR size fields); until a backend exists, guards are off there.
+    #[cfg(feature = "v8m")]
+    {
+        let _ = (slot, base);
+        return;
+    }
+    #[allow(unreachable_code)]
     let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
     if slot == 0 {
         return;
@@ -375,6 +383,12 @@ pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
 /// Disarm the guard for a freed slot (see the kernel's reap paths):
 /// the region number is the slot, so one RASR clear does it.
 pub fn unprotect_stack(slot: usize) {
+    #[cfg(feature = "v8m")]
+    {
+        let _ = slot;
+        return;
+    }
+    #[allow(unreachable_code)]
     let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
     if slot == 0 || slot >= dregion {
         return;
@@ -392,6 +406,12 @@ pub fn unprotect_stack(slot: usize) {
 /// it. Belt-and-braces next to `unprotect_stack`, which depends on
 /// slot bookkeeping being exactly right.
 pub fn unprotect_range(addr: usize, len: usize) {
+    #[cfg(feature = "v8m")]
+    {
+        let _ = (addr, len);
+        return;
+    }
+    #[allow(unreachable_code)]
     let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
     for region in 1..dregion {
         unsafe {

@@ -1,0 +1,45 @@
+/dts-v1/;
+
+/* Nordic Thingy:53: the board's wiring as data, compiled by thyra-dtc
+ * into the consts the board crate exports. nRF5340 application core
+ * only for now; the network core stays in reset. Pin syntax is the
+ * numeric-port dialect, P<port>.<pin>: port 0 is P0 (32 lines),
+ * port 1 is P1 (16 lines). Console is RTT over the debug probe: this
+ * board's debug header carries no UART. */
+
+/ {
+    model = "Nordic Thingy:53";
+    thyra,driver-family = "nrf53";
+
+    cpus {
+        cluster-0 {
+            label = "M33";
+            core-0 { label = "M33_APP"; arch = "armv8-m"; clock-mhz = <64>; };
+        };
+    };
+
+    /* One RGB LED, three GPIO lines, active high. No silkscreen per
+     * die, so the labels are the colours the lens mixes. */
+    leds {
+        led-0 { label = "RED"; gpios = "P1.8"; };
+        led-1 { label = "GREEN"; gpios = "P1.6"; };
+        led-2 { label = "BLUE"; gpios = "P1.7"; };
+    };
+
+    /* Both user buttons, active low with internal pull-ups. */
+    buttons {
+        button-0 { label = "BTN1"; gpios = "P1.14"; active-low; };
+        button-1 { label = "BTN2"; gpios = "P1.13"; active-low; };
+    };
+
+    /* nRF5340 application core: 1 MiB flash, 512 KiB RAM. */
+    memory-map {
+        m-flash { label = "FLASH"; kind = "flash"; reg = <0x00000000 0x100000>; };
+        m-ram   { label = "RAM";   kind = "sram";  reg = <0x20000000 0x80000>; speed = "system"; };
+    };
+
+    constants-u32 {
+        /* HFCLK128M through the reset-default divider of two. */
+        CPU_HZ = <64000000>;
+    };
+};

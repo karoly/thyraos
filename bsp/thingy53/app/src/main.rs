@@ -1,0 +1,99 @@
+//! ThyraOS on the Nordic Thingy:53 (nRF5340 application core,
+//! Cortex-M33 running Secure, network core held in reset).
+//!
+//! Console: RTT. The board's debug header carries SWD only, so the
+//! kernel log rides a RAM ring the probe reads behind the CPU's back,
+//! and shell keystrokes arrive the same way. No UART, no pins, no
+//! clocks: the console works from the first instruction after
+//! `rtt::init`.
+//!
+//! Clock: the reset default, HFCLK128M through the divide-by-two, so
+//! 64 MHz. SysTick runs from the CPU clock.
+//!
+//! Run: `cargo xtask run thingy --example shell` (flashes over the
+//! J-Link), then attach an RTT client for the console.
+
+#![no_std]
+#![no_main]
+
+use board_current as board;
+use thyra_drivers::rtt;
+use thyra_kernel::BootInfo;
+
+fn putc(b: u8) {
+    rtt::putc(b);
+}
+
+/// Shell keystrokes arrive via the RTT down buffer; nothing
+/// interrupts on it, so a task pumps it into stdin.
+static RTT_IN: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+
+fn rtt_in_pump() {
+    loop {
+        while let Some(b) = rtt::try_read() {
+            thyra_kernel::console::stdin_push(b);
+        }
+        thyra_kernel::sched::sleep_ms(10);
+    }
+}
+
+fn platform_tasks() {
+    RTT_IN.spawn("rtt-in", 3, rtt_in_pump).unwrap();
+}
+
+fn irq_init() {
+    thyra_arch_armv7em::init_irqs_and_timer(board::CPU_HZ);
+}
+
+/// No independent reference to measure the core clock against yet;
+/// zero means "not measured" (lscore prints a dash).
+fn measure_cpu_hz() -> u32 {
+    0
+}
+
+fn no_notify() {}
+
+#[cfg(feature = "application")]
+use application::spawn_all;
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(any(feature = "application", feature = "examples")))]
+compile_error!("build through `cargo xtask` (or enable the `application` feature)");
+
+#[no_mangle]
+extern "C" fn kmain() -> ! {
+    thyra_arch_armv7em::init_cpu(0x0000_0000);
+    rtt::init();
+    thyra_kernel::console::register(putc);
+    thyra_kernel::banner();
+    thyra_kernel::kprintln!("clocks: cpu {} MHz (reset tree), console RTT", board::CPU_HZ / 1_000_000);
+    thyra_kernel::main(&BootInfo {
+        arch: "armv8m",
+        platform: "thingy53",
+        dtb: board::DTB.as_ptr() as usize,
+        irq_init,
+        sync_code: thyra_arch_armv7em::sync_code,
+        idle: thyra_arch_armv7em::wait_for_interrupt,
+        park: thyra_arch_armv7em::park,
+        reboot: thyra_arch_armv7em::reboot,
+        preemptive: true,
+        measure_cpu_hz,
+        cpus: &board::CPUS,
+        memories: &board::MEMORIES,
+        core_id: 0,
+        cluster_id: 0,
+        shared_ipc: 0,
+        irq_register: thyra_arch_armv7em::irq_register,
+        ipc_notify: no_notify,
+        app_tasks: spawn_all,
+        platform_tasks,
+        cores: 1,
+        sched_api: thyra_arch_armv7em::SCHED_API,
+    })
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    thyra_kernel::kprintln!("\nKERNEL PANIC: {info}");
+    thyra_arch_armv7em::park()
+}

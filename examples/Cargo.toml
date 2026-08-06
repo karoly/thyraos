@@ -32,6 +32,7 @@ hal-demo = []
 # STM32H7-silicon test benches (hal-demo hw + shell driver commands);
 # requested only by the DISCO platforms.
 stm32h7-bench = []
+nrf53-bench = []
 # XMC4-silicon test benches (shell driver commands + hal-demo hw).
 xmc4-bench = []
 # RTD16xx-silicon test bench (XpressReal T3 die temperature).

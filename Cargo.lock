@@ -124,6 +124,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "thingy53"
+version = "0.1.0"
+dependencies = [
+ "application",
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-drivers",
+ "thyra-examples",
+ "thyra-hal",
+ "thyra-kernel",
+]
+
+[[package]]
 name = "thyra-api"
 version = "0.1.0"
 

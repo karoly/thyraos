@@ -5,5 +5,11 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# ARMv8-M mainline targets (Cortex-M33): everything here is v7-M
+# compatible except the MPU, whose v8-M register format differs, so
+# the stack guards become no-ops until a v8-M MPU backend exists.
+v8m = []
+
 [dependencies]
 thyra-kernel = { path = "../../kernel" }
