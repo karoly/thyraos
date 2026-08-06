@@ -1,8 +1,15 @@
 //! Minimal global console.
 //!
 //! The platform registers a byte-output function before calling
-//! [`crate::main`]. Pre-scheduler and single-core for now, so a plain
-//! atomic function pointer is enough; this grows a real lock alongside SMP.
+//! [`crate::main`], so output works from the first line of boot.
+//!
+//! The hook is a plain atomic function pointer and output is **not
+//! serialised between cores**. On an SMP image two cores printing at
+//! once can interleave within a line. Machine-readable output
+//! therefore carries stable identifiers rather than relying on line
+//! integrity (see the validation suite's TEST and MEASURE lines). On
+//! AMP parts the peer's output arrives through the shared log ring
+//! instead, which is single-producer per side.
 
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicUsize, Ordering};

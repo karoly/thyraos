@@ -1,7 +1,15 @@
-//! Interrupt registration as a kernel service, so drivers can bind
-//! handlers without knowing the interrupt controller (NVIC today; GIC and
-//! PLIC route through the same call once dynamic registration lands on
-//! the A-class/RISC-V ports).
+//! Interrupt registration as a kernel service, so a driver binds a
+//! handler without knowing which controller routes it. The NVIC, GICv2,
+//! GICv3 and the RISC-V PLIC all arrive through this call; the arch
+//! supplies the registrar via `BootInfo::irq_register`.
+//!
+//! Line numbering is the target's own: an NVIC line, a GIC INTID, or on
+//! riscv64 either `IRQ_SOFT` or `EXTERNAL_BASE + <PLIC source>`.
+//!
+//! Handlers run in interrupt context and must acknowledge their
+//! peripheral before returning. A controller that latches its sources
+//! re-enters the handler immediately if the condition is still
+//! asserted.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 

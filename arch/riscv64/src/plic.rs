@@ -1,10 +1,9 @@
 //! RISC-V Platform-Level Interrupt Controller.
 //!
-//! Lives in the arch crate, not in `drivers/`, for the same reason
-//! aarch64 pokes its own GIC: the interrupt controller is part of how
-//! the architecture delivers traps, and a RISC-V image must not have
-//! to link four vendor driver families to reach one. Doing that took
-//! the Duo S image from 68 KB to 219 KB before this moved.
+//! It lives in the arch crate rather than `drivers/` because the
+//! interrupt controller is part of how the architecture delivers
+//! traps; aarch64 drives its GIC from its arch crate for the same
+//! reason.
 //!
 //! The PLIC is the external-interrupt controller every RISC-V SoC of
 //! any size carries: peripherals wire into it, and it routes one
@@ -33,16 +32,16 @@
 //! in M-mode and context 1 is hart 0 in S-mode. ThyraOS runs in S-mode
 //! under OpenSBI, so it wants context 1.
 //!
-//! **T-Head parts need a delegation bit set before S-mode may touch
-//! the PLIC at all.** On a C906 or C910 the controller has a
-//! non-standard control register at `0x1F_FFFC`, and until bit 0 of it
-//! is set, S-mode accesses do not take effect: writes are dropped and
-//! reads come back as zero. It is an M-mode register, so a kernel in
-//! S-mode cannot set it and depends on firmware having done so. Linux
-//! carries this as the `thead,c900-plic` compatible and OpenSBI sets
-//! the bit in `thead_plic_plat_init`. [`Plic::s_mode_access_works`]
-//! tests for it rather than assuming, because the failure mode is
-//! otherwise a controller that silently ignores everything.
+//! **T-Head delegation.** A C906 or C910 PLIC carries a non-standard
+//! control register at `0x1F_FFFC`; until bit 0 is set, S-mode
+//! accesses may be dropped. Only M-mode can set it, so an S-mode
+//! kernel depends on firmware. Linux matches this as
+//! `thead,c900-plic` and OpenSBI sets the bit in
+//! `thead_plic_plat_init`. [`Plic::s_mode_access_works`] verifies
+//! access by writing a threshold and reading it back, because the
+//! failure mode is otherwise a controller that ignores configuration
+//! silently. Note that the check proves the registers respond; it does
+//! not prove interrupts are routed to S-mode.
 
 use core::ptr::{read_volatile, write_volatile};
 

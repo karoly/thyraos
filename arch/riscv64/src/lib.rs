@@ -4,6 +4,15 @@
 //! `a0` and a device tree pointer in `a1` (only one hart is released at
 //! boot; the rest wait in SBI HSM). We set up a stack, zero .bss, and call
 //! the platform's `kmain(hartid, dtb)`.
+//!
+//! Interrupts: the SBI timer drives the tick, `sip.SSIP` provides a
+//! software interrupt (`IRQ_SOFT`), and external interrupts arrive
+//! through the [`plic`] module once a board calls `init_plic`.
+//! `irq_register` takes `EXTERNAL_BASE + <PLIC source>` for those.
+//!
+//! There are no stack guards on this architecture: `protect_stack` is
+//! a no-op, so a stack overflow corrupts silently rather than
+//! faulting.
 
 #![no_std]
 

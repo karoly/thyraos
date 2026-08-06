@@ -9,8 +9,9 @@
 //!
 //! Two switch models, chosen by the arch via `BootInfo::deferred_switch`:
 //!
-//! - **Direct** (aarch64, riscv64): `context_switch` swaps stacks right
-//!   there, in thread context or from the tail of the IRQ handler.
+//! - **Direct** (aarch64, ARMv7-A, riscv64): `context_switch` swaps
+//!   stacks in place, in thread context or from the tail of the IRQ
+//!   handler.
 //! - **Deferred** (armv7em): `context_switch` only pends PendSV; the swap
 //!   runs when the exception fires, asking [`pendsv_swap`] for the stacks.
 //!   Coalescing rule: if several reschedules happen before the swap, PREV
@@ -30,13 +31,13 @@ use crate::sync::RawMutex;
 use crate::timer;
 
 /// Thread slots. The first `core_count()` are the per-core idle
-/// threads, so an SMP image starts with fewer free than a single-core
-/// one; 16 keeps room on a four-core board.
+/// threads, so a four-core image has four fewer available than a
+/// single-core one.
 ///
-/// The size is not free: `pick` scans the whole table on every
-/// dispatch, and going from 12 to 16 slots costs the DISCO about 500
-/// cycles per context switch. A runnable bitmask would make the table
-/// size nearly free; until then this is a deliberate capacity buy.
+/// Raising this is close to free for dispatch, because [`pick`] walks
+/// [`READY_MASK`] rather than the table. It still costs the static
+/// footprint of one `Tcb` per slot, and the mask is a `usize`, so
+/// going past 64 slots needs a wider representation.
 pub const MAX_THREADS: usize = 16;
 const IDLE: usize = 0;
 pub const IDLE_PRIO: u8 = u8::MAX;
@@ -86,13 +87,14 @@ pub struct ArchApi {
     /// Which core is executing (0 on single-core arches). SMP dispatch
     /// keys every per-core decision on this.
     pub core_id: fn() -> usize,
-    /// Arm a hardware no-access guard at a task stack's base (MPU on
-    /// Cortex-M; no-op until MMU support on the A-class/RISC-V ports).
+    /// Arm a hardware no-access guard at a task stack's base: an MPU
+    /// region on Cortex-M, an unmapped page on aarch64. A no-op on
+    /// ARMv7-A and riscv64, where a stack overflow therefore corrupts
+    /// silently instead of faulting.
     pub protect_stack: fn(slot: usize, base: *mut u8, len: usize),
-    /// Disarm slot's stack guard: a freed slot's memory may be reused
-    /// for anything (the app pool hands blocks back), and a stale
-    /// guard over it faults innocent threads. Found on the XMC: the
-    /// suite's second loader round hit round one's leftover guard.
+    /// Disarm a slot's stack guard. A freed slot's memory may be reused
+    /// for anything, since the app pool hands blocks back, and a stale
+    /// guard over reused memory faults whoever owns it next.
     pub unprotect_stack: fn(slot: usize),
     /// Disarm any stack guard inside a memory range whose ownership is
     /// changing (see [`unprotect_range`]).
@@ -193,10 +195,10 @@ const fn idle_of(core: usize) -> usize {
     core
 }
 
-/// Slots in [`State::Ready`], one bit each. `pick` walks this instead
-/// of the whole table, so thread-table size is not a per-dispatch
-/// cost. Scanning the full table costs roughly 500 cycles per context
-/// switch at 16 slots on a 400 MHz Cortex-M7.
+/// Slots in [`State::Ready`], one bit each. `pick` walks this rather
+/// than the whole table, so thread-table size is not a per-dispatch
+/// cost; scanning 16 slots in full costs roughly 500 cycles per
+/// context switch on a 400 MHz Cortex-M7.
 ///
 /// Every write goes through [`set_state`], [`set_state_in`] or
 /// [`free_slot`], because a bit that drifts from the table is not a
@@ -350,12 +352,12 @@ pub(crate) unsafe fn kick_for(thread: usize) {
 /// load on the hottest path in the kernel.
 ///
 /// A single-core image takes no lock at all: with one core, masked
-/// interrupts already ARE mutual exclusion, and the owner/depth
-/// atomics buy nothing while costing exactly the targets that can
-/// least afford it. Measured on the DISCO, the lock added 7 µs to
-/// every context switch (4478 cycles to 7523) for a lock that could
-/// never be contended. Every lock path checks this same flag, so the
-/// lock is either fully live or fully absent, never half.
+/// interrupts already are mutual exclusion, so the owner and depth
+/// atomics are pure overhead. Unconditionally, they cost a 400 MHz
+/// Cortex-M7 about 7 µs per context switch (4478 cycles to 7523).
+///
+/// Every lock path checks this same flag, so the lock is either fully
+/// live or fully absent, never half.
 #[inline]
 fn smp_live() -> bool {
     CORES.load(Ordering::Relaxed) > 1
@@ -363,8 +365,9 @@ fn smp_live() -> bool {
 
 /// The gate. Callers that have already established `smp_live()` for
 /// the whole section call the `_raw` forms directly, so a critical
-/// section tests the flag once rather than once per lock operation
-/// (three redundant tests cost the T3 111 ns per section).
+/// section tests the flag once rather than once per lock operation:
+/// testing it four times costs a 1.5 GHz Cortex-A55 111 ns per
+/// section.
 fn lock_acquire(me: usize) {
     if smp_live() {
         lock_acquire_raw(me);

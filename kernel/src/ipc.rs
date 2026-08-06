@@ -7,8 +7,12 @@
 //! once at boot; the producer spins on [`ByteRing::ready`] before pushing,
 //! which doubles as the boot handshake between the two kernels.
 //!
-//! Requires both cores to see the memory uncached or coherent (true here:
-//! the M7 runs with caches off for now, the M4 has none).
+//! **Both cores must see the memory uncached or coherent.** That is a
+//! requirement on the platform, not something this module can enforce.
+//! On the STM32H745 the M7 runs with its caches enabled and an MPU
+//! region maps the shared SRAM normal non-cacheable (see the board's
+//! `cache.rs`); the M4 has no cache. On a part with neither option,
+//! the ring needs explicit clean and invalidate around each access.
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;

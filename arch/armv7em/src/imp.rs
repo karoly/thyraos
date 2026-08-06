@@ -339,10 +339,9 @@ const MPU_TYPE: usize = 0xE000_ED90;
 /// Region number = TCB slot; region 0 stays with the platform (the M7
 /// uses it to un-cache the shared IPC SRAM). How many regions exist is
 /// the silicon's word, not an assumption: MPU_TYPE.DREGION is 16 on
-/// the Cortex-M7, 8 on the M4. An earlier hardcoded 8 left every
-/// thread past slot 7 unguarded, and the overflow test found it the
-/// hard way once the boards grew that many threads: the victim ran
-/// through its whole stack into the shell's.
+/// the Cortex-M7, 8 on the M4. Assuming the smaller count leaves every
+/// thread past slot 7 unguarded on the M7, so an overflow there runs
+/// through the whole stack into whatever follows it.
 pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
     let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
     if slot == 0 {
