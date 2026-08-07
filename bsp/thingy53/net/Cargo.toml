@@ -14,4 +14,5 @@ path = "src/main.rs"
 thyra-kernel = { path = "../../../kernel" }
 board-current = { path = "../../current", features = ["thingy53"] }
 thyra-drivers = { path = "../../../drivers" }
+thyra-net = { path = "../../../net" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em", features = ["v8m"] }

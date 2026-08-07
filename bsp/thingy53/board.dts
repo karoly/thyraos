@@ -39,6 +39,24 @@
         thyra,export = "NET_CLOCK";
     };
 
+    /* Network-core TIMER0: the link layer's microsecond clock. BLE
+     * connection timing (anchor points, the 150 us inter-frame space,
+     * supervision timeout) is far below the kernel tick, so the net
+     * image runs this timer at 1 MHz free-running and reads it raw. */
+    timer@4100c000 {
+        compatible = "thyra,mmio";
+        reg = <0x4100c000 0x1000>;
+        thyra,export = "NET_TIMER0";
+    };
+
+    /* SAADC on the application core (secure address). Samples the
+     * battery divider on AIN2. */
+    adc@5000e000 {
+        compatible = "thyra,mmio";
+        reg = <0x5000e000 0x1000>;
+        thyra,export = "SAADC";
+    };
+
     /* One RGB LED, three GPIO lines, active high. No silkscreen per
      * die, so the labels are the colours the lens mixes. */
     leds {
@@ -69,6 +87,10 @@
         FEM_TX_EN = "P0.30";
         FEM_RX_EN = "P1.11";
         FEM_MODE = "P1.12";
+        /* Battery divider: BAT_MEAS on P0.06 (= SAADC AIN2), enabled
+         * by driving BAT_MEAS_ENABLE high. Divider is 1.5 M over
+         * 180 k, so the pin sees V_bat * 180/1680 (4.2 V -> 450 mV). */
+        BAT_MEAS_EN = "P0.16";
     };
 
     /* nRF5340 map: application core 1 MiB flash + 512 KiB RAM, network
@@ -102,5 +124,10 @@
          * shared region (0 = at the region base). */
         NET_IMAGE_ADDR = <0x01000000>;
         LOG_RING_OFF = <0x0000>;
+        /* Battery mailbox in the shared region, one u32 the app core
+         * writes and the net core reads (a single aligned word, so no
+         * locking): 0xB1 tag byte | percent | millivolts. Placed past
+         * the log ring, which occupies the first ~4 KiB. */
+        BATT_MAILBOX_OFF = <0x1800>;
     };
 };

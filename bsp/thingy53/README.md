@@ -74,9 +74,12 @@ surface advertisements a phone showed clearly. Verify BLE on a phone
 scanner app, not the Mac.
 
 **nPM1100 PMIC**: no digital interface, nothing to drive. Battery
-voltage is read by the SoC ADC instead: `BAT_MEAS` on P0.06 through a
-divider (2.8-4.2 V becomes 360-540 mV), with the divider enabled by
-`BAT_MEAS_ENABLE` on P0.16.
+voltage is read by the SoC ADC instead: `BAT_MEAS` on P0.06 (SAADC
+AIN2) through a 1.5 M over 180 k divider, so the pin sees
+V_bat * 180/1680 (2.8 to 4.2 V becomes 300 to 450 mV), with the
+divider enabled by `BAT_MEAS_ENABLE` on P0.16. An earlier note here
+claimed 360 to 540 mV; that ratio matches no resistor pair on the
+schematic and was wrong.
 
 ## Bluetooth: where the stack stands
 
@@ -92,16 +95,41 @@ Done:
    connectable `ADV_IND` on the three primary channels, carrying the
    device name, the Battery Service UUID and a battery byte. Verified
    in a phone scanner.
+3. **Link layer** (`drivers/src/nrf53/ble_ll.rs` for timing,
+   `net/src/ble.rs` for meaning): answers `CONNECT_IND`, follows the
+   channel hop sequence (selection algorithm #1; the advertisement
+   never sets the ChSel bit, so an initiator may not use #2), honours
+   the connection interval, window widening and supervision timeout,
+   and applies connection-update and channel-map instants. The 150 us
+   inter-frame space is not a software deadline: the radio's
+   DISABLED->TXEN/RXEN shortcuts plus the TIFS register turn the
+   packet around in hardware, and software has ~140 us to patch
+   PACKETPTR and the FEM lines before the response leaves. Timing
+   comes from net-core TIMER0 as a free 1 MHz counter; connection
+   events run with interrupts off (bounded to six exchanges), the
+   task sleeps normally between them.
+4. **ATT/GATT server** (`net/src/ble.rs`): L2CAP (ATT channel only,
+   ATT_MTU 23 so every frame fits one 27-byte LL packet), the request
+   set a discovery needs (MTU, find-information, find-by-type-value,
+   read-by-type, read-by-group-type, read, blob, CCCD write), and a
+   ten-handle database: GAP, empty GATT, and Battery (0x180F) with a
+   read/notify Battery Level (0x2A19). Optional link procedures
+   (encryption, length and PHY updates, ping) are declined with
+   LL_UNKNOWN_RSP, which legally pins the link at 1 Mbit / 27 bytes.
+5. **Real battery**: the app core samples `BAT_MEAS` (SAADC AIN2,
+   `drivers/src/nrf53/saadc.rs`) every 10 s with the divider gated by
+   P0.16, maps voltage to percent on a LiPo curve, and publishes one
+   tagged word into the shared region (`BATT_MAILBOX_OFF`); the net
+   core folds it into the advertisement, the GATT value and, when a
+   CCCD subscription asks, a notification.
+
+The FEM's RX_EN moved to the network core alongside TX_EN (both via
+`PIN_CNF.MCUSEL`): the LNA is keyed around each receive window the
+same way the PA is pulsed around each transmit.
 
 Next:
 
-3. **Link layer**: answer `CONNECT_IND`, follow the channel hop
-   sequence, honour the connection interval and supervision timeout,
-   and turn the radio around within the 150 us inter-frame space. This
-   is the hard part; the radio driver's `listen()` is the starting
-   point for receive.
-4. **ATT/GATT server**: L2CAP over the link layer, an ATT server
-   (find/read-by-type/read-by-group/read) and a small GATT database
-   holding GAP, GATT and the Battery Service.
-5. **Real battery**: sample `BAT_MEAS` and publish it instead of the
-   placeholder the advertiser sends today.
+6. Verify against phone initiators (nRF Connect: connect, discover,
+   read, subscribe), then an Apple host's Battery Service read.
+7. Multiple simultaneous connections, encryption/pairing, and a
+   second GATT service for the sensors are all unstarted.

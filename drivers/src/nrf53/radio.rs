@@ -17,14 +17,15 @@ use core::ptr::{read_volatile, write_volatile};
 use thyra_hal::dt::MmioNode;
 
 // RADIO register offsets (from the peripheral base).
-const TASKS_TXEN: usize = 0x000;
-const TASKS_RXEN: usize = 0x004;
-const TASKS_DISABLE: usize = 0x010;
-const EVENTS_END: usize = 0x10C;
-const EVENTS_DISABLED: usize = 0x110;
-const CRCSTATUS: usize = 0x400;
+pub(crate) const TASKS_TXEN: usize = 0x000;
+pub(crate) const TASKS_RXEN: usize = 0x004;
+pub(crate) const TASKS_DISABLE: usize = 0x010;
+pub(crate) const EVENTS_ADDRESS: usize = 0x104;
+pub(crate) const EVENTS_END: usize = 0x10C;
+pub(crate) const EVENTS_DISABLED: usize = 0x110;
+pub(crate) const CRCSTATUS: usize = 0x400;
 const STATE: usize = 0x550;
-const PACKETPTR: usize = 0x504;
+pub(crate) const PACKETPTR: usize = 0x504;
 const FREQUENCY: usize = 0x508;
 const TXPOWER: usize = 0x50C;
 const MODE: usize = 0x510;
@@ -37,7 +38,8 @@ const RXADDRESSES: usize = 0x530;
 const CRCCNF: usize = 0x534;
 const CRCPOLY: usize = 0x538;
 const CRCINIT: usize = 0x53C;
-const SHORTS: usize = 0x200;
+const TIFS: usize = 0x544;
+pub(crate) const SHORTS: usize = 0x200;
 const DATAWHITEIV: usize = 0x554;
 
 // CLOCK register offsets.
@@ -45,8 +47,15 @@ const TASKS_HFCLKSTART: usize = 0x000;
 const EVENTS_HFCLKSTARTED: usize = 0x100;
 
 const MODE_BLE_1MBIT: u32 = 3;
-const SHORT_READY_START: u32 = 1 << 0;
-const SHORT_END_DISABLE: u32 = 1 << 1;
+pub(crate) const SHORT_READY_START: u32 = 1 << 0;
+pub(crate) const SHORT_END_DISABLE: u32 = 1 << 1;
+// Hardware inter-frame turnaround: DISABLED chains straight into the
+// opposite ramp-up, and the TIFS register makes the radio hold START
+// until exactly 150 us after the previous packet's last bit. That is
+// what turns the 150 us Bluetooth turnaround from a software deadline
+// into a register write.
+pub(crate) const SHORT_DISABLED_TXEN: u32 = 1 << 2;
+pub(crate) const SHORT_DISABLED_RXEN: u32 = 1 << 3;
 
 /// The three BLE primary advertising channels and their frequency
 /// offsets above 2400 MHz.
@@ -61,18 +70,21 @@ const GPIO_OUTSET: usize = 0x008;
 const GPIO_OUTCLR: usize = 0x00C;
 
 /// The configured radio, bound to the board's RADIO/CLOCK bases, plus
-/// the optional RF front-end power-amplifier enable this core keys.
+/// the optional RF front-end enables this core keys: the power
+/// amplifier around each transmit, the LNA around each receive.
 pub struct Radio {
     base: usize,
     pa_base: usize,
     pa_mask: u32,
+    lna_base: usize,
+    lna_mask: u32,
 }
 
 impl Radio {
-    fn w(&self, off: usize, val: u32) {
+    pub(crate) fn w(&self, off: usize, val: u32) {
         unsafe { write_volatile((self.base + off) as *mut u32, val) };
     }
-    fn r(&self, off: usize) -> u32 {
+    pub(crate) fn r(&self, off: usize) -> u32 {
         unsafe { read_volatile((self.base + off) as *const u32) }
     }
 
@@ -98,17 +110,24 @@ impl Radio {
     /// power amplifier held on continuously draws far more than a
     /// battery-powered board can spare (it browns the supply out within
     /// seconds), so it must only be biased while actually transmitting.
-    pub fn up(radio: &MmioNode, clock: &MmioNode, pa_enable: Option<thyra_hal::dt::PinRef>) -> Radio {
+    pub fn up(
+        radio: &MmioNode,
+        clock: &MmioNode,
+        pa_enable: Option<thyra_hal::dt::PinRef>,
+        lna_enable: Option<thyra_hal::dt::PinRef>,
+    ) -> Radio {
         unsafe {
             write_volatile((clock.base + EVENTS_HFCLKSTARTED) as *mut u32, 0);
             write_volatile((clock.base + TASKS_HFCLKSTART) as *mut u32, 1);
             while read_volatile((clock.base + EVENTS_HFCLKSTARTED) as *const u32) == 0 {}
         }
-        let (pa_base, pa_mask) = match pa_enable {
+        let pin = |p: Option<thyra_hal::dt::PinRef>| match p {
             Some(p) => (if p.port == 0 { NET_P0 } else { NET_P1 }, 1u32 << p.pin),
             None => (0, 0),
         };
-        let radio = Radio { base: radio.base, pa_base, pa_mask };
+        let (pa_base, pa_mask) = pin(pa_enable);
+        let (lna_base, lna_mask) = pin(lna_enable);
+        let radio = Radio { base: radio.base, pa_base, pa_mask, lna_base, lna_mask };
         radio.w(MODE, MODE_BLE_1MBIT);
         radio.w(TXPOWER, 0); // 0 dBm
 
@@ -129,19 +148,48 @@ impl Radio {
         radio.w(CRCPOLY, 0x0100_065B);
         radio.w(CRCINIT, 0x0055_5555);
 
+        // Bluetooth's inter-frame spacing, enforced by hardware when a
+        // DISABLED->TXEN/RXEN shortcut chains the turnaround.
+        radio.w(TIFS, 150);
+
         // Ramp up straight into TX/RX, disable straight after the packet.
         radio.w(SHORTS, SHORT_READY_START | SHORT_END_DISABLE);
         radio
     }
 
+    /// Point the radio at a connection's access address and CRC seed
+    /// (from CONNECT_IND), or back at the fixed advertising ones.
+    pub fn set_access(&self, aa: u32, crc_init: u32) {
+        self.w(BASE0, aa << 8);
+        self.w(PREFIX0, aa >> 24);
+        self.w(CRCINIT, crc_init);
+    }
+
+    /// Tune to a channel index: frequency plus the whitening seed,
+    /// which Bluetooth defines as that same index.
+    pub fn set_channel(&self, ch: u8, freq: u8) {
+        self.w(FREQUENCY, freq as u32);
+        self.w(DATAWHITEIV, ch as u32);
+    }
+
     /// Key the front-end's power amplifier on/off. No-op when the board
     /// has no FEM or has not handed us the pin.
-    fn pa(&self, on: bool) {
+    pub(crate) fn pa(&self, on: bool) {
         if self.pa_mask == 0 {
             return;
         }
         let off = if on { GPIO_OUTSET } else { GPIO_OUTCLR };
         unsafe { write_volatile((self.pa_base + off) as *mut u32, self.pa_mask) };
+    }
+
+    /// Key the front-end's receive LNA the same way. Cheap to run
+    /// (a few mA) but still only biased while actually listening.
+    pub(crate) fn lna(&self, on: bool) {
+        if self.lna_mask == 0 {
+            return;
+        }
+        let off = if on { GPIO_OUTSET } else { GPIO_OUTCLR };
+        unsafe { write_volatile((self.lna_base + off) as *mut u32, self.lna_mask) };
     }
 
     fn tx_one(&self, pdu: &[u8], channel: u8, freq: u8) -> bool {
@@ -219,6 +267,7 @@ impl Radio {
         self.w(PACKETPTR, rx_buf.as_ptr() as u32);
         self.w(EVENTS_END, 0);
         self.w(EVENTS_DISABLED, 0);
+        self.lna(true);
         self.w(TASKS_RXEN, 1);
         let mut spins = 0u32;
         while self.r(EVENTS_DISABLED) == 0 {
@@ -226,9 +275,11 @@ impl Radio {
             if spins > spin_limit {
                 self.w(TASKS_DISABLE, 1);
                 while self.r(EVENTS_DISABLED) == 0 {}
+                self.lna(false);
                 return None;
             }
         }
+        self.lna(false);
         Some(self.r(CRCSTATUS) == 1)
     }
 }

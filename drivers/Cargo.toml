@@ -8,3 +8,4 @@ authors.workspace = true
 [dependencies]
 thyra-hal = { path = "../hal" }
 thyra-kernel = { path = "../kernel" }
+thyra-net = { path = "../net" }

@@ -70,61 +70,121 @@ extern "C" fn kmain() -> ! {
     })
 }
 
-/// BLE advertiser. Builds a connectable-undirected advertising PDU
-/// once (random static address, Flags, the Battery Service UUID, the
-/// device name, and battery level as service data) and re-sends it on
-/// all three primary channels at a steady interval. Connections are
-/// not answered yet: this makes the Thingy discoverable, the first
-/// visible sign of Bluetooth. Battery is a placeholder until the fuel
-/// gauge is wired.
-static ADVERTISER: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+/// The Bluetooth peripheral. Advertises as connectable on the three
+/// primary channels, answers scanners, and when an initiator sends
+/// CONNECT_IND follows it into a connection: channel hopping, the
+/// 150 us turnarounds (hardware-timed in the radio), and an ATT/GATT
+/// server carrying the Battery Service. On disconnect it goes right
+/// back to advertising. Battery level comes from the application
+/// core's gauge through a mailbox word in the shared region.
+static BLE: thyra_kernel::task::Task<8192> = thyra_kernel::task::Task::new();
 
 /// A random static address: the top two bits of the most-significant
 /// byte are 1, per the BLE spec. Stable per build, unique enough here.
 const ADV_ADDR: [u8; 6] = [0x53, 0x59, 0x52, 0x48, 0x54, 0xC0];
 const DEVICE_NAME: &[u8] = b"ThyraOS-53";
-const BATTERY_SERVICE: [u8; 2] = [0x0F, 0x18]; // 0x180F, little-endian on air
 
-fn build_adv_pdu(buf: &mut [u8], battery_pct: u8) -> usize {
-    // BLE PDU header: ADV_IND (type 0) with TxAdd=1 (random address).
-    buf[0] = 0x40;
-    // buf[1] is the length, filled in once the payload is laid out.
-    buf[2..8].copy_from_slice(&ADV_ADDR);
-    let mut n = 8;
-    let mut ad = |buf: &mut [u8], n: &mut usize, ty: u8, body: &[u8]| {
-        buf[*n] = 1 + body.len() as u8;
-        buf[*n + 1] = ty;
-        buf[*n + 2..*n + 2 + body.len()].copy_from_slice(body);
-        *n += 2 + body.len();
-    };
-    ad(buf, &mut n, 0x01, &[0x06]); // Flags: LE General Disc, BR/EDR off
-    ad(buf, &mut n, 0x03, &BATTERY_SERVICE); // complete 16-bit UUID list
-    ad(buf, &mut n, 0x16, &[BATTERY_SERVICE[0], BATTERY_SERVICE[1], battery_pct]); // service data
-    ad(buf, &mut n, 0x09, DEVICE_NAME); // complete local name
-    buf[1] = (n - 2) as u8; // payload = AdvA + AD structures
-    n
+const BATT_MAILBOX: usize = board::SHARED_RING.base + board::BATT_MAILBOX_OFF;
+
+/// The app core publishes 0xB1 | percent | millivolts as one aligned
+/// word; a single read is coherent. None until the first sample lands.
+fn battery_pct() -> Option<u8> {
+    let w = unsafe { core::ptr::read_volatile(BATT_MAILBOX as *const u32) };
+    if w >> 24 == 0xB1 {
+        Some((w >> 16) as u8)
+    } else {
+        None
+    }
 }
 
-fn advertiser() {
+fn ble_task() {
+    use thyra_drivers::nrf53::ble_ll::{AdvOutcome, BleLl, ConnEnd, EventOutcome, Link, MicroTimer};
     use thyra_drivers::nrf53::radio::Radio;
-    let radio = Radio::up(&board::RADIO, &board::NET_CLOCK, Some(board::FEM_TX_EN));
-    thyra_kernel::kprintln!("net: radio up, advertising as {:?}", core::str::from_utf8(DEVICE_NAME).unwrap());
-    let mut pdu = [0u8; 39];
-    let battery = 100u8; // placeholder; real fuel gauge is a later step
-    let len = build_adv_pdu(&mut pdu, battery);
+    use thyra_net::ble::{self, Host, TxQueue};
+
+    let radio = Radio::up(
+        &board::RADIO,
+        &board::NET_CLOCK,
+        Some(board::FEM_TX_EN),
+        Some(board::FEM_RX_EN),
+    );
+    let timer = MicroTimer::up(&board::NET_TIMER0);
+    let mut ll = BleLl::new(radio, timer, ADV_ADDR);
+    let mut host = Host::new(DEVICE_NAME);
+    let mut txq = TxQueue::new();
+    thyra_kernel::kprintln!(
+        "net: radio up, {} advertising (connectable)",
+        core::str::from_utf8(DEVICE_NAME).unwrap()
+    );
+
+    let mut adv = [0u8; 40];
+    let mut rsp = [0u8; 40];
+    let rsp_len = ble::build_scan_rsp(&mut rsp, &ADV_ADDR, DEVICE_NAME);
     let mut beats = 0u32;
     loop {
-        radio.advertise(&pdu[..len]);
-        beats += 1;
-        if beats % 300 == 0 {
-            thyra_kernel::kprintln!("net: advertising, {beats} bursts (batt {battery}%)");
-        }
-        thyra_kernel::sched::sleep_ms(100); // ~10 Hz advertising
+        // ---- advertising, ~10 Hz, battery refreshed each burst ----
+        let batt = battery_pct().unwrap_or(100);
+        let adv_len = ble::build_adv_ind(&mut adv, &ADV_ADDR, DEVICE_NAME, batt);
+        let (params, t_end) = loop {
+            match ll.advertise_cycle(&adv[..adv_len], &rsp[..rsp_len]) {
+                AdvOutcome::Connect(p, t) => break (p, t),
+                AdvOutcome::Idle => {}
+            }
+            beats += 1;
+            if beats % 300 == 0 {
+                thyra_kernel::kprintln!("net: advertising, {beats} bursts (batt {batt}%)");
+            }
+            thyra_kernel::sched::sleep_ms(100);
+        };
+
+        // ---- connected ----
+        thyra_kernel::kprintln!(
+            "net: connected, interval {} ms, timeout {} ms, hop {}",
+            params.interval as u32 * 125 / 100,
+            params.timeout as u32 * 10,
+            params.hop
+        );
+        ll.radio.set_access(params.aa, params.crc_init);
+        let mut link = Link::new(&params, t_end);
+        host.reset();
+        txq.clear();
+        host.set_battery(battery_pct().unwrap_or(100), &mut txq);
+
+        let end = loop {
+            match ll.conn_event(&mut link, &mut host, &mut txq) {
+                EventOutcome::End(e) => break e,
+                EventOutcome::Alive => {}
+            }
+            // Fresh battery readings flow into the GATT value (and a
+            // notification, if subscribed) between events.
+            if let Some(p) = battery_pct() {
+                host.set_battery(p, &mut txq);
+            }
+            // Sleep off the bulk of the gap to the next event; the
+            // engine spins the last stretch precisely. The kernel
+            // tick is 10 ms, and sleep_ms can run a rounded-up tick
+            // past the request, so leave a whole tick of margin:
+            // waking early costs a short interrupts-on spin, waking
+            // late costs the anchor.
+            let lead = ll.timer.now();
+            let gap = link.open_at().wrapping_sub(lead) as i32;
+            if gap > 20_000 {
+                thyra_kernel::sched::sleep_ms(gap as u32 / 1000 - 12);
+            }
+        };
+        thyra_kernel::kprintln!(
+            "net: disconnected ({}), advertising again",
+            match end {
+                ConnEnd::Terminated => "peer closed",
+                ConnEnd::Lost => "supervision timeout",
+                ConnEnd::Desynced => "instant passed",
+            }
+        );
     }
 }
 
 fn platform_tasks() {
-    ADVERTISER.spawn("ble-adv", 2, advertiser).unwrap();
+    BLE.spawn("ble", 2, ble_task).unwrap();
 }
 
 #[panic_handler]

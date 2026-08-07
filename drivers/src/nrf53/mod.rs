@@ -4,7 +4,9 @@
 //! console on the only nRF53 board in the tree is RTT
 //! ([`crate::rtt`]), which needs no peripheral at all.
 
+pub mod ble_ll;
 pub mod board_devices;
 pub mod gpio;
 pub mod pwm;
 pub mod radio;
+pub mod saadc;

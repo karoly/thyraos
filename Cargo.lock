@@ -144,6 +144,7 @@ dependencies = [
  "thyra-arch-armv7em",
  "thyra-drivers",
  "thyra-kernel",
+ "thyra-net",
 ]
 
 [[package]]
@@ -186,6 +187,7 @@ version = "0.1.0"
 dependencies = [
  "thyra-hal",
  "thyra-kernel",
+ "thyra-net",
 ]
 
 [[package]]
