@@ -327,12 +327,14 @@ unsafe extern "C" fn systick() {
 
 const MPU_RNR: usize = 0xE000_ED98;
 const MPU_RBAR: usize = 0xE000_ED9C;
-const MPU_RASR: usize = 0xE000_EDA0;
+const MPU_RASR: usize = 0xE000_EDA0; // v7-M region attr/size; on v8-M this is RLAR
 const MPU_CTRL: usize = 0xE000_ED94;
 const SCB_SHCSR: usize = 0xE000_ED24;
 const SCB_MMFAR: usize = 0xE000_ED34;
 
 const MPU_TYPE: usize = 0xE000_ED90;
+#[cfg(feature = "v8m")]
+const MPU_MAIR0: usize = 0xE000_EDC0;
 
 /// Arm a no-access MPU region at a task stack's base: overflow faults
 /// at the boundary instead of silently corrupting the neighbor.
@@ -343,11 +345,38 @@ const MPU_TYPE: usize = 0xE000_ED90;
 /// thread past slot 7 unguarded on the M7, so an overflow there runs
 /// through the whole stack into whatever follows it.
 pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
-    // v8-M's MPU speaks a different register format (RLAR limits, not
-    // RASR size fields); until a backend exists, guards are off there.
+    // v8-M's MPU uses base+limit regions (RBAR/RLAR) and named memory
+    // attributes (MAIR), not v7-M's base+size (RBAR/RASR). Guard the
+    // stack base with a read-only region so an overflowing push faults
+    // as MemManage: v8-M has no "no access" AP, but read-only makes the
+    // write trap, which is what a downward-growing stack does at the
+    // boundary. Without this an overflow silently trashes the stack
+    // pointer and hard-faults the whole core (found on the nRF5340).
     #[cfg(feature = "v8m")]
     {
-        let _ = (slot, base);
+        if slot == 0 {
+            return;
+        }
+        let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
+        if slot >= dregion {
+            thyra_kernel::kprintln!("stack guard: out of MPU regions ({dregion}) for slot {slot}");
+            return;
+        }
+        let b = base as u32 & !0x1F; // v8-M MPU granularity is 32 bytes
+        unsafe {
+            write_volatile(MPU_MAIR0 as *mut u32, 0x44); // attr0: normal, non-cacheable
+            write_volatile(MPU_RNR as *mut u32, slot as u32);
+            // RBAR: base | SH=0 | AP=0b11 (read-only, any privilege) | XN.
+            write_volatile(MPU_RBAR as *mut u32, b | (0b11 << 1) | 1);
+            // RLAR: limit of a 256-byte region | AttrIndx=0 | EN.
+            write_volatile(MPU_RASR as *mut u32, (b + 0xE0) | 1);
+            write_volatile(MPU_CTRL as *mut u32, 1 | (1 << 2)); // ENABLE | PRIVDEFENA
+            write_volatile(
+                SCB_SHCSR as *mut u32,
+                read_volatile(SCB_SHCSR as *const u32) | (1 << 16),
+            );
+            asm!("dsb", "isb");
+        }
         return;
     }
     #[allow(unreachable_code)]
@@ -383,12 +412,8 @@ pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
 /// Disarm the guard for a freed slot (see the kernel's reap paths):
 /// the region number is the slot, so one RASR clear does it.
 pub fn unprotect_stack(slot: usize) {
-    #[cfg(feature = "v8m")]
-    {
-        let _ = slot;
-        return;
-    }
-    #[allow(unreachable_code)]
+    // Clearing the region's enable bit works the same on v7-M (RASR)
+    // and v8-M (RLAR): both live at this address, bit 0 is enable.
     let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
     if slot == 0 || slot >= dregion {
         return;
@@ -406,12 +431,7 @@ pub fn unprotect_stack(slot: usize) {
 /// it. Belt-and-braces next to `unprotect_stack`, which depends on
 /// slot bookkeeping being exactly right.
 pub fn unprotect_range(addr: usize, len: usize) {
-    #[cfg(feature = "v8m")]
-    {
-        let _ = (addr, len);
-        return;
-    }
-    #[allow(unreachable_code)]
+    // RBAR base field and the enable bit read the same on v7-M and v8-M.
     let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
     for region in 1..dregion {
         unsafe {
