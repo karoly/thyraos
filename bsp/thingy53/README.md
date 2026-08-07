@@ -143,9 +143,17 @@ The FEM's RX_EN moved to the network core alongside TX_EN (both via
 `PIN_CNF.MCUSEL`): the LNA is keyed around each receive window the
 same way the PA is pulsed around each transmit.
 
+6. **Verified on the air** (2026-08-07, nRF Connect on a phone, board
+   standalone): connects, discovers Generic Access, Generic Attribute
+   and Battery Service with Battery Level and its CCCD, and reads a
+   real battery percentage (100 on USB charge). The first live
+   initiator the link layer ever faced.
+
 Next:
 
-6. Verify against phone initiators (nRF Connect: connect, discover,
-   read, subscribe), then an Apple host's Battery Service read.
-7. Multiple simultaneous connections, encryption/pairing, and a
+7. An Apple host reading the Battery Service; a notification soak
+   (subscribe, let the percentage move on battery power).
+8. Restore a sleeping idle: move the kernel tick to a source that
+   survives WFI (RTC or TIMER), then drop the spin.
+9. Multiple simultaneous connections, encryption/pairing, and a
    second GATT service for the sensors are all unstarted.
