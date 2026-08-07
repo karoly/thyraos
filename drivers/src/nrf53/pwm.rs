@@ -5,15 +5,19 @@
 //! the divide-by-16 prescaler, counter top 1000, so duties are per
 //! mille of full brightness.
 //!
-//! One sequence is played per `set`, with no LOOP and no REFRESH.
-//! That is deliberate, and it is the shape that works on this board:
-//! later attempts to make the output "more continuous" (LOOP with a
-//! LOOPSDONE->SEQSTART short, then a long REFRESH hold) each broke the
-//! LED, because LOOPSDONE never fires in this configuration and a
-//! REFRESH longer than the caller's update interval swallows the next
-//! SEQSTART. The apparent flicker that prompted those changes was not
-//! the PWM at all: the board was browning out from an RF amplifier
-//! left permanently keyed.
+//! One sequence is played per `set`, with no LOOP and no REFRESH:
+//! this exact shape is verified cycling on the board. Two attempts to
+//! make it "more continuous" (a LOOPSDONE->SEQSTART short, then a long
+//! REFRESH hold) were made while chasing an LED that looked stuck, and
+//! both were wasted: the board was browning out from an RF amplifier
+//! left permanently keyed, so no PWM setting could have helped. Fix
+//! the power first, then trust this.
+//!
+//! Note for anyone tuning brightness: the sequence covers one 1 ms
+//! period per `set`, so with a 20 ms update tick the LED is lit a
+//! fraction of the time and reads dim rather than saturated. Raising
+//! it is a real (untried) improvement; changing the playback shape is
+//! not, unless it is verified on the board.
 
 use core::ptr::write_volatile;
 
