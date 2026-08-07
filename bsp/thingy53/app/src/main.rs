@@ -53,14 +53,30 @@ fn release_net_core() {
 fn fem_tx_mode() {
     use thyra_drivers::nrf53::gpio::Pin;
     use thyra_hal::OutputPin;
+    // Static, low-current mux settings stay with this core.
     let mut ant_sel = Pin::from_ref(board::FEM_ANT_SEL).into_output();
     let mut mode = Pin::from_ref(board::FEM_MODE).into_output();
     let mut rx_en = Pin::from_ref(board::FEM_RX_EN).into_output();
-    let mut tx_en = Pin::from_ref(board::FEM_TX_EN).into_output();
     mode.set_low();
     rx_en.set_low();
     ant_sel.set_high();
-    tx_en.set_high();
+
+    // TX_EN belongs to the radio, so hand the pin to the network core
+    // (PIN_CNF.MCUSEL) and let it key the amplifier per packet. Holding
+    // the PA on continuously is what a battery-powered board cannot
+    // afford; it must be pulsed.
+    const P0_PIN_CNF: usize = 0x5084_2500 + 0x200;
+    const DIR_OUTPUT: u32 = 1;
+    const INPUT_DISCONNECT: u32 = 1 << 1;
+    const MCUSEL_NETWORK: u32 = 1 << 28;
+    let p = board::FEM_TX_EN;
+    debug_assert!(p.port == 0);
+    unsafe {
+        core::ptr::write_volatile(
+            (P0_PIN_CNF + 4 * p.pin as usize) as *mut u32,
+            DIR_OUTPUT | INPUT_DISCONNECT | MCUSEL_NETWORK,
+        );
+    }
 }
 
 /// Forward the network core's log ring to the console, like the DISCO's

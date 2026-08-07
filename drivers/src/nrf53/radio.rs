@@ -52,9 +52,20 @@ const SHORT_END_DISABLE: u32 = 1 << 1;
 /// offsets above 2400 MHz.
 pub const ADV_CHANNELS: [(u8, u8); 3] = [(37, 2), (38, 26), (39, 80)];
 
-/// The configured radio, bound to the board's RADIO/CLOCK bases.
+/// GPIO as the NETWORK core sees it (its own peripheral aliases). The
+/// application core assigns a pin to this core via PIN_CNF.MCUSEL
+/// before we drive it.
+const NET_P0: usize = 0x418C_0500;
+const NET_P1: usize = 0x418C_0800;
+const GPIO_OUTSET: usize = 0x008;
+const GPIO_OUTCLR: usize = 0x00C;
+
+/// The configured radio, bound to the board's RADIO/CLOCK bases, plus
+/// the optional RF front-end power-amplifier enable this core keys.
 pub struct Radio {
     base: usize,
+    pa_base: usize,
+    pa_mask: u32,
 }
 
 impl Radio {
@@ -82,14 +93,22 @@ impl Radio {
     }
 
     /// Bring up the radio: start HFXO for RF-grade timing and lock the
-    /// BLE physical-layer configuration in.
-    pub fn up(radio: &MmioNode, clock: &MmioNode) -> Radio {
+    /// BLE physical-layer configuration in. `pa_enable` is the front-end
+    /// module's TX_EN pin, which this core keys around each packet: a
+    /// power amplifier held on continuously draws far more than a
+    /// battery-powered board can spare (it browns the supply out within
+    /// seconds), so it must only be biased while actually transmitting.
+    pub fn up(radio: &MmioNode, clock: &MmioNode, pa_enable: Option<thyra_hal::dt::PinRef>) -> Radio {
         unsafe {
             write_volatile((clock.base + EVENTS_HFCLKSTARTED) as *mut u32, 0);
             write_volatile((clock.base + TASKS_HFCLKSTART) as *mut u32, 1);
             while read_volatile((clock.base + EVENTS_HFCLKSTARTED) as *const u32) == 0 {}
         }
-        let radio = Radio { base: radio.base };
+        let (pa_base, pa_mask) = match pa_enable {
+            Some(p) => (if p.port == 0 { NET_P0 } else { NET_P1 }, 1u32 << p.pin),
+            None => (0, 0),
+        };
+        let radio = Radio { base: radio.base, pa_base, pa_mask };
         radio.w(MODE, MODE_BLE_1MBIT);
         radio.w(TXPOWER, 0); // 0 dBm
 
@@ -115,23 +134,40 @@ impl Radio {
         radio
     }
 
+    /// Key the front-end's power amplifier on/off. No-op when the board
+    /// has no FEM or has not handed us the pin.
+    fn pa(&self, on: bool) {
+        if self.pa_mask == 0 {
+            return;
+        }
+        let off = if on { GPIO_OUTSET } else { GPIO_OUTCLR };
+        unsafe { write_volatile((self.pa_base + off) as *mut u32, self.pa_mask) };
+    }
+
     fn tx_one(&self, pdu: &[u8], channel: u8, freq: u8) -> bool {
         self.w(FREQUENCY, freq as u32);
         self.w(DATAWHITEIV, channel as u32); // HW forces bit 6
         self.w(PACKETPTR, pdu.as_ptr() as u32);
         self.w(EVENTS_END, 0);
         self.w(EVENTS_DISABLED, 0);
+        // PA on just for this packet: ramp-up is ~40 us, the packet
+        // tens of microseconds, so the amplifier is biased well under
+        // 1% of the time instead of continuously.
+        self.pa(true);
         self.w(TASKS_TXEN, 1);
         let mut spins = 0u32;
+        let mut ok = true;
         while self.r(EVENTS_DISABLED) == 0 {
             spins += 1;
             if spins > 1_000_000 {
                 self.w(TASKS_DISABLE, 1);
                 while self.r(EVENTS_DISABLED) == 0 {}
-                return false; // ramp-up/transmit never completed
+                ok = false; // ramp-up/transmit never completed
+                break;
             }
         }
-        true
+        self.pa(false);
+        ok
     }
 
     /// Diagnostic: transmit once and report the peak RADIO STATE seen

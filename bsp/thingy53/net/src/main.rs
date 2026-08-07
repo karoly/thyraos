@@ -107,7 +107,7 @@ fn build_adv_pdu(buf: &mut [u8], battery_pct: u8) -> usize {
 
 fn advertiser() {
     use thyra_drivers::nrf53::radio::Radio;
-    let radio = Radio::up(&board::RADIO, &board::NET_CLOCK);
+    let radio = Radio::up(&board::RADIO, &board::NET_CLOCK, Some(board::FEM_TX_EN));
     thyra_kernel::kprintln!("net: radio up, advertising as {:?}", core::str::from_utf8(DEVICE_NAME).unwrap());
     let mut pdu = [0u8; 39];
     let battery = 100u8; // placeholder; real fuel gauge is a later step
