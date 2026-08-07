@@ -15,6 +15,7 @@ use thyra_kernel::{kprintln, timer};
 // stack pointers, and unstacks the other thread. r3 is pushed only to keep
 // the stack 8-aligned for the AAPCS call into Rust. IRQs are masked across
 // the swap because SysTick could otherwise reschedule mid-swap.
+#[cfg(not(feature = "v8m"))]
 global_asm!(
     r#"
     .syntax unified
@@ -34,12 +35,63 @@ _thyra_pendsv:
 "#
 );
 
+// ARMv8-M: same swap, plus the incoming thread's hardware stack limit.
+// MSPLIM is armed only AFTER sp already points into the new stack (a
+// limit above the live sp would fault immediately), and the wrapper
+// clears it before returning so the switch itself can never trip it.
+// `bl` clobbers lr and r0-r3, all restored by the pop and the
+// hardware unstack that follow.
+#[cfg(feature = "v8m")]
+global_asm!(
+    r#"
+    .syntax unified
+    .section .text._thyra_pendsv, "ax"
+    .global _thyra_pendsv
+    .type _thyra_pendsv, %function
+    .thumb_func
+_thyra_pendsv:
+    cpsid   i
+    push    {{r3-r11, lr}}
+    mov     r0, sp
+    bl      _thyra_armv7em_swap
+    mov     sp, r0
+    bl      _thyra_armv8m_arm_msplim
+    pop     {{r3-r11, lr}}
+    cpsie   i
+    bx      lr
+"#
+);
+
+/// Arm MSPLIM just above the running thread's stack base, so any push
+/// past the end traps as a UsageFault (STKOF) instead of silently
+/// running into whatever lies below. This is the ARMv8-M answer to the
+/// MPU stack guard, and unlike MPU regions it covers every thread: the
+/// Cortex-M33 has only 8 regions, which left slot 8 onward (swtimer and
+/// friends) unguarded, and an overflow there corrupted MSP and locked
+/// the core up hard.
+#[cfg(feature = "v8m")]
+#[no_mangle]
+extern "C" fn _thyra_armv8m_arm_msplim() {
+    let base = thyra_kernel::sched::current_stack_base();
+    // Slot 0 (the boot/idle context) has no tracked stack: leave the
+    // limit disabled rather than guessing.
+    let limit = if base == 0 { 0 } else { (base + 32) as u32 & !7 };
+    unsafe { asm!("msr msplim, {}", in(reg) limit, options(nomem, nostack)) };
+}
+
 extern "C" {
     fn _thyra_pendsv();
 }
 
 #[no_mangle]
 extern "C" fn _thyra_armv7em_swap(cur_sp: *mut u8) -> *mut u8 {
+    // Drop the outgoing thread's stack limit first: between here and
+    // the handler arming the new one, sp crosses from one stack to
+    // another and must not trip a stale limit.
+    #[cfg(feature = "v8m")]
+    unsafe {
+        asm!("msr msplim, {}", in(reg) 0u32, options(nomem, nostack));
+    }
     thyra_kernel::sched::pendsv_swap(cur_sp)
 }
 
@@ -327,14 +379,12 @@ unsafe extern "C" fn systick() {
 
 const MPU_RNR: usize = 0xE000_ED98;
 const MPU_RBAR: usize = 0xE000_ED9C;
-const MPU_RASR: usize = 0xE000_EDA0; // v7-M region attr/size; on v8-M this is RLAR
+const MPU_RASR: usize = 0xE000_EDA0; // v7-M region attr/size (v8-M: RLAR, same address)
 const MPU_CTRL: usize = 0xE000_ED94;
 const SCB_SHCSR: usize = 0xE000_ED24;
 const SCB_MMFAR: usize = 0xE000_ED34;
 
 const MPU_TYPE: usize = 0xE000_ED90;
-#[cfg(feature = "v8m")]
-const MPU_MAIR0: usize = 0xE000_EDC0;
 
 /// Arm a no-access MPU region at a task stack's base: overflow faults
 /// at the boundary instead of silently corrupting the neighbor.
@@ -345,38 +395,15 @@ const MPU_MAIR0: usize = 0xE000_EDC0;
 /// thread past slot 7 unguarded on the M7, so an overflow there runs
 /// through the whole stack into whatever follows it.
 pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
-    // v8-M's MPU uses base+limit regions (RBAR/RLAR) and named memory
-    // attributes (MAIR), not v7-M's base+size (RBAR/RASR). Guard the
-    // stack base with a read-only region so an overflowing push faults
-    // as MemManage: v8-M has no "no access" AP, but read-only makes the
-    // write trap, which is what a downward-growing stack does at the
-    // boundary. Without this an overflow silently trashes the stack
-    // pointer and hard-faults the whole core (found on the nRF5340).
+    // ARMv8-M guards stacks with MSPLIM instead, armed on every context
+    // switch (see `_thyra_armv8m_arm_msplim`). That covers EVERY thread,
+    // where MPU regions run out: the Cortex-M33 has 8, so slot 8 onward
+    // (swtimer and friends) would sit unguarded, and an overflow there
+    // corrupted MSP and locked the core up hard instead of killing one
+    // thread. Nothing to do here.
     #[cfg(feature = "v8m")]
     {
-        if slot == 0 {
-            return;
-        }
-        let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
-        if slot >= dregion {
-            thyra_kernel::kprintln!("stack guard: out of MPU regions ({dregion}) for slot {slot}");
-            return;
-        }
-        let b = base as u32 & !0x1F; // v8-M MPU granularity is 32 bytes
-        unsafe {
-            write_volatile(MPU_MAIR0 as *mut u32, 0x44); // attr0: normal, non-cacheable
-            write_volatile(MPU_RNR as *mut u32, slot as u32);
-            // RBAR: base | SH=0 | AP=0b11 (read-only, any privilege) | XN.
-            write_volatile(MPU_RBAR as *mut u32, b | (0b11 << 1) | 1);
-            // RLAR: limit of a 256-byte region | AttrIndx=0 | EN.
-            write_volatile(MPU_RASR as *mut u32, (b + 0xE0) | 1);
-            write_volatile(MPU_CTRL as *mut u32, 1 | (1 << 2)); // ENABLE | PRIVDEFENA
-            write_volatile(
-                SCB_SHCSR as *mut u32,
-                read_volatile(SCB_SHCSR as *const u32) | (1 << 16),
-            );
-            asm!("dsb", "isb");
-        }
+        let _ = (slot, base);
         return;
     }
     #[allow(unreachable_code)]

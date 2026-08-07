@@ -1120,6 +1120,18 @@ pub fn pendsv_swap(cur_sp: *mut u8) -> *mut u8 {
     }
 }
 
+/// The base of the thread the last [`pendsv_swap`] switched to, for
+/// architectures that arm a hardware stack limit per switch (ARMv8-M's
+/// MSPLIM). Unlike an MPU guard there is no region budget, so every
+/// thread is covered, not just the first few slots.
+pub fn current_stack_base() -> usize {
+    let me = core_id();
+    unsafe {
+        let pool = &*POOL.0.get();
+        pool[CURRENT[me].load(Ordering::Relaxed)].stack_base as usize
+    }
+}
+
 /// Pick the highest-priority runnable thread, scanning from CURRENT+1 so
 /// priority ties rotate round-robin. The idle thread is always runnable.
 unsafe fn pick(pool: &[Tcb; MAX_THREADS], cur: usize, core: usize) -> usize {
