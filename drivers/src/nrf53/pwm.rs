@@ -4,6 +4,16 @@
 //! fourth channel stays disconnected. 1 kHz carrier: PCLK16M through
 //! the divide-by-16 prescaler, counter top 1000, so duties are per
 //! mille of full brightness.
+//!
+//! One sequence is played per `set`, with no LOOP and no REFRESH.
+//! That is deliberate, and it is the shape that works on this board:
+//! later attempts to make the output "more continuous" (LOOP with a
+//! LOOPSDONE->SEQSTART short, then a long REFRESH hold) each broke the
+//! LED, because LOOPSDONE never fires in this configuration and a
+//! REFRESH longer than the caller's update interval swallows the next
+//! SEQSTART. The apparent flicker that prompted those changes was not
+//! the PWM at all: the board was browning out from an RF amplifier
+//! left permanently keyed.
 
 use core::ptr::write_volatile;
 
@@ -12,7 +22,6 @@ use thyra_hal::dt::PinRef;
 const PWM0: usize = 0x5002_1000;
 
 const TASKS_SEQSTART0: usize = PWM0 + 0x008;
-const SHORTS: usize = PWM0 + 0x200;
 const ENABLE: usize = PWM0 + 0x500;
 const MODE: usize = PWM0 + 0x504;
 const COUNTERTOP: usize = PWM0 + 0x508;
@@ -26,14 +35,6 @@ const SEQ0_ENDDELAY: usize = PWM0 + 0x52C;
 const PSEL_OUT0: usize = PWM0 + 0x560;
 
 pub const TOP: u16 = 1000;
-/// Extra carrier periods each played value is held. The carrier is
-/// 1 kHz (1 ms per period), so this is roughly the hold time in ms.
-/// It must stay UNDER the caller's update interval: a fresh SEQSTART
-/// arriving while the previous sequence is still playing is dropped,
-/// which freezes the colour. Callers update ~every 20 ms, so 18
-/// periods (~19 ms) drives the pins almost continuously yet always
-/// finishes in time to latch the next colour.
-const REFRESH_PERIODS: u32 = 18;
 
 /// The sequence EasyDMA plays from; must live in RAM for the
 /// peripheral to reach it. Bit 15 of each entry selects polarity.
@@ -60,15 +61,9 @@ impl Rgb {
             write_volatile(COUNTERTOP as *mut u32, TOP as u32);
             write_volatile(DECODER as *mut u32, 2); // one value per channel
             write_volatile(LOOP as *mut u32, 0);
-            write_volatile(SHORTS as *mut u32, 0);
             write_volatile(SEQ0_PTR as *mut u32, core::ptr::addr_of!(DUTIES) as u32);
             write_volatile(SEQ0_CNT as *mut u32, 4);
-            // Hold each played value for many carrier periods so one
-            // SEQSTART fills the whole gap until the next update: the
-            // pins drive continuously (bright, steady color) instead
-            // of the single 1 ms pulse a REFRESH of 0 gave, which left
-            // the LED dark ~19/20 of the time and looking stuck.
-            write_volatile(SEQ0_REFRESH as *mut u32, REFRESH_PERIODS);
+            write_volatile(SEQ0_REFRESH as *mut u32, 0);
             write_volatile(SEQ0_ENDDELAY as *mut u32, 0);
             write_volatile(ENABLE as *mut u32, 1);
         }
@@ -88,8 +83,6 @@ impl Rgb {
             write_volatile(d.add(2), 0x8000 | b.min(TOP));
             write_volatile(d.add(3), 0x8000);
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-            // Play the fresh duties; REFRESH keeps them on until the
-            // next call, so the colour is steady between updates.
             write_volatile(TASKS_SEQSTART0 as *mut u32, 1);
         }
     }
