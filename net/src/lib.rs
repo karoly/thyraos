@@ -15,6 +15,8 @@
 
 #![no_std]
 
+pub mod ble;
+
 use thyra_hal::EthDevice;
 
 pub type Ip = [u8; 4];
