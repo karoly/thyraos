@@ -27,6 +27,21 @@ fn putc(b: u8) {
 
 const LOG_RING: usize = board::SHARED_RING.base + board::LOG_RING_OFF;
 
+/// Switch the main and radio supplies from their LDO reset default to
+/// the on-board DC/DC converters (REGULATORS.VREGMAIN/VREGRADIO
+/// DCDCEN): markedly better efficiency at radio-sized currents, and
+/// what this board's stock firmware runs. The buck inductors are on
+/// the board. (Once suspected of the standalone lockups; disproven,
+/// see the idle comment, but kept for the efficiency.)
+fn dcdc_enable() {
+    const VREGMAIN_DCDCEN: usize = 0x5000_4704;
+    const VREGRADIO_DCDCEN: usize = 0x5000_4904;
+    unsafe {
+        core::ptr::write_volatile(VREGMAIN_DCDCEN as *mut u32, 1);
+        core::ptr::write_volatile(VREGRADIO_DCDCEN as *mut u32, 1);
+    }
+}
+
 /// Release the network core: mark its external-domain bus transactions
 /// Secure (so it reaches the shared ring in our RAM) and clear the
 /// force-off latch. SPU EXTDOMAIN[0].PERM.SECATTR = Secure (bit 4);
@@ -157,6 +172,22 @@ fn battery_gauge() {
             thyra_kernel::kprintln!("battery: {batt_mv} mV, {pct}% (gauge running)");
         }
         thyra_kernel::sched::sleep_ms(10_000);
+        thyra_kernel::kprintln!("battery: {batt_mv} mV, {pct}%");
+    }
+}
+
+/// Silent liveness breadcrumb: a RAM counter in the shared region,
+/// bumped every 100 ms. Post-mortem (a probe reading RAM), its value
+/// dates a death to within 100 ms; today it convicted the WFI freeze.
+static HEARTBEAT: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+
+fn heartbeat() {
+    let tick = (board::SHARED_RING.base + board::BATT_MAILBOX_OFF + 16) as *mut u32;
+    let mut n = 0u32;
+    loop {
+        n += 1;
+        unsafe { core::ptr::write_volatile(tick, n) };
+        thyra_kernel::sched::sleep_ms(100);
     }
 }
 
@@ -177,11 +208,22 @@ fn platform_tasks() {
     RTT_IN.spawn("rtt-in", 3, rtt_in_pump).unwrap();
     LOG_PUMP.spawn("log-pump", 3, log_pump).unwrap();
     BATTERY.spawn("battery", 4, battery_gauge).unwrap();
+    HEARTBEAT.spawn("heartbeat", 4, heartbeat).unwrap();
 }
 
 fn irq_init() {
     thyra_arch_armv7em::init_irqs_and_timer(board::CPU_HZ);
 }
+
+/// Idle must NOT execute WFI on this SoC: sleep stops the CPU clock
+/// and SysTick (the kernel's only tick) freezes with it, so the first
+/// quiet idle period is a sleep nothing ever ends. Both cores froze
+/// ~150 ms after every standalone boot exactly this way, while an
+/// attached debugger (which keeps the core clocked through WFI) made
+/// the same firmware look healthy for hours. Spinning costs a few mA;
+/// the real cure is a tick source that survives sleep (RTC or TIMER),
+/// tracked as follow-up work.
+fn idle_spin() {}
 
 /// No independent reference to measure the core clock against yet;
 /// zero means "not measured" (lscore prints a dash).
@@ -205,9 +247,24 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
     thyra_kernel::kprintln!("clocks: cpu {} MHz (reset tree), console RTT", board::CPU_HZ / 1_000_000);
+    // Standalone-death forensics: why did the last reset happen
+    // (RESETREAS is sticky; clear after reading), and how many boots
+    // has this power cycle seen (a RAM word soft resets do not touch;
+    // a climbing count is a boot loop).
+    unsafe {
+        const RESETREAS: usize = 0x5000_5400;
+        let reas = core::ptr::read_volatile(RESETREAS as *const u32);
+        core::ptr::write_volatile(RESETREAS as *mut u32, reas);
+        let boots = (board::SHARED_RING.base + board::BATT_MAILBOX_OFF + 8) as *mut u32;
+        let n = core::ptr::read_volatile(boots).wrapping_add(1);
+        core::ptr::write_volatile(boots, n);
+        thyra_kernel::kprintln!("boot: resetreas {reas:#x}, boot #{n} this power cycle");
+    }
     // Bring the shared log ring up (consumer side) and release the
-    // network core into it. Enable the RF front-end first, so the very
-    // first advertisement the net core sends actually reaches the air.
+    // network core into it. Supplies first (the LDO cannot feed the
+    // radio PA), then the RF front-end, so the very first
+    // advertisement the net core sends actually reaches the air.
+    dcdc_enable();
     fem_setup();
     unsafe { ByteRing::at(LOG_RING).reset() };
     // The battery mailbox is plain uninitialized RAM until the gauge's
@@ -224,7 +281,7 @@ extern "C" fn kmain() -> ! {
         dtb: board::DTB.as_ptr() as usize,
         irq_init,
         sync_code: thyra_arch_armv7em::sync_code,
-        idle: thyra_arch_armv7em::wait_for_interrupt,
+        idle: idle_spin,
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,
         preemptive: true,

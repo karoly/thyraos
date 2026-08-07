@@ -34,6 +34,8 @@ fn measure_cpu_hz() -> u32 {
 
 fn no_notify() {}
 
+fn idle_spin() {}
+
 /// The net core carries no loadable application yet; its work lives in
 /// `platform_tasks` (the radio). App tasks are a no-op.
 fn spawn_all(_: thyra_kernel::task::CoreId, _: thyra_kernel::task::ClusterId) {}
@@ -51,7 +53,10 @@ extern "C" fn kmain() -> ! {
         dtb: board::DTB.as_ptr() as usize,
         irq_init,
         sync_code: thyra_arch_armv7em::sync_code,
-        idle: thyra_arch_armv7em::wait_for_interrupt,
+        // No WFI in idle on this SoC: sleep stops the CPU clock and
+        // SysTick with it, and the core never wakes (see the app
+        // core's idle_spin comment for the full story).
+        idle: idle_spin,
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,
         preemptive: true,
@@ -131,6 +136,12 @@ fn ble_task() {
                 AdvOutcome::Idle => {}
             }
             beats += 1;
+            // Progress counter in app RAM (this core can write it, a
+            // lockup reset cannot clear it): the post-mortem value
+            // dates this core's death to one beat.
+            unsafe {
+                core::ptr::write_volatile((BATT_MAILBOX + 12) as *mut u32, beats);
+            }
             if beats % 300 == 0 {
                 thyra_kernel::kprintln!("net: advertising, {beats} bursts (batt {batt}%)");
             }
