@@ -73,6 +73,22 @@ AP register 2 until it clears (~4 s).
 surface advertisements a phone showed clearly. Verify BLE on a phone
 scanner app, not the Mac.
 
+**Idle must not WFI: SysTick freezes in sleep and the core never
+wakes.** WFI stops the CPU clock on this SoC, and SysTick (the
+kernel's only tick) stops with it, so the first idle period with
+nothing already pending is a sleep that never ends. Both cores froze
+100 to 200 ms into every standalone boot; with a debugger attached the
+same firmware ran for hours, because debug access keeps the CPU clock
+running through WFI. Constant-latency mode does NOT help (it keeps
+regulators and HFINT ready, not the CPU clock). Idle is a plain spin
+until the tick moves to a source that survives sleep (RTC or TIMER).
+Corollary: "verified working" means verified with the debugger
+DETACHED; every attached observation of sleep behaviour is a lie.
+The post-mortem instruments that cracked this are worth keeping: RAM
+liveness counters readable over SWD after death, and RESETREAS
+printed and cleared at each boot (an empty RESETREAS after a freeze
+is what separates a wedged sleep from any reset-causing theory).
+
 **nPM1100 PMIC**: no digital interface, nothing to drive. Battery
 voltage is read by the SoC ADC instead: `BAT_MEAS` on P0.06 (SAADC
 AIN2) through a 1.5 M over 180 k divider, so the pin sees
