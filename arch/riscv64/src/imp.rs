@@ -447,16 +447,19 @@ extern "C" fn riscv_trap_handler() {
         // Clear before dispatching: the handler may raise it again,
         // and clearing afterwards would swallow that.
         pl::soft_clear();
+        thyra_kernel::sched::enter_irq();
         let h = SOFT_HANDLER.load(Ordering::Acquire);
         if h != 0 {
             // SAFETY: only ever stored from a `fn()` in `irq_register`.
             let f: fn() = unsafe { core::mem::transmute(h) };
             f();
         }
+        thyra_kernel::sched::exit_irq();
         thyra_kernel::sched::maybe_preempt();
         return;
     }
     if cause == pl::CAUSE_EXT {
+        thyra_kernel::sched::enter_irq();
         let base = PLIC_BASE.load(Ordering::Acquire);
         if base != 0 {
             // SAFETY: validated in `init_plic`.
@@ -484,6 +487,7 @@ extern "C" fn riscv_trap_handler() {
                 plic.complete(ctx, src);
             }
         }
+        thyra_kernel::sched::exit_irq();
         thyra_kernel::sched::maybe_preempt();
         return;
     }

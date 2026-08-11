@@ -45,8 +45,12 @@ _vector_table:
 // reported and killed instead of faulting again inside the handler.
 // The Rust side does not return for a thread fault; it schedules away.
 _sync_spx:
-    ldr     x0, =_THYRA_FAULT_STACK_TOP
-    ldr     x0, [x0]
+    // Per-core fault stack: TPIDR_EL1 holds this core's id (see the
+    // core_id hook), so index the tops array by it. A shared word
+    // would collide when two cores fault at once.
+    mrs     x1, tpidr_el1
+    ldr     x0, =_THYRA_FAULT_STACK_TOPS
+    ldr     x0, [x0, x1, lsl #3]
     mov     sp, x0
     mov     x0, #4
     mrs     x1, esr_el1

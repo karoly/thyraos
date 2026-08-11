@@ -267,6 +267,36 @@ static PREV: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORE
 static SWITCH_PENDING: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
 static NEED_RESCHED: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
 
+/// IRQ-dispatch nesting per core. The arch brackets its handler
+/// dispatch with [`enter_irq`]/[`exit_irq`]; while non-zero, a
+/// reschedule requested from handler context (a driver releasing a
+/// semaphore from its ISR, the classic signal-from-interrupt) is
+/// DEFERRED to [`maybe_preempt`] at the IRQ tail rather than switching
+/// mid-handler. On a direct-switch arch an inline switch would abandon
+/// the handler before it acknowledges the interrupt, leaving that
+/// priority active and the line masked (review finding C3); the
+/// deferred-switch arch (armv7em) is immune because its switch is
+/// already a PendSV tail-chain, but the flag is cheap and uniform.
+static IN_IRQ: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
+
+/// Mark entry into IRQ-handler dispatch on this core.
+pub fn enter_irq() {
+    IN_IRQ[core_id()].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Mark exit from IRQ-handler dispatch. Call BEFORE [`maybe_preempt`],
+/// so the one intended switch at the IRQ tail is not itself deferred.
+pub fn exit_irq() {
+    IN_IRQ[core_id()].fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Whether this core is currently running IRQ-handler code (used by
+/// arch fault handlers to tell a thread fault from a fault inside an
+/// interrupt, which cannot be recovered by killing a thread).
+pub fn in_irq() -> bool {
+    IN_IRQ[core_id()].load(Ordering::Relaxed) > 0
+}
+
 // ---- the big kernel lock ---------------------------------------------------
 // One lock guards all scheduler and primitive state. It is RECURSIVE
 // (the same critical section nests: unblock inside a queue operation
@@ -1197,6 +1227,16 @@ pub(crate) unsafe fn schedule_locked() {
     // `init` and read-only afterwards.
     let api = (*ARCH.0.get()).as_ref().unwrap();
     let me = hot_core_id().min(MAX_CORES - 1);
+    // A reschedule requested from inside IRQ dispatch on a direct-switch
+    // arch must not switch here: it would leave the interrupt
+    // unacknowledged (review C3). Defer to `maybe_preempt` at the IRQ
+    // tail, which runs once dispatch has EOI'd. The deferred-switch arch
+    // pends PendSV instead, which already tail-chains correctly, so it
+    // is exempt.
+    if !api.deferred_switch && IN_IRQ[me].load(Ordering::Relaxed) > 0 {
+        NEED_RESCHED[me].store(true, Ordering::Relaxed);
+        return;
+    }
     let pool = &mut *POOL.0.get();
     let cur = CURRENT[me].load(Ordering::Relaxed);
     let next = pick(pool, cur, me);

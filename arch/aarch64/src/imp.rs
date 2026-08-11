@@ -631,6 +631,7 @@ fn gicv3_cpu_interface_on() {
 /// / `ICC_EOIR0_EL1` rather than the Group 1 pair.
 #[no_mangle]
 extern "C" fn aarch64_fiq_handler() {
+    thyra_kernel::sched::enter_irq();
     let iar = icc_iar0();
     let intid = iar & 0x3ff;
     if intid == timer_intid() {
@@ -650,6 +651,7 @@ extern "C" fn aarch64_fiq_handler() {
     if intid < SPURIOUS {
         icc_eoir0(iar);
     }
+    thyra_kernel::sched::exit_irq();
     thyra_kernel::sched::maybe_preempt();
 }
 
@@ -782,6 +784,11 @@ fn timer_rearm() {
 
 #[no_mangle]
 extern "C" fn aarch64_irq_handler() {
+    // Mark handler context so a driver that releases a semaphore from
+    // its ISR defers the switch to maybe_preempt (after EOI) instead of
+    // switching here, and so a fault inside this handler is recognized
+    // as unrecoverable rather than killing an innocent thread.
+    thyra_kernel::sched::enter_irq();
     let v3 = GIC_GEN.load(Ordering::Relaxed) == 3;
     // v3 acknowledges through ICC_IAR1_EL1 rather than an MMIO register.
     let iar = if v3 { icc_iar1() } else { gic().ack() };
@@ -811,6 +818,9 @@ extern "C" fn aarch64_irq_handler() {
             gic().eoi(iar);
         }
     }
+    // Leave handler context BEFORE the intended switch point, so the
+    // one reschedule at the IRQ tail is not itself deferred.
+    thyra_kernel::sched::exit_irq();
     // After EOI so a preempted thread parks with its interrupt retired;
     // if this switches away, we resume right here when switched back.
     thyra_kernel::sched::maybe_preempt();
@@ -831,17 +841,24 @@ const VECTOR_NAMES: [&str; 16] = [
 struct FaultStack([u8; 4096 * MAX_CORES_A64]);
 const MAX_CORES_A64: usize = 4;
 static mut FAULT_STACK: FaultStack = FaultStack([0; 4096 * MAX_CORES_A64]);
-/// Top of core 0's fault stack, read by the vector stub. Secondaries
-/// re-point it at their own slot when they come up.
+/// Per-core fault-stack tops, indexed by TPIDR_EL1 (the core id) in the
+/// vector stub. A single shared word was wrong on SMP: each core's
+/// `fault_stack_init` overwrote it, so after bring-up every core faulted
+/// onto the last-booted core's slot and two concurrent faults corrupted
+/// each other's frames (review C5).
 #[no_mangle]
-static mut _THYRA_FAULT_STACK_TOP: usize = 0;
+static mut _THYRA_FAULT_STACK_TOPS: [usize; MAX_CORES_A64] = [0; MAX_CORES_A64];
 
 /// Point this core's fault handling at its own stack slot.
 fn fault_stack_init(core: usize) {
     unsafe {
+        let core = core.min(MAX_CORES_A64 - 1);
         let base = core::ptr::addr_of_mut!(FAULT_STACK) as usize;
-        let top = base + 4096 * (core.min(MAX_CORES_A64 - 1) + 1);
-        core::ptr::write_volatile(core::ptr::addr_of_mut!(_THYRA_FAULT_STACK_TOP), top & !15);
+        let top = base + 4096 * (core + 1);
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(_THYRA_FAULT_STACK_TOPS[core]),
+            top & !15,
+        );
     }
 }
 
@@ -851,15 +868,28 @@ fn fault_stack_init(core: usize) {
 /// containment policy as the Cortex-M ports.
 #[no_mangle]
 extern "C" fn aarch64_sync_fault(vector: u64, esr: u64, elr: u64, far: u64) -> ! {
+    // A fault inside an IRQ handler cannot be recovered by killing a
+    // thread: the interrupt is mid-flight and unacknowledged, so
+    // switching away would leave its priority active in the GIC and
+    // silence every equal-or-lower line for good (review C4). Park
+    // with a distinct report instead of blaming whatever thread the
+    // handler interrupted.
+    let in_irq = thyra_kernel::sched::in_irq();
     kprintln!(
         "\n{} in thread '{}': esr {esr:#010x} (ec {:#04x}), elr {elr:#x}, far {far:#x}",
-        if thyra_kernel::sched::current_is_idle() { "FATAL FAULT" } else { "FAULT" },
+        if in_irq {
+            "FATAL FAULT in IRQ handler"
+        } else if thyra_kernel::sched::current_is_idle() {
+            "FATAL FAULT"
+        } else {
+            "FAULT"
+        },
         thyra_kernel::sched::current_name(),
         esr >> 26
     );
     let _ = vector;
-    if thyra_kernel::sched::current_is_idle() {
-        // Nothing to fall back to.
+    if in_irq || thyra_kernel::sched::current_is_idle() {
+        // Nothing safe to fall back to.
         crate::park()
     }
     // Kill the offending thread and run someone else. This never

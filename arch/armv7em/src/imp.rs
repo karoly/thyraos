@@ -477,6 +477,7 @@ _thyra_memmanage:
     mov     r4, lr
     ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
+    mov     r0, r4
     bl      _thyra_memmanage_rust
     msr     msp, r0
     bx      r4
@@ -485,6 +486,7 @@ _thyra_hardfault:
     mov     r4, lr
     ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
+    mov     r0, r4
     bl      _thyra_hardfault_rust
     msr     msp, r0
     bx      r4
@@ -493,6 +495,7 @@ _thyra_busfault:
     mov     r4, lr
     ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
+    mov     r0, r4
     bl      _thyra_busfault_rust
     msr     msp, r0
     bx      r4
@@ -501,6 +504,7 @@ _thyra_usagefault:
     mov     r4, lr
     ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
+    mov     r0, r4
     bl      _thyra_usagefault_rust
     msr     msp, r0
     bx      r4
@@ -535,38 +539,52 @@ const SCB_HFSR: usize = 0xE000_ED2C;
 const SCB_BFAR: usize = 0xE000_ED38;
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_memmanage_rust() -> u32 {
-    fault_common("MEMMANAGE FAULT")
+unsafe extern "C" fn _thyra_memmanage_rust(exc_return: u32) -> u32 {
+    fault_common("MEMMANAGE FAULT", exc_return)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_busfault_rust() -> u32 {
-    fault_common("BUS FAULT")
+unsafe extern "C" fn _thyra_busfault_rust(exc_return: u32) -> u32 {
+    fault_common("BUS FAULT", exc_return)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_usagefault_rust() -> u32 {
-    fault_common("USAGE FAULT")
+unsafe extern "C" fn _thyra_usagefault_rust(exc_return: u32) -> u32 {
+    fault_common("USAGE FAULT", exc_return)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_hardfault_rust() -> u32 {
+unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32) -> u32 {
     let hfsr = read_volatile(SCB_HFSR as *const u32);
     write_volatile(SCB_HFSR as *mut u32, hfsr); // W1C
-    fault_common(if hfsr & (1 << 30) != 0 {
-        "HARD FAULT (escalated)"
-    } else {
-        "HARD FAULT"
-    })
+    fault_common(
+        if hfsr & (1 << 30) != 0 {
+            "HARD FAULT (escalated)"
+        } else {
+            "HARD FAULT"
+        },
+        exc_return,
+    )
 }
 
 /// Policy: any fault in a task kills that task (report, then resume into
-/// the kernel exit path on a clean stack). Faults in the idle thread, or
-/// faults during fault handling, park the core with a report.
-unsafe fn fault_common(kind: &str) -> u32 {
+/// the kernel exit path on a clean stack). Faults in the idle thread,
+/// faults during fault handling, and faults that hit while ALREADY in
+/// handler mode (an ISR) park the core with a report: fabricating a
+/// thread-exit frame for a fault that did not interrupt a thread would
+/// "return" into the exit path with the original exception still
+/// active, which can never make progress (review C3/C4 for M-class).
+/// EXC_RETURN bit 3 is 1 when the fault interrupted thread mode.
+unsafe fn fault_common(kind: &str, exc_return: u32) -> u32 {
     let cfsr = read_volatile(SCB_CFSR as *const u32);
     let mmfar = read_volatile(SCB_MMFAR as *const u32);
     let bfar = read_volatile(SCB_BFAR as *const u32);
+
+    let from_handler = exc_return & 0x8 == 0;
+    if from_handler {
+        kprintln!("\n{kind} in a handler (unrecoverable): cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, bfar {bfar:#010x}");
+        crate::park();
+    }
 
     if MM_NESTED.swap(true, core::sync::atomic::Ordering::AcqRel)
         || thyra_kernel::sched::current_is_idle()

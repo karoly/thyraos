@@ -261,6 +261,7 @@ pub fn sgi_self(intid: u32) {
 
 #[no_mangle]
 extern "C" fn armv7a_irq_handler() {
+    thyra_kernel::sched::enter_irq();
     let gic = gic();
     let iar = gic.ack();
     let intid = iar & 0x3ff;
@@ -283,6 +284,7 @@ extern "C" fn armv7a_irq_handler() {
     if intid < SPURIOUS {
         gic.eoi(iar);
     }
+    thyra_kernel::sched::exit_irq();
     thyra_kernel::sched::maybe_preempt();
 }
 
