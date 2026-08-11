@@ -212,6 +212,7 @@ dependencies = [
  "thyra-hal",
  "thyra-kernel",
  "thyra-net",
+ "thyra-platform",
 ]
 
 [[package]]
@@ -251,6 +252,16 @@ name = "thyra-net"
 version = "0.1.0"
 dependencies = [
  "thyra-hal",
+]
+
+[[package]]
+name = "thyra-platform"
+version = "0.1.0"
+dependencies = [
+ "thyra-fdt",
+ "thyra-fs",
+ "thyra-hal",
+ "thyra-kernel",
 ]
 
 [[package]]

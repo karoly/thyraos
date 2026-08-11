@@ -1,0 +1,19 @@
+[package]
+name = "thyra-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# Platform services layered over the kernel: the file/device namespace
+# (/dev, /dt, /mnt, /rom), mounts, the Unix file commands, program
+# execution, and tab completion. Board-independent; every image that
+# wants a usable userland links it and calls `platform::shell_setup`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-kernel = { path = "../kernel", features = ["shell"] }
+thyra-hal = { path = "../hal" }
+thyra-fs = { path = "../fs" }
+thyra-fdt = { path = "../fdt" }

@@ -17,6 +17,7 @@ members = [
     "bsp/current",
     "application",
     "examples",
+    "platform",
     "arch/aarch64",
     "arch/armv7a",
     "arch/armv7em",
