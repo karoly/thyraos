@@ -1624,6 +1624,11 @@ fn copy_err(e: thyra_fs::FsError) -> &'static str {
         thyra_fs::FsError::NotADirectory => "not a directory",
         thyra_fs::FsError::Full => "no space left",
         thyra_fs::FsError::NotEmpty => "directory not empty",
+        // The device said no, not the filesystem: the XMC's sd0
+        // refuses all writes by policy (the slot holds the user's own
+        // card; see the board README).
+        thyra_fs::FsError::Io(thyra_hal::BusError::Nack) => "device is read-only",
+        thyra_fs::FsError::Io(_) => "I/O error",
         _ => "filesystem error",
     }
 }
@@ -1974,11 +1979,15 @@ mod xmc_hw {
         sd_op(|c| c.read_block(lba, buf))
     }
 
-    /// The user's own card sits in this slot, so nothing on this board
-    /// writes to it: no mkfs command exists here, and the block-ops
-    /// write path refuses outright rather than trusting every caller.
-    fn sd_write(_lba: u32, _buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
-        Err(thyra_hal::BusError::Nack)
+    /// Write policy comes from the board tree (`thyra,read-only` on
+    /// the sdmmc node): this board declares the slot read-only, since
+    /// the card in it is the user's own. The refusal is Nack, which
+    /// the shell reports as "device is read-only".
+    fn sd_write(lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
+        if board::SDMMC_READ_ONLY {
+            return Err(thyra_hal::BusError::Nack);
+        }
+        sd_op(|c| c.write_block(lba, buf))
     }
 
     fn sd_blocks() -> u32 {
@@ -1990,7 +1999,11 @@ mod xmc_hw {
     static SD_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
         name: "sd0",
         class: thyra_kernel::dev::Class::Block,
-        info: "microSD slot on SDMMC (1-bit, 24 MHz, read-only)",
+        info: if board::SDMMC_READ_ONLY {
+            "microSD slot on SDMMC (1-bit, 24 MHz, read-only by board policy)"
+        } else {
+            "microSD slot on SDMMC (1-bit, 24 MHz)"
+        },
         block: Some(&SD_OPS),
     };
     static CONSOLE_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {

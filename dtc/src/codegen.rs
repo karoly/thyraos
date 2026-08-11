@@ -211,6 +211,14 @@ fn gen_device(node: &Node, out: &mut String) -> Result<(), CodegenError> {
             mmio_text(node)?
         ));
     }
+    // Deployment policy the board declares about the device (the
+    // standard devicetree `read-only` idea, prefixed like our other
+    // properties): every exported device gets the const, so flipping
+    // the policy is a board.dts edit and nothing else.
+    out.push_str(&format!(
+        "pub const {export}_READ_ONLY: bool = {};\n",
+        node.flag("thyra,read-only")
+    ));
     // Exported pins ride along, paired positionally with `pins`.
     let exports = node.strings("thyra,pin-exports").unwrap_or(&[]);
     let pins = node.strings("pins").unwrap_or(&[]);

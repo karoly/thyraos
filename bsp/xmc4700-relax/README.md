@@ -54,9 +54,12 @@ changes.
     to look up.
   - Status bits only latch if the `EN_INT_STATUS_*` enables are set
     first; a fresh controller reports nothing at all.
-  - Registered as `sd0`, **read-only by policy**: the slot holds the
-    user's own card, so this board has no `mkfs` and the write op
-    refuses. Verified against a 64 GB SDXC (FAT32): mount, `ls`, `cat`,
+  - Registered as `sd0`, **read-only by board-tree policy**
+    (`thyra,read-only;` on the sdmmc node): the slot holds the user's
+    own card, so the write op refuses (`cp` reports "device is
+    read-only", `mkfs sd0` fails at the first block). The driver has
+    a full write path; removing the flag from board.dts lifts the
+    policy. Verified against a 64 GB SDXC (FAT32): mount, `ls`, `cat`,
     repeated multi-MB `fsum` runs with identical checksums, ~240 KB/s
     polled. Bench: `sdinfo` (CID name, capacity), `sddiag [blocks]`
     (bulk-read soak with controller state on failure).

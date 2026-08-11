@@ -97,6 +97,12 @@ useful fact), `APB1_HZ`-style bus clocks.
 `DAC1_OUT1_ADC1_CH`. LEDs and buttons are named by silkscreen label
 (`LED1`, `BUTTON2`), never by colour or position.
 
+**Deployment policy** a board declares about a device also lives in
+its node: `thyra,read-only;` (the standard devicetree `read-only`
+idea) generates `<EXPORT>_READ_ONLY`, which the device registration
+honors: the XMC's microSD refuses writes because its tree says so,
+and lifting that is a board.dts edit, not a code change.
+
 ## What is not here
 
 Silicon-family drivers live in `drivers/src/<family>` (`stm32h7`, `xmc4`,
