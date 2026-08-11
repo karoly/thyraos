@@ -571,10 +571,6 @@ pub(crate) unsafe fn block_current() {
     schedule_locked();
 }
 
-/// Make `i` runnable and reschedule if it now outranks the current thread.
-///
-/// # Safety
-/// Caller must hold the irq-off critical section; `i` must be Blocked.
 /// False until the boot context becomes the idle thread: spawns before
 /// that must not reschedule (there is no valid thread context to switch
 /// away from yet); spawns after it preempt like any other readying.
@@ -584,6 +580,10 @@ pub(crate) fn set_live() {
     LIVE.store(true, Ordering::Release);
 }
 
+/// Make `i` runnable and reschedule if it now outranks the current thread.
+///
+/// # Safety
+/// Caller must hold the irq-off critical section; `i` must be Blocked.
 pub(crate) unsafe fn unblock(i: usize) {
     set_state(i, State::Ready);
     kick_for(i);
@@ -669,16 +669,16 @@ pub(crate) fn slot_is_free(id: usize) -> bool {
     with_irqs_off(|| unsafe { (*POOL.0.get())[id].state == State::Free })
 }
 
+/// Bytes at the base of every task stack covered by the hardware guard
+/// (kept no-access; also skipped by watermark scans).
+pub const STACK_GUARD: usize = 256;
+
 /// Stack high-water mark for `id`: `(bytes_ever_used, total)`. Works by
 /// scanning for the first non-zero byte from the bottom of the stack;
 /// stacks start zeroed (static BSS), so untouched depth stays zero. The
 /// scan runs without masking IRQs (read-only, approximate by nature).
 /// Returns None for the idle thread (its boot stack isn't tracked) and
 /// respawned slots may over-report (stacks aren't re-zeroed on reuse).
-/// Bytes at the base of every task stack covered by the hardware guard
-/// (kept no-access; also skipped by watermark scans).
-pub const STACK_GUARD: usize = 256;
-
 pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
     let (base, len) = with_irqs_off(|| unsafe {
         let t = &(*POOL.0.get())[id.0];
@@ -943,7 +943,6 @@ pub fn sleep_for(d: core::time::Duration) {
     sleep_ms(d.as_millis().min(u32::MAX as u128) as u32);
 }
 
-/// Offer the CPU to an equal-or-higher-priority ready thread.
 /// The calling thread's id (usable with [`notify`], [`join`], `kill`).
 pub fn current() -> ThreadId {
     ThreadId::from_index(with_irqs_off(current_idx))
@@ -1012,6 +1011,7 @@ pub fn wait_notify_timeout(ticks: u32) -> Option<u32> {
     }
 }
 
+/// Offer the CPU to an equal-or-higher-priority ready thread.
 pub fn yield_now() {
     with_irqs_off(|| unsafe { schedule_locked() });
 }
