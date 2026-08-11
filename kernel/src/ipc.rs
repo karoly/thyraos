@@ -54,17 +54,21 @@ pub fn set_notify(f: fn()) {
 }
 
 fn wake_local() {
-    EVENTS.fetch_add(1, Ordering::Release);
-    let mask = WAITERS.swap(0, Ordering::AcqRel);
-    if mask != 0 {
-        crate::sched::with_irqs_off(|| unsafe {
-            for i in 0..crate::sched::MAX_THREADS {
-                if mask & (1 << i) != 0 {
-                    crate::sched::unblock(i);
-                }
+    // The increment and the waiter harvest must sit inside the same
+    // critical section `wait_event` uses for its check-then-publish,
+    // or an SMP waiter can check EVENTS, miss this increment, publish
+    // its bit just after the swap, and sleep through its own wakeup
+    // forever (review finding C2). Single-core images were safe by
+    // masked IRQs alone; the lock makes it true everywhere.
+    crate::sched::with_irqs_off(|| unsafe {
+        EVENTS.fetch_add(1, Ordering::Release);
+        let mask = WAITERS.swap(0, Ordering::AcqRel);
+        for i in 0..crate::sched::MAX_THREADS {
+            if mask & (1 << i) != 0 {
+                crate::sched::unblock(i);
             }
-        });
-    }
+        }
+    });
 }
 
 /// Call from the platform's doorbell ISR: the peer core signaled us.

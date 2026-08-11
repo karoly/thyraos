@@ -1059,6 +1059,14 @@ pub fn on_tick(now: u32) {
     if !INITED.load(Ordering::Acquire) {
         return;
     }
+    // IRQs are already masked (we ARE the IRQ), but on SMP the pool
+    // needs the big kernel lock too: another core inside a critical
+    // section may be freeing or building the very slot this walk is
+    // about to wake, and a tick re-readying a half-freed slot hands
+    // `pick` a null stack pointer. (The review's finding C1: every
+    // other pool mutation takes the lock; the tick must as well.)
+    let me = core_id();
+    lock_acquire(me);
     unsafe {
         let pool = &mut *POOL.0.get();
         // CPU accounting by sampling: whoever the tick interrupted was
@@ -1083,6 +1091,7 @@ pub fn on_tick(now: u32) {
             kick_for(i);
         }
     }
+    lock_release();
     for c in 0..core_count() {
         NEED_RESCHED[c].store(true, Ordering::Relaxed);
     }
@@ -1206,6 +1215,15 @@ pub(crate) unsafe fn schedule_locked() {
         PREV[me].store(cur, Ordering::Relaxed);
         CURRENT[me].store(next, Ordering::Relaxed);
         let save = &mut pool[cur].sp as *mut *mut u8;
+        // The hand-the-section-over model is only coherent when a
+        // blocking switch happens at nesting depth exactly 1: the
+        // resumed side releases once, and a deeper caller would then
+        // release a section another core already entered. All current
+        // callers satisfy this; the assert keeps it that way.
+        debug_assert!(
+            !smp_live() || LOCK_DEPTH.load(Ordering::Relaxed) == 1,
+            "context switch inside a nested critical section"
+        );
         (api.context_switch)(save, pool[next].sp);
         // Resumed (possibly on another core): the critical section
         // travels with execution, so the lock's owner follows.
