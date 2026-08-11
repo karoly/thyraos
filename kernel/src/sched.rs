@@ -748,17 +748,18 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
 
 /// Visit every live thread (for diagnostics like a shell's `ps`). The
 /// callback runs with IRQs masked: keep it short.
-pub fn threads(mut f: impl FnMut(ThreadId, &'static str, &'static str, u8, u8)) {
+pub fn threads(mut f: impl FnMut(ThreadId, &'static str, thyra_api::ThreadState, u8, u8)) {
+    use thyra_api::ThreadState;
     with_irqs_off(|| unsafe {
         let pool = &*POOL.0.get();
         for (i, t) in pool.iter().enumerate() {
             let state = match t.state {
                 State::Free => continue,
-                State::Ready => "ready",
-                State::Running => "running",
-                State::Sleeping => "sleeping",
-                State::Blocked => "blocked",
-                State::Exited => "exited",
+                State::Ready => ThreadState::Ready,
+                State::Running => ThreadState::Running,
+                State::Sleeping => ThreadState::Sleeping,
+                State::Blocked => ThreadState::Blocked,
+                State::Exited => ThreadState::Exited,
             };
             f(ThreadId(i), t.name, state, t.prio, t.base_prio);
         }

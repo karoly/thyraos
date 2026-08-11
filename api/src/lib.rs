@@ -145,8 +145,62 @@ pub struct AbiSysInfo {
     pub max_threads: u32,
 }
 
-/// One thread's snapshot. States: 0 ready, 1 running, 2 sleeping,
-/// 3 blocked, 4 exited, 5 unknown.
+/// A thread's scheduler state. The discriminant is the stable ABI code
+/// stored in [`AbiThreadInfo::state`] and carried on the cross-core ps
+/// wire, so the numbering is frozen; `label` is the one spelling used by
+/// every `ps`. This is the single source of truth that the kernel maps
+/// its internal state to, instead of each reader re-deriving codes from
+/// matched strings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ThreadState {
+    Ready = 0,
+    Running = 1,
+    Sleeping = 2,
+    Blocked = 3,
+    Exited = 4,
+    Unknown = 5,
+}
+
+impl ThreadState {
+    /// The stable ABI/wire code (the enum discriminant).
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+
+    /// Rebuild from an ABI/wire code; out-of-range becomes `Unknown`.
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            0 => Self::Ready,
+            1 => Self::Running,
+            2 => Self::Sleeping,
+            3 => Self::Blocked,
+            4 => Self::Exited,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// The one display spelling shared by every `ps`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::Sleeping => "sleeping",
+            Self::Blocked => "blocked",
+            Self::Exited => "exited",
+            Self::Unknown => "?",
+        }
+    }
+}
+
+impl core::fmt::Display for ThreadState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // `f.pad` so `{:<9}`-style width/alignment still applies.
+        f.pad(self.label())
+    }
+}
+
+/// One thread's snapshot. `state` is a [`ThreadState`] code.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AbiThreadInfo {

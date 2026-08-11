@@ -421,7 +421,8 @@ fn sched_tests() {
     let mut seen_self = false;
     sched::threads(|id, name, state, _, _| {
         if id == sched::current() {
-            seen_self = (name == "suite" || name == "shell") && state == "running";
+            seen_self = (name == "suite" || name == "shell")
+                && state == thyra_api::ThreadState::Running;
         }
     });
     check!(17, "sched-threads-lists-self", seen_self);

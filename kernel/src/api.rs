@@ -219,14 +219,7 @@ extern "C" fn api_thread_info(index: u32, out: *mut AbiThreadInfo) -> i32 {
             let n = name.len().min(24);
             info.name[..n].copy_from_slice(&name.as_bytes()[..n]);
             info.name_len = n as u32;
-            info.state = match state {
-                "ready" => 0,
-                "running" => 1,
-                "sleeping" => 2,
-                "blocked" => 3,
-                "exited" => 4,
-                _ => 5,
-            };
+            info.state = state.code();
             info.prio = prio as u32;
             info.base_prio = base as u32;
         }

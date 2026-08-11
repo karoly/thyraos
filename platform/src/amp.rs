@@ -185,7 +185,6 @@ struct PsEntry {
     run_ticks: u32,
 }
 
-const STATE_NAMES: [&str; 6] = ["ready", "running", "sleeping", "blocked", "exited", "?"];
 
 type PsReqChan = Channel<PsRequest, 2>;
 type PsRespChan = Channel<PsEntry, 16>;
@@ -251,7 +250,7 @@ fn sysq_main(_: usize) {
                 e.name_len = i as u8 + 1;
             }
             e.id = id.index() as u8;
-            e.state = STATE_NAMES.iter().position(|s| *s == state).unwrap_or(5) as u8;
+            e.state = state.code() as u8;
             e.prio = prio;
             e.base_prio = base;
             n += 1;
@@ -399,7 +398,7 @@ fn ps_all() {
                 kprintln!(
                     "  c1  {:>2} {name:<20} {:<9} {} (base {})",
                     e.id,
-                    STATE_NAMES[(e.state as usize).min(5)],
+                    thyra_api::ThreadState::from_code(e.state as u32),
                     e.prio,
                     e.base_prio
                 );
