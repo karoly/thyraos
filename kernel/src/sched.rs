@@ -620,6 +620,7 @@ pub unsafe fn spawn_raw(
     stack: *mut u8,
     stack_len: usize,
     prio: u8,
+    affinity: u8,
 ) -> Result<ThreadId, SpawnError> {
     let api = arch().expect("sched::init before spawn");
     with_irqs_off(|| {
@@ -637,7 +638,7 @@ pub unsafe fn spawn_raw(
             state: State::Ready,
             prio,
             base_prio: prio,
-            affinity: PIN_NEXT.load(Ordering::Acquire) as u8,
+            affinity,
             on_core: NO_CORE,
             entry: Some(entry),
             arg,
@@ -1044,17 +1045,10 @@ pub fn thread_core(id: ThreadId) -> Option<usize> {
 }
 
 /// Restrict a thread to a set of cores (bit per core; 0 = anywhere).
-/// Affinity the next `spawn_raw` on this core should apply. Set and
-/// cleared around a spawn (both under the same critical section as the
-/// spawn itself), so a pinned thread is never briefly runnable
-/// anywhere: without this, another core can pick it up in the window
-/// before `set_affinity` lands.
-static PIN_NEXT: AtomicUsize = AtomicUsize::new(0);
-
-pub fn pin_next_spawn(mask: u8) {
-    PIN_NEXT.store(mask as usize, Ordering::Release);
-}
-
+/// Prefer passing the mask to `spawn_raw`, which sets it inside the
+/// spawn's own critical section, so a pinned thread is never briefly
+/// runnable anywhere. This after-the-fact form is for a running thread
+/// re-pinning itself.
 pub fn set_affinity(id: ThreadId, mask: u8) {
     with_irqs_off(|| unsafe { tcb(id.0).affinity = mask });
 }

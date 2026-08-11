@@ -214,7 +214,7 @@ fn spawn_netd() {
     // SAFETY: the stack region is reserved in the carve-out map above,
     // referenced nowhere else, and lives forever.
     let r = unsafe {
-        thyra_kernel::sched::spawn_raw("netd", netd_main, 0, NETD_STACK as *mut u8, NETD_STACK_LEN, 3)
+        thyra_kernel::sched::spawn_raw("netd", netd_main, 0, NETD_STACK as *mut u8, NETD_STACK_LEN, 3, 0)
     };
     if r.is_err() {
         kprintln!("netd: spawn failed (no thread slot)");

@@ -220,14 +220,11 @@ impl<const N: usize> Task<N> {
         cores: u8,
         entry: fn(),
     ) -> Result<ThreadId, SpawnError> {
-        sched::pin_next_spawn(cores);
-        let r = self.spawn_inner(name, prio, tramp_no_arg, entry as usize, 0);
-        sched::pin_next_spawn(0);
-        r
+        self.spawn_inner(name, prio, tramp_no_arg, entry as usize, 0, cores)
     }
 
     pub fn spawn(&'static self, name: &'static str, prio: u8, entry: fn()) -> Result<ThreadId, SpawnError> {
-        self.spawn_inner(name, prio, tramp_no_arg, entry as usize, 0)
+        self.spawn_inner(name, prio, tramp_no_arg, entry as usize, 0, 0)
     }
 
     /// Like [`Task::spawn`] but the entry takes an argument (e.g. one
@@ -239,7 +236,7 @@ impl<const N: usize> Task<N> {
         entry: fn(usize),
         arg: usize,
     ) -> Result<ThreadId, SpawnError> {
-        self.spawn_inner(name, prio, tramp_arg, entry as usize, arg)
+        self.spawn_inner(name, prio, tramp_arg, entry as usize, arg, 0)
     }
 
     fn spawn_inner(
@@ -249,6 +246,7 @@ impl<const N: usize> Task<N> {
         tramp: sched::Entry,
         entry: usize,
         arg: usize,
+        affinity: u8,
     ) -> Result<ThreadId, SpawnError> {
         if self.hdr.taken.swap(true, core::sync::atomic::Ordering::AcqRel) {
             return Err(SpawnError::AlreadySpawned);
@@ -265,6 +263,7 @@ impl<const N: usize> Task<N> {
                 self.stack.get() as *mut u8,
                 N,
                 prio,
+                affinity,
             )
         };
         match r {

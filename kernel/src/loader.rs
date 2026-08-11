@@ -349,6 +349,7 @@ impl Loader {
                 stack_base as *mut u8,
                 stack_len,
                 prio,
+                0, // loaded apps run anywhere the scheduler likes
             )
         }
         .map_err(|_| LoadError::Spawn)?;
