@@ -44,9 +44,6 @@ mod suite;
 #[cfg(feature = "hal-demo")]
 mod hal_demo;
 
-#[cfg(any(feature = "channel", feature = "shell"))]
-mod comm;
-
 #[cfg(all(feature = "shell", feature = "board-devices"))]
 mod board_cmds;
 

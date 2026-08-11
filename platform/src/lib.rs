@@ -16,6 +16,15 @@
 
 use thyra_kernel::prelude::*;
 
+pub mod comm;
+mod amp;
+pub use amp::{ctl_ask, probe_peer};
+
+/// Referencing any symbol of this crate pulls its whole object (one
+/// codegen unit), so its command! and #[task] registrations link. An
+/// image with a shell references this to anchor the crate.
+pub fn anchor() {}
+
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
 thyra_kernel::command!("peek", "peek <hexaddr> [words]: read memory (faults kill the shell)", |args| {

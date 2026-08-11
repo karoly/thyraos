@@ -66,7 +66,9 @@ pub fn led_hook(index: u32, on: bool) -> bool {
 /// LEDs through the same slots as the `led` command. This used to ride
 /// in each board's storage devreg task; it belongs with the LED code,
 /// which is example (board-devices) territory, not platform bring-up.
-#[task(name = "led-hook", prio = 1, stack = 1024, on = Placement::core(0))]
+// Both cores: on an AMP board the peer runs remotely-spawned apps that
+// want the LEDs too, so it installs the same hook (claims are per-image).
+#[task(name = "led-hook", prio = 1, stack = 1024, on = cores(0, 1))]
 fn install_led_hook(_: usize) {
     thyra_kernel::api::set_led_hook(led_hook);
 }

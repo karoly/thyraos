@@ -18,7 +18,7 @@
 
 use thyra_kernel::prelude::*;
 
-use crate::comm::{channels, is_prime, worker_placement, Job, Reply};
+use thyra_platform::comm::{channels, is_prime, worker_placement, Job, Reply};
 
 /// (candidate, expected primality), verified at the end.
 const JOBS: [(u64, bool); 4] = [
