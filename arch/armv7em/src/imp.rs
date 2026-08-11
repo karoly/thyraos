@@ -29,6 +29,7 @@ _thyra_pendsv:
     mov     r0, sp
     bl      _thyra_armv7em_swap
     mov     sp, r0
+    bl      _thyra_armv7em_arm_guard
     pop     {{r3-r11, lr}}
     cpsie   i
     bx      lr
@@ -384,94 +385,67 @@ const MPU_CTRL: usize = 0xE000_ED94;
 const SCB_SHCSR: usize = 0xE000_ED24;
 const SCB_MMFAR: usize = 0xE000_ED34;
 
-const MPU_TYPE: usize = 0xE000_ED90;
 
-/// Arm a no-access MPU region at a task stack's base: overflow faults
-/// at the boundary instead of silently corrupting the neighbor.
-/// Region number = TCB slot; region 0 stays with the platform (the M7
-/// uses it to un-cache the shared IPC SRAM). How many regions exist is
-/// the silicon's word, not an assumption: MPU_TYPE.DREGION is 16 on
-/// the Cortex-M7, 8 on the M4. Assuming the smaller count leaves every
-/// thread past slot 7 unguarded on the M7, so an overflow there runs
-/// through the whole stack into whatever follows it.
-pub fn protect_stack(slot: usize, base: *mut u8, _len: usize) {
-    // ARMv8-M guards stacks with MSPLIM instead, armed on every context
-    // switch (see `_thyra_armv8m_arm_msplim`). That covers EVERY thread,
-    // where MPU regions run out: the Cortex-M33 has 8, so slot 8 onward
-    // (swtimer and friends) would sit unguarded, and an overflow there
-    // corrupted MSP and locked the core up hard instead of killing one
-    // thread. Nothing to do here.
-    #[cfg(feature = "v8m")]
-    {
-        let _ = (slot, base);
-        return;
-    }
-    #[allow(unreachable_code)]
-    let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
-    if slot == 0 {
-        return;
-    }
-    if slot >= dregion {
-        // Unguarded is a fact worth hearing about, not a silent hole.
-        thyra_kernel::kprintln!("stack guard: out of MPU regions ({dregion}) for slot {slot}");
-        return;
-    }
+/// One MPU region, rearmed at every context switch over the *running*
+/// thread's stack base: only the running thread can overflow its own
+/// stack, so a single region guards every thread, however many exist.
+/// (The old scheme burned one region per TCB slot: the M4 has 8, so
+/// slot 8 onward, netd and friends, ran bare, and an overflow there
+/// was a raw hard fault instead of a caught MemManage: found the hard
+/// way when a 4 KiB buffer landed on the shell's 8 KiB stack.)
+/// Region 7 exists on every v7-M MPU (8 regions on the M4, 16 on the
+/// M7) and outranks the platform's region 0 (the M7's uncached IPC
+/// SRAM window) if they ever overlap: a guard should win.
+#[cfg(not(feature = "v8m"))]
+const GUARD_REGION: u32 = 7;
+
+/// Called by PendSV right after the stack switch (the v7-M twin of
+/// `_thyra_armv8m_arm_msplim`): guard the incoming thread's stack
+/// base, or disarm for untracked contexts (boot/idle, slot 0).
+#[cfg(not(feature = "v8m"))]
+#[no_mangle]
+extern "C" fn _thyra_armv7em_arm_guard() {
+    let base = thyra_kernel::sched::current_stack_base();
     unsafe {
-        write_volatile(MPU_RNR as *mut u32, slot as u32);
-        write_volatile(MPU_RBAR as *mut u32, base as u32 & !255);
-        // ENABLE | SIZE=7 (2^8 = 256 B) | AP=000 (no access, even
-        // privileged) | XN: any touch inside the guard traps, and the
-        // guard is wider than any plausible single stack frame so an
-        // overflow can't stride across it into the neighbor below.
-        write_volatile(MPU_RASR as *mut u32, 1 | (7 << 1) | (1 << 28));
-        // MPU on with the default background map (idempotent; the M4
-        // image has no other MPU user).
-        write_volatile(MPU_CTRL as *mut u32, 1 | (1 << 2));
-        // Take guard hits as MemManage (clear report) not HardFault.
-        write_volatile(
-            SCB_SHCSR as *mut u32,
-            read_volatile(SCB_SHCSR as *const u32) | (1 << 16),
-        );
-        asm!("dsb", "isb");
-    }
-}
-
-/// Disarm the guard for a freed slot (see the kernel's reap paths):
-/// the region number is the slot, so one RASR clear does it.
-pub fn unprotect_stack(slot: usize) {
-    // Clearing the region's enable bit works the same on v7-M (RASR)
-    // and v8-M (RLAR): both live at this address, bit 0 is enable.
-    let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
-    if slot == 0 || slot >= dregion {
-        return;
-    }
-    unsafe {
-        write_volatile(MPU_RNR as *mut u32, slot as u32);
-        write_volatile(MPU_RASR as *mut u32, 0);
-        asm!("dsb", "isb");
-    }
-}
-
-/// Disarm every guard region whose base falls inside [addr, addr+len):
-/// memory that changes owner (the app pool hands blocks back and the
-/// loader zeroes them) must carry no stale guard, whatever slot armed
-/// it. Belt-and-braces next to `unprotect_stack`, which depends on
-/// slot bookkeeping being exactly right.
-pub fn unprotect_range(addr: usize, len: usize) {
-    // RBAR base field and the enable bit read the same on v7-M and v8-M.
-    let dregion = (unsafe { read_volatile(MPU_TYPE as *const u32) } >> 8 & 0xFF) as usize;
-    for region in 1..dregion {
-        unsafe {
-            write_volatile(MPU_RNR as *mut u32, region as u32);
-            let rbar = read_volatile(MPU_RBAR as *const u32) as usize & !31;
-            let enabled = read_volatile(MPU_RASR as *const u32) & 1 != 0;
-            if enabled && rbar >= addr && rbar < addr + len {
-                write_volatile(MPU_RASR as *mut u32, 0);
-            }
+        write_volatile(MPU_RNR as *mut u32, GUARD_REGION);
+        if base == 0 {
+            write_volatile(MPU_RASR as *mut u32, 0);
+        } else {
+            write_volatile(MPU_RBAR as *mut u32, base as u32 & !255);
+            // ENABLE | SIZE=7 (2^8 = 256 B) | AP=000 (no access, even
+            // privileged) | XN: any touch inside the guard traps, and
+            // the guard is wider than any plausible single stack frame
+            // so an overflow can't stride across it into the neighbor
+            // below.
+            write_volatile(MPU_RASR as *mut u32, 1 | (7 << 1) | (1 << 28));
+            // MPU on with the default background map (idempotent).
+            write_volatile(MPU_CTRL as *mut u32, 1 | (1 << 2));
+            // Guard hits report as MemManage, not HardFault.
+            write_volatile(
+                SCB_SHCSR as *mut u32,
+                read_volatile(SCB_SHCSR as *const u32) | (1 << 16),
+            );
         }
+        asm!("dsb", "isb");
     }
-    unsafe { asm!("dsb", "isb") };
 }
+
+/// Stack guarding needs nothing at spawn time on either flavor: the
+/// guard follows the running thread (v7-M: the rolling MPU region in
+/// `_thyra_armv7em_arm_guard`; v8-M: MSPLIM), armed on every context
+/// switch. Both cover EVERY thread; the per-slot MPU scheme this
+/// replaces ran out of regions at slot 8.
+pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
+
+/// Nothing to disarm per slot: the rolling guard never outlives the
+/// context switch that armed it.
+pub fn unprotect_stack(_slot: usize) {}
+
+/// No stale guards to sweep: the rolling region only ever covers the
+/// RUNNING thread's stack and is rewritten at the next switch, so
+/// memory changing owners (the app pool, the loader's zeroing) can
+/// never sit under a guard armed for a thread that no longer exists.
+pub fn unprotect_range(_addr: usize, _len: usize) {}
 
 // MemManage recovery: a tiny shim hands the Rust handler the exception
 // frame pointer; the handler rewrites the stacked PC so the faulting
