@@ -141,18 +141,27 @@ const DCIMVAC: usize = 0xE000_EF5C; // d-cache invalidate by address
 const DCCMVAC: usize = 0xE000_EF68; // d-cache clean by address
 
 fn cache_op(op: usize, addr: usize, len: usize) {
+    // The barriers are cfg-gated (the dma.rs pattern) because this
+    // file compiles for every target in the workspace and ARM barrier
+    // mnemonics do not assemble elsewhere; the M7 the code actually
+    // runs on always takes the gated path.
+    #[cfg(target_arch = "arm")]
+    macro_rules! barrier {
+        ($($i:literal),*) => { unsafe { core::arch::asm!($($i),*) } };
+    }
+    #[cfg(not(target_arch = "arm"))]
+    macro_rules! barrier {
+        ($($i:literal),*) => {};
+    }
     let mut line = addr & !31;
+    barrier!("dsb");
     unsafe {
-        // Spelled `dsb sy` (the architectural default) because this
-        // file compiles for every target and bare `dsb` does not
-        // assemble on aarch64.
-        core::arch::asm!("dsb sy");
         while line < addr + len {
             write_volatile(op as *mut u32, line as u32);
             line += 32;
         }
-        core::arch::asm!("dsb sy", "isb");
     }
+    barrier!("dsb", "isb");
 }
 
 fn desc(base: usize, i: usize, word: usize) -> *mut u32 {
