@@ -1268,12 +1268,16 @@ thyra_kernel::command!("pwd", "print the working directory", |_| {
 
 // ---- tab completion over the tree -------------------------------------------
 
-/// Argument completion: device names for mount/umount, tree paths for
-/// the walking commands. Candidates replace the word as typed, so
-/// relative paths stay relative.
+/// Argument completion. Commands whose argument is a NAME (a device,
+/// a mount) complete from the relevant registry; every other argument
+/// completes as a path, whatever the command: the shell cannot know
+/// each command's grammar, but "an argument is usually a path" is the
+/// Unix default and costs nothing when wrong (no candidates, no
+/// completion). Candidates replace the word as typed, so relative
+/// paths stay relative.
 fn path_complete(line: &str, word: &str, emit: &mut dyn FnMut(&str)) {
     match line.split_whitespace().next().unwrap_or("") {
-        "mount" => thyra_kernel::dev::for_each(|d| {
+        "mount" | "mkfs" => thyra_kernel::dev::for_each(|d| {
             if d.name.starts_with(word) {
                 emit(d.name);
             }
@@ -1285,8 +1289,7 @@ fn path_complete(line: &str, word: &str, emit: &mut dyn FnMut(&str)) {
                 }
             }
         }
-        cmd @ ("ls" | "cd" | "cat" | "fsum") => complete_path(cmd, word, emit),
-        _ => {}
+        cmd => complete_path(cmd, word, emit),
     }
 }
 
@@ -1321,6 +1324,12 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
             push("dev", true);
             push("dt", true);
             push("mnt", true);
+            push("rom", true);
+        }
+        "/rom" => {
+            for (name, _) in ROM_FILES {
+                push(name, false);
+            }
         }
         "/dev" => thyra_kernel::dev::for_each(|d| push(d.name, false)),
         "/mnt" => {

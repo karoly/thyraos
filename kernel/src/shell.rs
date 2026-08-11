@@ -429,6 +429,13 @@ fn candidates(line: &str, word_start: usize, f: &mut dyn FnMut(&str)) {
                 f(c.name);
             }
         }
+        // A first word with a '/' is a program path (the exec
+        // fallback runs those), so paths complete there too.
+        if word.contains('/') {
+            if let Some(comp) = completer() {
+                comp(line, word, f);
+            }
+        }
     } else if let Some(comp) = completer() {
         comp(line, word, f);
     }
