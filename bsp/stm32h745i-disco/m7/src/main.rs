@@ -15,6 +15,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 mod cache;
 mod clocks;
+mod devices;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -129,6 +130,10 @@ fn log_pump() {
 
 fn platform_tasks() {
     LOG_PUMP.spawn("log-pump", 3, log_pump).unwrap();
+    // Storage bring-up is platform bring-up: register the eMMC (and
+    // console/rng) so `/dev`, `mount` and disk-loaded programs work in
+    // every image, application or examples.
+    devices::register();
 }
 
 // Which application provides the tasks (see [features] in Cargo.toml).

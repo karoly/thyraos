@@ -13,6 +13,7 @@ application = { path = "../../../application", optional = true }
 thyra-examples = { path = "../../../examples", optional = true }
 board-current = { path = "../../current", features = ["stm32h745i-disco"] }
 thyra-drivers = { path = "../../../drivers" }
+thyra-hal = { path = "../../../hal" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em" }
 
 [features]

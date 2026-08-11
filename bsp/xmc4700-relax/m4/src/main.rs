@@ -11,6 +11,7 @@
 #![no_main]
 
 mod clocks;
+mod devices;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -76,6 +77,10 @@ fn cpuclk_calibrate() {
 
 fn platform_tasks() {
     CPUCLK_CAL.spawn("cpuclk-cal", 1, cpuclk_calibrate).unwrap();
+    // Storage bring-up is platform bring-up: register the board's
+    // devices so `/dev`, `mount` and disk-loaded programs work in
+    // every image, application or examples.
+    devices::register();
 }
 
 fn irq_init() {

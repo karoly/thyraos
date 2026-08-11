@@ -14,49 +14,14 @@
 //! Builtins: help, echo, uptime, ps (this core), free, kill, heartbeat,
 //! overflow (stack-guard recovery test).
 
+use crate::cmd::registry;
+use crate::command;
 use crate::task::{ClusterId, CoreId, Placement, Task};
 use crate::{console, kprint, kprintln, sched, timer};
 
-/// A registered shell command (placed in the `.thyra_commands` linker
-/// section by [`crate::command!`]).
-#[repr(C)]
-pub struct Command {
-    pub name: &'static str,
-    pub help: &'static str,
-    /// Receives the rest of the line after the command word, trimmed.
-    pub run: fn(&str),
-}
-
-/// Register a shell command from anywhere in the tree.
-#[macro_export]
-macro_rules! command {
-    ($name:literal, $help:literal, $run:expr) => {
-        const _: () = {
-            #[link_section = ".thyra_commands"]
-            #[used]
-            static COMMAND: $crate::shell::Command = $crate::shell::Command {
-                name: $name,
-                help: $help,
-                run: $run,
-            };
-        };
-    };
-}
-
-fn registry() -> &'static [Command] {
-    extern "C" {
-        static __thyra_commands_start: u8;
-        static __thyra_commands_end: u8;
-    }
-    unsafe {
-        let start = core::ptr::addr_of!(__thyra_commands_start) as usize;
-        let end = core::ptr::addr_of!(__thyra_commands_end) as usize;
-        core::slice::from_raw_parts(
-            start as *const Command,
-            (end - start) / core::mem::size_of::<Command>(),
-        )
-    }
-}
+// The `Command` type and the `command!` macro live in `crate::cmd`,
+// which is always compiled; this module is the interactive session on
+// top of that registry, gated on the `shell` feature.
 
 // ---- builtins --------------------------------------------------------------
 

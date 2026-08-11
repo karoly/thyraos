@@ -28,6 +28,7 @@ dependencies = [
  "thyra-arch-armv7em",
  "thyra-drivers",
  "thyra-examples",
+ "thyra-hal",
  "thyra-kernel",
 ]
 

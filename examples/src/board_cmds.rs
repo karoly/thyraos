@@ -62,6 +62,15 @@ pub fn led_hook(index: u32, on: bool) -> bool {
     }
 }
 
+/// Install the API table's LED backend once at boot, so apps drive the
+/// LEDs through the same slots as the `led` command. This used to ride
+/// in each board's storage devreg task; it belongs with the LED code,
+/// which is example (board-devices) territory, not platform bring-up.
+#[task(name = "led-hook", prio = 1, stack = 1024, on = Placement::core(0))]
+fn install_led_hook(_: usize) {
+    thyra_kernel::api::set_led_hook(led_hook);
+}
+
 thyra_kernel::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
     let mut w = args.split_whitespace();
     let (which, action) = (w.next(), w.next());

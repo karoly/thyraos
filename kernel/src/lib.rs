@@ -11,6 +11,7 @@
 pub use thyra_macros::task;
 
 pub mod api;
+pub mod cmd;
 pub mod console;
 pub mod dev;
 pub mod ipc;
@@ -56,11 +57,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// plain static needs no lock.
 pub(crate) struct Platform {
     pub cpus: &'static [thyra_hal::dt::CpuNode],
+    // memories/arch are read only by the shell's lsmem/banner; a
+    // shell-less build records them but never reads them.
+    #[cfg_attr(not(feature = "shell"), allow(dead_code))]
     pub memories: &'static [thyra_hal::dt::MemNode],
     pub reboot: fn() -> !,
     pub measure_cpu_hz: fn() -> u32,
     pub core_id: u8,
     pub platform: &'static str,
+    #[cfg_attr(not(feature = "shell"), allow(dead_code))]
     pub arch: &'static str,
 }
 
