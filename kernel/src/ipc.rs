@@ -18,6 +18,8 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+use crate::hook::AtomicHook;
+
 /// Base address of this platform's shared cross-core IPC region (0 = none;
 /// single-kernel platforms use ordinary statics instead). Set from
 /// `BootInfo::shared_ipc` at boot.
@@ -45,12 +47,12 @@ pub fn shared_region() -> Option<usize> {
 static EVENTS: AtomicU32 = AtomicU32::new(0);
 /// Bitmask of thread ids blocked in `wait_event`.
 static WAITERS: AtomicU32 = AtomicU32::new(0);
-/// Platform hook that rings the peer core's doorbell (0 = none).
-static NOTIFY_PEER: AtomicUsize = AtomicUsize::new(0);
+/// Platform hook that rings the peer core's doorbell (unset = none).
+static NOTIFY_PEER: AtomicHook<fn()> = AtomicHook::new();
 
 /// Install the platform's peer-notification hook (from `BootInfo`).
 pub fn set_notify(f: fn()) {
-    NOTIFY_PEER.store(f as usize, Ordering::Release);
+    NOTIFY_PEER.set(f);
 }
 
 fn wake_local() {
@@ -80,10 +82,7 @@ pub fn doorbell_isr() {
 /// the peer core.
 fn notify() {
     wake_local();
-    let raw = NOTIFY_PEER.load(Ordering::Acquire);
-    if raw != 0 {
-        // SAFETY: stored from a valid `fn()` in `set_notify`.
-        let f: fn() = unsafe { core::mem::transmute(raw) };
+    if let Some(f) = NOTIFY_PEER.get() {
         f();
     }
 }

@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_api::{AbiSysInfo, AbiThreadInfo, ThyraApi, API_VERSION};
 
+use crate::hook::AtomicHook;
 use crate::sync::{EventFlags, Semaphore};
 use crate::{console, sched, timer};
 
@@ -156,18 +157,16 @@ extern "C" fn api_evt_wait(
 
 /// Board LED control, registered by whoever owns the board devices
 /// (the kernel knows no boards). Unset = the API reports no LEDs.
-static LED_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static LED_HOOK: AtomicHook<fn(u32, bool) -> bool> = AtomicHook::new();
 
 pub fn set_led_hook(f: fn(u32, bool) -> bool) {
-    LED_HOOK.store(f as usize, Ordering::Release);
+    LED_HOOK.set(f);
 }
 
 extern "C" fn api_led_set(index: u32, on: u32) -> i32 {
-    match LED_HOOK.load(Ordering::Acquire) {
-        0 => -1,
-        raw => {
-            // SAFETY: stored from a valid fn in `set_led_hook`.
-            let f = unsafe { core::mem::transmute::<usize, fn(u32, bool) -> bool>(raw) };
+    match LED_HOOK.get() {
+        None => -1,
+        Some(f) => {
             if f(index, on != 0) { 0 } else { -1 }
         }
     }
@@ -275,24 +274,20 @@ extern "C" fn api_core_info(index: u32, out: *mut thyra_api::AbiCoreInfo) -> i32
 /// Peer thread tables come over board-specific transports the kernel
 /// knows nothing about; whoever owns that transport (the AMP bench)
 /// registers the hook. Unset = every peer reports unreachable.
-static PEER_TABLE_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PEER_TABLE_HOOK: AtomicHook<fn(u32, u32, &mut AbiThreadInfo) -> i32> = AtomicHook::new();
 
 pub fn set_peer_table_hook(f: fn(u32, u32, &mut AbiThreadInfo) -> i32) {
-    PEER_TABLE_HOOK.store(f as usize, Ordering::Release);
+    PEER_TABLE_HOOK.set(f);
 }
 
 extern "C" fn api_peer_thread_info(core: u32, index: u32, out: *mut AbiThreadInfo) -> i32 {
     if out.is_null() {
         return -1;
     }
-    match PEER_TABLE_HOOK.load(Ordering::Acquire) {
-        0 => -2,
-        raw => {
-            // SAFETY: stored from a valid fn in `set_peer_table_hook`;
-            // the app vouches for `out`.
-            let f: fn(u32, u32, &mut AbiThreadInfo) -> i32 = unsafe { core::mem::transmute(raw) };
-            f(core, index, unsafe { &mut *out })
-        }
+    match PEER_TABLE_HOOK.get() {
+        None => -2,
+        // SAFETY: the app vouches for `out`.
+        Some(f) => f(core, index, unsafe { &mut *out }),
     }
 }
 

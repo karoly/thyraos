@@ -14,6 +14,7 @@ pub mod api;
 pub mod cmd;
 pub mod console;
 pub mod dev;
+pub mod hook;
 pub mod ipc;
 pub mod irq;
 pub mod loader;

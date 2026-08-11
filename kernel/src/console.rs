@@ -12,8 +12,8 @@
 //! instead, which is single-producer per side.
 
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::hook::AtomicHook;
 use crate::ipc::Channel;
 
 /// Console input: the platform's RX path (ISR or poll pump) pushes bytes,
@@ -39,23 +39,20 @@ pub fn stdin_try_read() -> Option<u8> {
     STDIN.try_recv()
 }
 
-static PUTC: AtomicUsize = AtomicUsize::new(0);
+static PUTC: AtomicHook<fn(u8)> = AtomicHook::new();
 
 /// Register the platform's byte-output routine (e.g. UART tx).
 pub fn register(putc: fn(u8)) {
-    PUTC.store(putc as usize, Ordering::Release);
+    PUTC.set(putc);
 }
 
 struct Console;
 
 impl Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let raw = PUTC.load(Ordering::Acquire);
-        if raw == 0 {
+        let Some(putc) = PUTC.get() else {
             return Ok(()); // no console yet: swallow output
-        }
-        // SAFETY: `raw` was stored from a valid `fn(u8)` in `register`.
-        let putc: fn(u8) = unsafe { core::mem::transmute(raw) };
+        };
         for b in s.bytes() {
             if b == b'\n' {
                 putc(b'\r');
@@ -77,12 +74,9 @@ pub fn print(args: fmt::Arguments) {
 /// Emit pre-formatted bytes atomically (no newline translation), used by
 /// the cross-core log pump, whose bytes already carry line endings.
 pub fn emit_raw(bytes: &[u8]) {
-    let raw = PUTC.load(Ordering::Acquire);
-    if raw == 0 {
+    let Some(putc) = PUTC.get() else {
         return;
-    }
-    // SAFETY: `raw` was stored from a valid `fn(u8)` in `register`.
-    let putc: fn(u8) = unsafe { core::mem::transmute(raw) };
+    };
     crate::sched::with_irqs_off(|| {
         for &b in bytes {
             putc(b);

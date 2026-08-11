@@ -11,22 +11,19 @@
 //! re-enters the handler immediately if the condition is still
 //! asserted.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::hook::AtomicHook;
 
-static REGISTER: AtomicUsize = AtomicUsize::new(0);
+static REGISTER: AtomicHook<fn(usize, fn())> = AtomicHook::new();
 
 /// Install the arch's registration hook (from `BootInfo`).
 pub(crate) fn set_registrar(f: fn(usize, fn())) {
-    REGISTER.store(f as usize, Ordering::Release);
+    REGISTER.set(f);
 }
 
 /// Bind `handler` to interrupt line `irq` and unmask it. Handlers run in
 /// interrupt context: keep them to a semaphore release or a queue push.
 pub fn register(irq: usize, handler: fn()) {
-    let raw = REGISTER.load(Ordering::Acquire);
-    if raw != 0 {
-        // SAFETY: stored from a valid fn in `set_registrar`.
-        let f: fn(usize, fn()) = unsafe { core::mem::transmute(raw) };
+    if let Some(f) = REGISTER.get() {
         f(irq, handler);
     }
 }

@@ -16,6 +16,7 @@
 
 use crate::cmd::registry;
 use crate::command;
+use crate::hook::AtomicHook;
 use crate::task::{ClusterId, CoreId, Placement, Task};
 use crate::{console, kprint, kprintln, sched, timer};
 
@@ -42,20 +43,15 @@ command!("uptime", "time since boot", |_| {
 /// Registered by whoever owns a cross-core transport: replaces `ps`
 /// output with the every-core view (the bench registers the old
 /// `psall` body here). Unset = local table only.
-static PS_ALL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PS_ALL: AtomicHook<fn()> = AtomicHook::new();
 
 pub fn set_ps_all(f: fn()) {
-    PS_ALL.store(f as usize, core::sync::atomic::Ordering::Release);
+    PS_ALL.set(f);
 }
 
 command!("ps", "thread table (all reachable cores)", |_| {
-    match PS_ALL.load(core::sync::atomic::Ordering::Acquire) {
-        0 => {}
-        raw => {
-            // SAFETY: stored from a valid fn in `set_ps_all`.
-            let f: fn() = unsafe { core::mem::transmute(raw) };
-            return f();
-        }
+    if let Some(f) = PS_ALL.get() {
+        return f();
     }
     let smp = sched::core_count() > 1;
     kprintln!(
@@ -227,10 +223,10 @@ command!("reboot", "reset the SoC", |_| {
 
 /// Peer kill, registered alongside [`set_ps_all`] by the transport
 /// owner: `fn(core, thread) -> answered`.
-static PEER_KILL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PEER_KILL: AtomicHook<fn(u8, u32) -> bool> = AtomicHook::new();
 
 pub fn set_peer_kill(f: fn(u8, u32) -> bool) {
-    PEER_KILL.store(f as usize, core::sync::atomic::Ordering::Release);
+    PEER_KILL.set(f);
 }
 
 command!("kill", "kill [cN] <id>: terminate a thread (ids from ps)", |args| {
@@ -243,11 +239,9 @@ command!("kill", "kill [cN] <id>: terminate a thread (ids from ps)", |args| {
             if core as usize == crate::task::current_core().0 as usize {
                 return kprintln!("that is this core; plain `kill {id}`");
             }
-            match PEER_KILL.load(core::sync::atomic::Ordering::Acquire) {
-                0 => kprintln!("no transport to core {core} in this image"),
-                raw => {
-                    // SAFETY: stored from a valid fn in `set_peer_kill`.
-                    let f: fn(u8, u32) -> bool = unsafe { core::mem::transmute(raw) };
+            match PEER_KILL.get() {
+                None => kprintln!("no transport to core {core} in this image"),
+                Some(f) => {
                     if f(core, id) {
                         kprintln!("thread {id} killed on c{core}");
                     } else {
@@ -297,10 +291,10 @@ fn take_exit_request() -> bool {
 /// straight from a mounted volume, so programs on disk ARE commands.
 pub type CommandFallback = fn(line: &str) -> bool;
 
-static FALLBACK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static FALLBACK: AtomicHook<CommandFallback> = AtomicHook::new();
 
 pub fn set_command_fallback(f: CommandFallback) {
-    FALLBACK.store(f as usize, core::sync::atomic::Ordering::Release);
+    FALLBACK.set(f);
 }
 
 fn execute(line: &str) {
@@ -314,14 +308,9 @@ fn execute(line: &str) {
             return (c.run)(rest.trim());
         }
     }
-    match FALLBACK.load(core::sync::atomic::Ordering::Acquire) {
-        0 => {}
-        raw => {
-            // SAFETY: stored from a valid fn in `set_command_fallback`.
-            let f = unsafe { core::mem::transmute::<usize, CommandFallback>(raw) };
-            if f(line) {
-                return;
-            }
+    if let Some(f) = FALLBACK.get() {
+        if f(line) {
+            return;
         }
     }
     kprintln!("unknown command '{word}' (try: help)");
@@ -348,21 +337,14 @@ pub enum PeerState {
 /// channels, so `lscore` reports evidence instead of shrugging.
 pub type PeerProbe = fn(core_id: u8) -> Option<PeerState>;
 
-static PEER_PROBE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PEER_PROBE: AtomicHook<PeerProbe> = AtomicHook::new();
 
 pub fn set_peer_probe(f: PeerProbe) {
-    PEER_PROBE.store(f as usize, core::sync::atomic::Ordering::Release);
+    PEER_PROBE.set(f);
 }
 
 fn peer_probe(core_id: u8) -> Option<PeerState> {
-    match PEER_PROBE.load(core::sync::atomic::Ordering::Acquire) {
-        0 => None,
-        raw => {
-            // SAFETY: stored from a valid `PeerProbe` in `set_peer_probe`.
-            let f = unsafe { core::mem::transmute::<usize, PeerProbe>(raw) };
-            f(core_id)
-        }
-    }
+    PEER_PROBE.get().and_then(|f| f(core_id))
 }
 
 /// A completion source: called with the whole line and the word being
@@ -371,20 +353,16 @@ fn peer_probe(core_id: u8) -> Option<PeerState> {
 /// in '/' are treated as "more to come" (no space appended).
 pub type Completer = fn(line: &str, word: &str, emit: &mut dyn FnMut(&str));
 
-static COMPLETER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static COMPLETER: AtomicHook<Completer> = AtomicHook::new();
 
 /// Install the argument completer (command names complete natively).
 /// One per image; last write wins.
 pub fn set_completer(f: Completer) {
-    COMPLETER.store(f as usize, core::sync::atomic::Ordering::Release);
+    COMPLETER.set(f);
 }
 
 fn completer() -> Option<Completer> {
-    match COMPLETER.load(core::sync::atomic::Ordering::Acquire) {
-        0 => None,
-        // SAFETY: stored from a valid `Completer` in `set_completer`.
-        raw => Some(unsafe { core::mem::transmute::<usize, Completer>(raw) }),
-    }
+    COMPLETER.get()
 }
 
 /// Enumerate candidates for the word starting at `word_start`: command
