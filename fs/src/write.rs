@@ -48,6 +48,10 @@ struct DirSectors {
     dir: Dir,
     sector: u32,
     last_cluster: u32,
+    /// Chain hops so far: bounded by the volume's cluster count, so a
+    /// corrupt FAT with a looped directory chain errors instead of
+    /// spinning forever (the same guard free_chain carries).
+    hops: u32,
 }
 
 impl DirSectors {
@@ -56,7 +60,7 @@ impl DirSectors {
             Dir::Chain(c) => c,
             Dir::Linear { .. } => 0,
         };
-        DirSectors { dir, sector: 0, last_cluster: last }
+        DirSectors { dir, sector: 0, last_cluster: last, hops: 0 }
     }
 
     fn next<D: BlockDevice>(&mut self, vol: &mut Volume<D>) -> Result<Option<u32>, FsError> {
@@ -73,6 +77,10 @@ impl DirSectors {
                     return Err(FsError::Corrupt);
                 }
                 if self.sector >= vol.sectors_per_cluster {
+                    self.hops += 1;
+                    if self.hops > vol.total_clusters {
+                        return Err(FsError::Corrupt);
+                    }
                     match vol.next_cluster(c)? {
                         Some(n) => {
                             self.dir = Dir::Chain(n);
@@ -111,7 +119,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// Write one FAT entry into every FAT copy.
-    fn fat_set(&mut self, cluster: u32, value: u32) -> Result<(), FsError> {
+    pub(crate) fn fat_set(&mut self, cluster: u32, value: u32) -> Result<(), FsError> {
         let mut s = [0u8; 512];
         let (byte, width) = match self.kind {
             FatKind::Fat16 => (cluster * 2, 2usize),

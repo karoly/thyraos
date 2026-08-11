@@ -310,7 +310,15 @@ impl<D: BlockDevice> Volume<D> {
         let mut lfn = LfnAssembler::new();
         let mut sector = [0u8; 512];
         let mut chain = dir;
+        // Bounded like free_chain: a corrupt FAT can loop a directory
+        // chain back on itself, and an unbounded walk then wedges
+        // every ls and path lookup forever.
+        let mut hops = 0u32;
         loop {
+            hops += 1;
+            if hops > self.total_clusters.max(1) {
+                return Err(FsError::Corrupt);
+            }
             let (first, count) = match chain {
                 Dir::Linear { start, sectors } => (start, sectors),
                 Dir::Chain(c) => {

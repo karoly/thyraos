@@ -220,6 +220,24 @@ fn crash_between_create_and_finish_leaves_empty_file() {
 }
 
 #[test]
+fn cyclic_dir_chain_errors_instead_of_hanging() {
+    let mut v = fresh_volume();
+    v.mkdir("/d").unwrap();
+    // Fill the directory past one cluster with single-slot 8.3 names,
+    // so the walk actually follows the chain instead of stopping at a
+    // zeroed end-of-directory marker.
+    for i in 0..30 {
+        put(&mut v, &format!("/d/f{i:02}.txt"), b"x");
+    }
+    // The directory starts at cluster 2 (mkdir's allocation on a
+    // fresh volume); loop its second cluster back to its first.
+    let second = v.next_cluster(2).unwrap().unwrap();
+    v.fat_set(second, 2).unwrap();
+    assert_eq!(v.list("/d", |_| ()), Err(FsError::Corrupt));
+    assert!(matches!(v.create("/d/zz.txt"), Err(FsError::Corrupt)));
+}
+
+#[test]
 fn df_accounting_matches_usage() {
     let mut v = fresh_volume();
     let before = v.free_clusters().unwrap();
