@@ -836,6 +836,165 @@ fn ring_tests() {
     let r = RING.read_timeout(&mut buf, 3);
     let dt = timer::ticks().wrapping_sub(t0);
     check!(63, "ring-timeout-expires", r == 0 && (3..=4).contains(&dt), "{r} after {dt}");
+
+    // 064 caller-saved FP registers survive asynchronous preemption.
+    // This pins eight sentinels in the caller-saved FP registers and
+    // holds them live across a busy window while a SAME-priority peer
+    // (so timer ticks round-robin into it) hammers the same registers.
+    // If the interrupt path fails to save/restore the interrupted
+    // thread's FP registers, the peer's values leak back and the
+    // sentinels come out wrong. Only hard-float arches have the
+    // registers to lose; the soft-float M-class targets pass trivially.
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    {
+        fn fp_noise() {
+            // Each time this peer is scheduled (a tick round-robins it
+            // in while the suite holds its sentinels), stamp garbage
+            // across the same caller-saved registers, bump the run
+            // counter the suite is waiting on, then yield. A good
+            // citizen (not a hog), so the test stays inside the
+            // harness's suite budget.
+            while FP_STOP.load(Ordering::Relaxed) == 0 {
+                unsafe { fp_stamp_noise() };
+                FP_PEER_RUNS.fetch_add(1, Ordering::Relaxed);
+                sched::yield_now();
+            }
+        }
+        FP_STOP.store(0, Ordering::Relaxed);
+        FP_PEER_RUNS.store(0, Ordering::Relaxed);
+        // prio 2 == the suite's own priority, so ticks time-slice
+        // between us and force the preemption this is testing.
+        let noise = HELPER_C.spawn("h-fpnoise", 2, fp_noise).unwrap();
+        let sentinels: [u64; 8] = [
+            0x3ff0000000000001,
+            0x4000000000000002,
+            0x4008000000000003,
+            0x4010000000000004,
+            0x4014000000000005,
+            0x4018000000000006,
+            0x401c000000000007,
+            0x4020000000000008,
+        ];
+        // The asm holds the sentinels live and does not return until
+        // the peer has run (and clobbered the same registers) at least
+        // twice, so the preemption is guaranteed to land inside the
+        // window rather than depending on a spin outrunning the tick.
+        let out = unsafe { fp_hold_until(&sentinels, FP_PEER_RUNS.as_ptr(), 2) };
+        FP_STOP.store(1, Ordering::Relaxed);
+        sched::join(noise);
+        HELPER_C.release();
+        let ok = out == sentinels;
+        check!(64, "fp-survives-preemption", ok, "{:#x} vs {:#x}", out[0], sentinels[0]);
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
+    check!(64, "fp-survives-preemption", true, "(soft-float arch)");
+}
+
+/// Stop flag for the FP-noise peer in case 064.
+static FP_STOP: AtomicU32 = AtomicU32::new(1);
+/// How many times the peer has run (and clobbered the FP registers).
+static FP_PEER_RUNS: AtomicU32 = AtomicU32::new(0);
+
+/// Load eight sentinels into the caller-saved FP registers and hold
+/// them live until `*runs` reaches `target` (the peer bumps it every
+/// time a tick round-robins into it), then read them back. Spinning on
+/// the peer's counter rather than a fixed iteration count makes the
+/// preemption deterministic: the window cannot close before the peer
+/// has run and clobbered these registers, so a lost save/restore in
+/// the interrupt path shows up every time, not just when a spin
+/// happens to outlast a tick.
+#[cfg(target_arch = "aarch64")]
+unsafe fn fp_hold_until(sentinels: &[u64; 8], runs: *const u32, target: u32) -> [u64; 8] {
+    let mut out = [0u64; 8];
+    core::arch::asm!(
+        "ldp d0, d1, [{s}, #0]",
+        "ldp d2, d3, [{s}, #16]",
+        "ldp d4, d5, [{s}, #32]",
+        "ldp d6, d7, [{s}, #48]",
+        "2: ldr {w:w}, [{r}]",
+        "cmp {w:w}, {t:w}",
+        "b.lo 2b",
+        "stp d0, d1, [{o}, #0]",
+        "stp d2, d3, [{o}, #16]",
+        "stp d4, d5, [{o}, #32]",
+        "stp d6, d7, [{o}, #48]",
+        s = in(reg) sentinels.as_ptr(),
+        o = in(reg) out.as_mut_ptr(),
+        r = in(reg) runs,
+        t = in(reg) target,
+        w = out(reg) _,
+        out("d0") _, out("d1") _, out("d2") _, out("d3") _,
+        out("d4") _, out("d5") _, out("d6") _, out("d7") _,
+    );
+    out
+}
+
+/// Stamp a distinct pattern across the same caller-saved registers.
+#[cfg(target_arch = "aarch64")]
+unsafe fn fp_stamp_noise() {
+    core::arch::asm!(
+        "fmov d0, #1.0",
+        "fmov d1, #2.0",
+        "fmov d2, #3.0",
+        "fmov d3, #4.0",
+        "fmov d4, #5.0",
+        "fmov d5, #6.0",
+        "fmov d6, #7.0",
+        "fmov d7, #8.0",
+        out("d0") _, out("d1") _, out("d2") _, out("d3") _,
+        out("d4") _, out("d5") _, out("d6") _, out("d7") _,
+    );
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn fp_hold_until(sentinels: &[u64; 8], runs: *const u32, target: u32) -> [u64; 8] {
+    let mut out = [0u64; 8];
+    core::arch::asm!(
+        "fld f0, 0({s})",
+        "fld f1, 8({s})",
+        "fld f2, 16({s})",
+        "fld f3, 24({s})",
+        "fld f4, 32({s})",
+        "fld f5, 40({s})",
+        "fld f6, 48({s})",
+        "fld f7, 56({s})",
+        "2: lw {w}, 0({r})",
+        "bltu {w}, {t}, 2b",
+        "fsd f0, 0({o})",
+        "fsd f1, 8({o})",
+        "fsd f2, 16({o})",
+        "fsd f3, 24({o})",
+        "fsd f4, 32({o})",
+        "fsd f5, 40({o})",
+        "fsd f6, 48({o})",
+        "fsd f7, 56({o})",
+        s = in(reg) sentinels.as_ptr(),
+        o = in(reg) out.as_mut_ptr(),
+        r = in(reg) runs,
+        t = in(reg) target,
+        w = out(reg) _,
+        out("f0") _, out("f1") _, out("f2") _, out("f3") _,
+        out("f4") _, out("f5") _, out("f6") _, out("f7") _,
+    );
+    out
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn fp_stamp_noise() {
+    // Load distinct integers into the caller-saved f-registers.
+    core::arch::asm!(
+        "fcvt.d.w f0, {t}",
+        "fcvt.d.w f1, {t}",
+        "fcvt.d.w f2, {t}",
+        "fcvt.d.w f3, {t}",
+        "fcvt.d.w f4, {t}",
+        "fcvt.d.w f5, {t}",
+        "fcvt.d.w f6, {t}",
+        "fcvt.d.w f7, {t}",
+        t = in(reg) 0x5a5a5a5ai32,
+        out("f0") _, out("f1") _, out("f2") _, out("f3") _,
+        out("f4") _, out("f5") _, out("f6") _, out("f7") _,
+    );
 }
 
 // ---- pool ------------------------------------------------------------------

@@ -19,11 +19,16 @@ _start:
     j       0b
 1:
     // At reset mstatus.FS is Off and every FP instruction traps; the
-    // context switch saves f-registers, so the first switch would die.
-    // Under SBI the firmware has already turned the FPU on; here that
-    // is our job. FS = Initial (01).
+    // context switch and the trap frame both save f-registers, so the
+    // first of either would die. Under SBI the firmware usually has
+    // the FPU on already, but relying on its disposition is a silent
+    // dependency: turn FS on explicitly here too. FS = Initial (01).
     li      t0, 0x2000
     csrs    mstatus, t0
+.else
+    // S-mode: same, via sstatus (FS occupies the same bits).
+    li      t0, 0x2000
+    csrs    sstatus, t0
 .endif
     la      sp, __stack_top
 

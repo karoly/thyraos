@@ -1,9 +1,18 @@
 // Trap entry (direct mode). Kernel-only, so traps reuse the interrupted
-// stack. Frame: 256 bytes, slot i = 8*i holds x_i; slot 0 (x0) holds the
-// exception PC and slot 2 (x2 = sp, implicit) holds the status register.
-// Both must be per-thread state, because the scheduler can switch threads
-// from inside this handler: each suspended thread parks a full trap frame
+// stack. Frame: 432 bytes. Integer registers in slots 0..256 (slot i =
+// 8*i holds x_i; slot 0 holds the exception PC, slot 16 the status
+// register); the caller-saved FP set in 256..424. All must be
+// per-thread state, because the scheduler can switch threads from
+// inside this handler: each suspended thread parks a full trap frame
 // plus its half-finished handler on its own stack.
+//
+// A trap arrives asynchronously and can land mid-FP-computation; the
+// handler (and any thread preemption switches to) clobbers the
+// caller-saved f-registers. switch.s preserves only the callee-saved
+// fs0-fs11 for cooperative switches, so the trap frame must carry the
+// caller-saved ft0-ft11/fa0-fa7 + fcsr, or an interrupted FP thread
+// silently corrupts. FS is enabled at boot (see boot.s), so the fsd
+// stores never trap.
 //
 // MMODE is set by the including global_asm! and selects the privilege
 // level's CSRs. The K210 has no supervisor mode, so it assembles the
@@ -13,7 +22,7 @@
 .balign 4
 .global _trap_vector
 _trap_vector:
-    addi    sp, sp, -256
+    addi    sp, sp, -432
     sd      x1, 8(sp)
     sd      x3, 24(sp)
     sd      x4, 32(sp)
@@ -44,6 +53,31 @@ _trap_vector:
     sd      x29, 232(sp)
     sd      x30, 240(sp)
     sd      x31, 248(sp)
+    // Caller-saved FP set: ft0-ft7 (f0-f7), fa0-fa7 (f10-f17),
+    // ft8-ft11 (f28-f31), then fcsr. The callee-saved fs0-fs11 are
+    // switch.s's job on a preemption.
+    fsd     f0, 256(sp)
+    fsd     f1, 264(sp)
+    fsd     f2, 272(sp)
+    fsd     f3, 280(sp)
+    fsd     f4, 288(sp)
+    fsd     f5, 296(sp)
+    fsd     f6, 304(sp)
+    fsd     f7, 312(sp)
+    fsd     f10, 320(sp)
+    fsd     f11, 328(sp)
+    fsd     f12, 336(sp)
+    fsd     f13, 344(sp)
+    fsd     f14, 352(sp)
+    fsd     f15, 360(sp)
+    fsd     f16, 368(sp)
+    fsd     f17, 376(sp)
+    fsd     f28, 384(sp)
+    fsd     f29, 392(sp)
+    fsd     f30, 400(sp)
+    fsd     f31, 408(sp)
+    frcsr   t1
+    sd      t1, 416(sp)
 .if MMODE
     csrr    t0, mepc
     sd      t0, 0(sp)
@@ -70,6 +104,28 @@ _trap_vector:
 .else
     csrw    sepc, t0
 .endif
+    ld      t1, 416(sp)
+    fscsr   t1
+    fld     f0, 256(sp)
+    fld     f1, 264(sp)
+    fld     f2, 272(sp)
+    fld     f3, 280(sp)
+    fld     f4, 288(sp)
+    fld     f5, 296(sp)
+    fld     f6, 304(sp)
+    fld     f7, 312(sp)
+    fld     f10, 320(sp)
+    fld     f11, 328(sp)
+    fld     f12, 336(sp)
+    fld     f13, 344(sp)
+    fld     f14, 352(sp)
+    fld     f15, 360(sp)
+    fld     f16, 368(sp)
+    fld     f17, 376(sp)
+    fld     f28, 384(sp)
+    fld     f29, 392(sp)
+    fld     f30, 400(sp)
+    fld     f31, 408(sp)
     ld      x1, 8(sp)
     ld      x3, 24(sp)
     ld      x4, 32(sp)
@@ -100,7 +156,7 @@ _trap_vector:
     ld      x29, 232(sp)
     ld      x30, 240(sp)
     ld      x31, 248(sp)
-    addi    sp, sp, 256
+    addi    sp, sp, 432
 .if MMODE
     mret
 .else
