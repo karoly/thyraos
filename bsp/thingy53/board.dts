@@ -96,7 +96,7 @@
     /* nRF5340 map: application core 1 MiB flash + 512 KiB RAM, network
      * core 256 KiB flash (at 0x0100_0000) + 64 KiB RAM (0x2100_0000).
      * The top 8 KiB of app RAM is carved out of the app linker for the
-     * cross-core log ring (the app kernel's RAM stops at SHARED_RING). */
+     * cross-core log ring (the app kernel's RAM stops at SHARED_SRAM). */
     memory-map {
         m-flash    { label = "FLASH";    kind = "flash"; reg = <0x00000000 0x100000>; };
         m-ram      { label = "RAM";      kind = "sram";  reg = <0x20000000 0x7e000>; speed = "system"; };
@@ -110,7 +110,7 @@
     shared-ring {
         compatible = "thyra,region";
         reg = <0x2007e000 0x2000>;
-        thyra,export = "SHARED_RING";
+        thyra,export = "SHARED_SRAM";
     };
 
     constants-u32 {

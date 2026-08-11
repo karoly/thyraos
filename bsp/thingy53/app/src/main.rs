@@ -25,7 +25,7 @@ fn putc(b: u8) {
     rtt::putc(b);
 }
 
-const LOG_RING: usize = board::SHARED_RING.base + board::LOG_RING_OFF;
+const LOG_RING: usize = board::SHARED_SRAM.base + board::LOG_RING_OFF;
 
 /// Switch the main and radio supplies from their LDO reset default to
 /// the on-board DC/DC converters (REGULATORS.VREGMAIN/VREGRADIO
@@ -152,7 +152,7 @@ fn battery_gauge() {
     const AIN_BAT_MEAS: u8 = 2; // P0.06
     let adc = Saadc::up(&board::SAADC);
     let mut enable = Pin::from_ref(board::BAT_MEAS_EN).into_output();
-    let mailbox = (board::SHARED_RING.base + board::BATT_MAILBOX_OFF) as *mut u32;
+    let mailbox = (board::SHARED_SRAM.base + board::BATT_MAILBOX_OFF) as *mut u32;
     let mut logged = false;
     loop {
         enable.set_high();
@@ -182,7 +182,7 @@ fn battery_gauge() {
 static HEARTBEAT: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
 
 fn heartbeat() {
-    let tick = (board::SHARED_RING.base + board::BATT_MAILBOX_OFF + 16) as *mut u32;
+    let tick = (board::SHARED_SRAM.base + board::BATT_MAILBOX_OFF + 16) as *mut u32;
     let mut n = 0u32;
     loop {
         n += 1;
@@ -255,7 +255,7 @@ extern "C" fn kmain() -> ! {
         const RESETREAS: usize = 0x5000_5400;
         let reas = core::ptr::read_volatile(RESETREAS as *const u32);
         core::ptr::write_volatile(RESETREAS as *mut u32, reas);
-        let boots = (board::SHARED_RING.base + board::BATT_MAILBOX_OFF + 8) as *mut u32;
+        let boots = (board::SHARED_SRAM.base + board::BATT_MAILBOX_OFF + 8) as *mut u32;
         let n = core::ptr::read_volatile(boots).wrapping_add(1);
         core::ptr::write_volatile(boots, n);
         thyra_kernel::kprintln!("boot: resetreas {reas:#x}, boot #{n} this power cycle");
@@ -271,7 +271,7 @@ extern "C" fn kmain() -> ! {
     // first sample; clear it so the net core cannot mistake stale bits
     // for a reading.
     unsafe {
-        core::ptr::write_volatile((board::SHARED_RING.base + board::BATT_MAILBOX_OFF) as *mut u32, 0)
+        core::ptr::write_volatile((board::SHARED_SRAM.base + board::BATT_MAILBOX_OFF) as *mut u32, 0)
     };
     release_net_core();
     thyra_kernel::kprintln!("net core released (radio core, cluster 1), FEM in TX mode");

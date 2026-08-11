@@ -108,11 +108,11 @@
         ETH_PHY_ADDR = <0>;
         /* ETH0_CON input-select columns for this board's wiring:
          * A=0, B=1, C=2, D=3 against the pins in ETH_RX_PINS/ETH_MDIO. */
-        ETH_RXD0_SRC = <0>;     /* P2.2  = A */
-        ETH_RXD1_SRC = <0>;     /* P2.3  = A */
-        ETH_RXER_SRC = <0>;     /* P2.4  = A */
-        ETH_CLK_RMII_SRC = <2>; /* P15.8 = C */
-        ETH_CRS_DV_SRC = <2>;   /* P15.9 = C */
-        ETH_MDIO_SRC = <1>;     /* P2.0  = B */
+        ETH_RXD0_SOURCE = <0>;     /* P2.2  = A */
+        ETH_RXD1_SOURCE = <0>;     /* P2.3  = A */
+        ETH_RXER_SOURCE = <0>;     /* P2.4  = A */
+        ETH_CLK_RMII_SOURCE = <2>; /* P15.8 = C */
+        ETH_CRS_DV_SOURCE = <2>;   /* P15.9 = C */
+        ETH_MDIO_SOURCE = <1>;     /* P2.0  = B */
     };
 };

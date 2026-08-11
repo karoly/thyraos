@@ -65,7 +65,7 @@ const M4_HOLD_RESET: u32 = 1 << 0;
 const M4_ENABLE: u32 = 1 << 3;
 
 static M4_RING: thyra_drivers::ncring::NcRing =
-    unsafe { thyra_drivers::ncring::NcRing::at(board::M4_LOG_RING) };
+    unsafe { thyra_drivers::ncring::NcRing::at(board::M4_LOG_RING_ADDR) };
 
 fn m4_running() -> bool {
     let rcr = unsafe { core::ptr::read_volatile(SRC_M4RCR as *const u32) };
@@ -93,7 +93,7 @@ fn m4_start() {
         core::ptr::write_volatile((OCRAM_S + 4) as *mut u32, pc);
     }
     dcache_clean(OCRAM_S, 8);
-    dcache_invalidate(board::M4_LOG_RING, thyra_drivers::ncring::RING_SIZE);
+    dcache_invalidate(board::M4_LOG_RING_ADDR, thyra_drivers::ncring::RING_SIZE);
     unsafe {
         let rcr = core::ptr::read_volatile(SRC_M4RCR as *const u32);
         core::ptr::write_volatile(

@@ -81,12 +81,12 @@ mod glue {
         static ROUTED: AtomicBool = AtomicBool::new(false);
         if !ROUTED.swap(true, Ordering::AcqRel) {
             eth::rmii_route(&eth::RmiiSources {
-                rxd0: board::ETH_RXD0_SRC,
-                rxd1: board::ETH_RXD1_SRC,
-                rxer: board::ETH_RXER_SRC,
-                clk_rmii: board::ETH_CLK_RMII_SRC,
-                crs_dv: board::ETH_CRS_DV_SRC,
-                mdio: board::ETH_MDIO_SRC,
+                rxd0: board::ETH_RXD0_SOURCE,
+                rxd1: board::ETH_RXD1_SOURCE,
+                rxer: board::ETH_RXER_SOURCE,
+                clk_rmii: board::ETH_CLK_RMII_SOURCE,
+                crs_dv: board::ETH_CRS_DV_SOURCE,
+                mdio: board::ETH_MDIO_SOURCE,
             });
             for p in board::ETH_RX_PINS {
                 gpio::Pin::from_ref(p).into_input(false);

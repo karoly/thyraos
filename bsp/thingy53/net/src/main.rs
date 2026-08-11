@@ -14,7 +14,7 @@ use board_current as board;
 use thyra_kernel::ipc::ByteRing;
 use thyra_kernel::BootInfo;
 
-const LOG_RING: usize = board::SHARED_RING.base + board::LOG_RING_OFF;
+const LOG_RING: usize = board::SHARED_SRAM.base + board::LOG_RING_OFF;
 
 fn ring() -> &'static ByteRing {
     unsafe { ByteRing::at(LOG_RING) }
@@ -89,7 +89,7 @@ static BLE: thyra_kernel::task::Task<8192> = thyra_kernel::task::Task::new();
 const ADV_ADDR: [u8; 6] = [0x53, 0x59, 0x52, 0x48, 0x54, 0xC0];
 const DEVICE_NAME: &[u8] = b"ThyraOS-53";
 
-const BATT_MAILBOX: usize = board::SHARED_RING.base + board::BATT_MAILBOX_OFF;
+const BATT_MAILBOX: usize = board::SHARED_SRAM.base + board::BATT_MAILBOX_OFF;
 
 /// The app core publishes 0xB1 | percent | millivolts as one aligned
 /// word; a single read is coherent. None until the first sample lands.

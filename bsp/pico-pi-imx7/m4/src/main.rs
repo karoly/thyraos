@@ -2,7 +2,7 @@
 //! PICO-PI, running its own kernel instance from DDR.
 //!
 //! No UART of its own: console bytes go into the non-coherent log ring
-//! at `board::M4_LOG_RING` (this side writes uncached; the A7's pump
+//! at `board::M4_LOG_RING_ADDR` (this side writes uncached; the A7's pump
 //! invalidates and forwards). Waiting for the ring's magic is the boot
 //! handshake: the A7 zeroes the ring, copies this image into place,
 //! plants SP/PC at the boot location and releases us through the SRC.
@@ -23,7 +23,7 @@ use thyra_kernel::BootInfo;
 /// board.dts, stated once): the M4 row by its symbolic id.
 const CPU_HZ: u32 = board::CPUS[board::cpu::M4 as usize].mhz * 1_000_000;
 
-static RING: NcRing = unsafe { NcRing::at(board::M4_LOG_RING) };
+static RING: NcRing = unsafe { NcRing::at(board::M4_LOG_RING_ADDR) };
 
 fn putc(b: u8) {
     RING.push(b);

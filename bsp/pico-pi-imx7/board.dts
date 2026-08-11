@@ -76,6 +76,6 @@
         LOAD_ADDR = <0x80800000>;
         M4_IMAGE_ADDR = <0x80A00000>;
         M4_IMAGE_MAX = <0x200000>;
-        M4_LOG_RING = <0x80F00000>;
+        M4_LOG_RING_ADDR = <0x80F00000>;
     };
 };

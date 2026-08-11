@@ -42,6 +42,60 @@ feature there, `build.rs` compiles that board's `board.dts`, and every
 other crate says `use board_current as board;` without knowing which
 board it got.
 
+## The common dictionary
+
+The same fact gets the same name on every board. Before exporting
+anything from a `board.dts`, look here; if the concept exists, use its
+name, and if it does not, add it here in the same commit that first
+uses it. (This section exists because the XMC tree once exported
+`ETH_MDO` while the DISCO said `ETH_MDIO`, and `_SRC` grew next to an
+older `_SOURCE`.)
+
+**Devices** (`thyra,export` on a device node):
+
+| name | meaning |
+| --- | --- |
+| `CONSOLE` | the UART (or equivalent) the kernel console uses |
+| `ETH` | the ethernet MAC |
+| `GICD` / `GICC` / `GICR` | interrupt controller blocks (GICv2 has C, GICv3 has R) |
+| `PLIC` / `CLINT` | the RISC-V equivalents |
+
+Other device exports use the chip's block name (`RNG`, `LTDC`, `FMC`,
+`RADIO`, `SAADC`, ...): there is no invented vocabulary for blocks
+that exist on one family only.
+
+**Memory regions** (`thyra,region` exports and memory-map labels):
+
+- Memory-map labels use the vendor's own name for the block
+  (`DSRAM1`, `OCRAM`, `DRAM0`, `PSRAM1`); `FLASH` is the boot flash.
+- `<BLOCK>_SRAM` is a carve-out dedicated to one peripheral's DMA
+  (`ETH_SRAM` on the DISCO and the XMC).
+- `SHARED_SRAM` is the cross-core shared window (`SHARED_SRAM_M4`
+  where a second core sees it at a different address).
+- Offsets *within* an exported region end in `_OFF`
+  (`LOG_RING_OFF`, `APP_IPC_OFF`, `BATT_MAILBOX_OFF`, `CORE_GATE_OFF`).
+- Absolute addresses end in `_ADDR`
+  (`LOAD_ADDR`, `M4_IMAGE_ADDR`, `NET_IMAGE_ADDR`, `M4_LOG_RING_ADDR`).
+
+**Clocks** end in `_HZ`: `TIMEBASE_HZ` (the architectural counter),
+`CPU_HZ`, `PERIPH_HZ` (a boot/peripheral clock where that is the
+useful fact), `APB1_HZ`-style bus clocks.
+
+**Pins**:
+
+- A single pin export is `<BLOCK>_<SIGNAL>` with the *neutral* signal
+  role, not the vendor's dialect: `ETH_MDIO` even where the datasheet
+  says MDO; `CONSOLE_TX`/`CONSOLE_RX`.
+- Pin groups are `<BLOCK>[_<ROLE>]_PINS` (`SD_PINS`, `LTDC_PINS`,
+  `ETH_MII_PINS`, `ETH_TX_PINS`/`ETH_RX_PINS` where the two
+  directions are configured differently).
+- Chip-level input-mux selects are `<BLOCK>_<SIGNAL>_SOURCE`
+  (`CONSOLE_DX0_SOURCE`, `ETH_CRS_DV_SOURCE`).
+
+**Device facts** hang off their block: `ETH_PHY_ADDR`,
+`DAC1_OUT1_ADC1_CH`. LEDs and buttons are named by silkscreen label
+(`LED1`, `BUTTON2`), never by colour or position.
+
 ## What is not here
 
 Silicon-family drivers live in `drivers/src/<family>` (`stm32h7`, `xmc4`,
