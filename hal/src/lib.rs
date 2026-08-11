@@ -51,16 +51,32 @@ pub trait SerialRx {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BusError {
-    /// Address not acknowledged (I2C) or peer fault.
+    /// The addressed device declined: an I2C address NACK, a NOR
+    /// write-protect refusal. NOT a caller mistake or a signal error.
     Nack,
-    /// Lost arbitration / bus busy beyond patience.
+    /// The transfer completed but with an error: a CRC mismatch, lost
+    /// arbitration, an out-of-range request. The operation happened;
+    /// its result is bad. (CRC-class storage failures map here, so a
+    /// signal-integrity problem never masquerades as a timeout.)
     Bus,
-    /// Operation timed out.
+    /// The operation never completed within its patience budget: no
+    /// response at all, a dead clock, an absent device.
     Timeout,
 }
 
 /// An SPI bus in master mode (mode 0 unless the driver states otherwise).
+///
+/// Chip select is deliberately NOT part of this trait: the device
+/// layer (e.g. `spinor`) frames its own multi-part transactions with
+/// a GPIO CS, which is the only shape that works for command + payload.
 pub trait SpiBus {
+    /// Clock `max(tx.len, rx.len)` bytes: once `tx` is exhausted the
+    /// bus sends zeros, and incoming bytes are stored only while `rx`
+    /// has room (excess is clocked and dropped). This is load-bearing:
+    /// `write` sends `transfer(tx, &mut [])` (all output, RX dropped)
+    /// and a half-duplex read sends `transfer(&[], rx)` (zeros out,
+    /// all input kept). An implementation that does otherwise breaks
+    /// every device layer built on it.
     fn transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<(), BusError>;
     fn write(&mut self, tx: &[u8]) -> Result<(), BusError> {
         self.transfer(tx, &mut [])
@@ -104,18 +120,28 @@ pub trait EthDevice {
 
 /// A source of hardware random numbers.
 pub trait Rng {
-    fn next_u32(&mut self) -> u32;
-    fn fill(&mut self, buf: &mut [u8]) {
+    /// None when the generator faulted (seed error, clock fault) and
+    /// recovery did not bring it back. Never returns weak output and
+    /// never spins forever: a dead entropy source must not be able to
+    /// wedge its caller or be papered over with zeros.
+    fn next_u32(&mut self) -> Option<u32>;
+    /// Fill `buf`; false if the generator died partway (contents are
+    /// then unspecified).
+    fn fill(&mut self, buf: &mut [u8]) -> bool {
         let mut chunk = [0u8; 4];
         let mut have = 0;
         for b in buf.iter_mut() {
             if have == 0 {
-                chunk = self.next_u32().to_le_bytes();
+                match self.next_u32() {
+                    Some(v) => chunk = v.to_le_bytes(),
+                    None => return false,
+                }
                 have = 4;
             }
             *b = chunk[4 - have];
             have -= 1;
         }
+        true
     }
 }
 

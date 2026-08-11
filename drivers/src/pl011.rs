@@ -28,8 +28,15 @@ impl Pl011 {
 
     pub fn write_byte(&self, b: u8) {
         unsafe {
-            while ptr::read_volatile(self.reg(FR)) & FR_TXFF != 0 {}
-            ptr::write_volatile(self.reg(DR), b as u32);
+            // Bounded (the imx7 policy): the console must never be
+            // able to hang the whole system; a wedged FIFO drops the
+            // byte instead.
+            for _ in 0..1_000_000 {
+                if ptr::read_volatile(self.reg(FR)) & FR_TXFF == 0 {
+                    ptr::write_volatile(self.reg(DR), b as u32);
+                    return;
+                }
+            }
         }
     }
 

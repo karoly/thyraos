@@ -67,7 +67,14 @@ impl Uarths {
     /// Blocking write of one byte.
     pub fn write_byte(&self, b: u8) {
         unsafe {
-            while read_volatile(self.reg(TXDATA)) & FULL_OR_EMPTY != 0 {}
+            // Bounded (the imx7 policy): drop rather than wedge.
+            let mut spins = 0u32;
+            while read_volatile(self.reg(TXDATA)) & FULL_OR_EMPTY != 0 {
+                spins += 1;
+                if spins > 1_000_000 {
+                    return;
+                }
+            }
             write_volatile(self.reg(TXDATA), b as u32);
         }
     }

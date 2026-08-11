@@ -44,8 +44,14 @@ impl Saadc {
     fn r(&self, off: usize) -> u32 {
         unsafe { read_volatile((self.base + off) as *const u32) }
     }
+    /// Bounded event wait: a misconfigured channel must surface as a
+    /// stuck-at-zero reading, not hang the battery task forever.
     fn wait(&self, ev: usize) {
-        while self.r(ev) == 0 {}
+        for _ in 0..1_000_000 {
+            if self.r(ev) != 0 {
+                break;
+            }
+        }
         self.w(ev, 0);
     }
 
@@ -71,8 +77,12 @@ impl Saadc {
         self.w(CH0_CONFIG, 5 << 8 | 5 << 16);
         self.w(RESOLUTION, 2); // 12 bit
 
-        let result: i16 = 0;
-        self.w(RESULT_PTR, &result as *const i16 as u32);
+        // EasyDMA writes this while the hardware runs: the binding is
+        // mut and the pointer taken via addr_of_mut, or the write
+        // happens behind a shared reference (UB in the abstract
+        // machine even though the silicon does not care).
+        let mut result: i16 = 0;
+        self.w(RESULT_PTR, core::ptr::addr_of_mut!(result) as u32);
         self.w(RESULT_MAXCNT, 1);
         self.w(EVENTS_STARTED, 0);
         self.w(EVENTS_END, 0);
@@ -85,7 +95,7 @@ impl Saadc {
         self.wait(EVENTS_STOPPED);
 
         // EasyDMA wrote the result behind the compiler's back.
-        let raw = unsafe { read_volatile(&result as *const i16) };
+        let raw = unsafe { read_volatile(core::ptr::addr_of!(result)) };
         let raw = raw.max(0) as u32; // offset noise can dip below zero
         raw * 600 / 4096
     }

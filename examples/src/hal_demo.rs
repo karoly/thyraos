@@ -55,7 +55,13 @@ mod hw {
         let mut rng = thyra_drivers::stm32h7::rng::Rng::new();
         kprint!("[rng] true randomness:");
         for _ in 0..4 {
-            kprint!(" {:08x}", rng.next_u32());
+            match rng.next_u32() {
+                Some(v) => kprint!(" {v:08x}"),
+                None => {
+                    kprint!(" (generator fault)");
+                    break;
+                }
+            }
         }
         kprintln!("");
     }

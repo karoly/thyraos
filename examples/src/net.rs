@@ -32,6 +32,7 @@ mod glue {
     use thyra_drivers::stm32h7::{eth, gpio, rtc};
 
     pub use eth::board_mac;
+    pub use eth::RAM_CLAIM;
     pub type Dev = eth::Eth;
 
     /// Route the pads once and power the MAC's bus clocks; returns
@@ -68,6 +69,7 @@ mod glue {
     use thyra_drivers::xmc4::{eth, gpio};
 
     pub use eth::board_mac;
+    pub use eth::RAM_CLAIM;
     pub type Dev = eth::Eth;
 
     /// Route the ETH0_CON input muxes and the pads (port control
@@ -136,6 +138,21 @@ mod glue {
 /// The scratch refs are created exactly once, in `link_up`.
 const RX_SCRATCH: usize = board::ETH_SRAM.base + 0x8000;
 const TX_SCRATCH: usize = board::ETH_SRAM.base + 0x8700;
+const NETD_STACK_OFF: usize = 0xA000;
+
+// The platform carve-out starts where the driver's claim ends: if a
+// future RX_COUNT/BUF_LEN bump grows the driver's DMA region past
+// 0x8000, these scratch buffers would silently overlap live DMA
+// memory. Pin it at compile time instead of by comment agreement.
+const _: () = assert!(
+    RX_SCRATCH - board::ETH_SRAM.base >= glue::RAM_CLAIM,
+    "ETH_SRAM: platform scratch overlaps the driver's DMA claim"
+);
+const _: () = assert!(
+    board::ETH_SRAM.base + NETD_STACK_OFF + NETD_STACK_LEN
+        <= board::ETH_SRAM.base + board::ETH_SRAM.len,
+    "ETH_SRAM: netd stack runs past the region"
+);
 
 static NET: Mutex<Option<Netif<glue::Dev>>> = Mutex::new(None);
 
@@ -183,7 +200,7 @@ fn link_up() -> Result<(), &'static str> {
 /// netd's stack, also inside ETH_SRAM: DTCM has no 8 KiB to spare (a
 /// `Task<8192>` static was the difference between linking and
 /// "section '.bss' will not fit in region 'DTCM'").
-const NETD_STACK: usize = board::ETH_SRAM.base + 0xA000;
+const NETD_STACK: usize = board::ETH_SRAM.base + NETD_STACK_OFF;
 const NETD_STACK_LEN: usize = 8192;
 
 /// Spawn the attendant on first bring-up; before `net` runs there is

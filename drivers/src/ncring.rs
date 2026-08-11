@@ -105,6 +105,11 @@ impl NcRing {
         unsafe {
             write_volatile((self.base + DATA_OFF + head % DATA_LEN) as *mut u8, b);
         }
+        // The byte must be visible before the index says it exists
+        // (rtt.rs fences the same pattern); on the in-order M4 with
+        // uncached memory this is free, on anything with a write
+        // buffer it is the difference between a log and garbage.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         self.w32(HEAD_OFF, (head + 1) as u32);
     }
 }

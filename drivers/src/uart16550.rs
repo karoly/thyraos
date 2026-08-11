@@ -36,8 +36,14 @@ impl Uart16550 {
 
     pub fn write_byte(&self, b: u8) {
         unsafe {
-            while ptr::read_volatile(self.reg(LSR)) & LSR_THRE == 0 {}
-            ptr::write_volatile(self.reg(THR), b);
+            // Bounded (the imx7 policy): a wedged FIFO drops the byte
+            // rather than hanging the system behind the console.
+            for _ in 0..1_000_000 {
+                if ptr::read_volatile(self.reg(LSR)) & LSR_THRE != 0 {
+                    ptr::write_volatile(self.reg(THR), b);
+                    return;
+                }
+            }
         }
     }
 

@@ -118,8 +118,17 @@ impl I2c {
     }
 }
 
+/// NBYTES is one byte in CR2; a longer transfer would set the RELOAD
+/// bit and silently corrupt the setup. This driver has no reload
+/// state machine, so it rejects rather than misbehave (the ft5336,
+/// its only user, moves 4 bytes at a time).
+const NBYTES_MAX: usize = 255;
+
 impl I2cBus for I2c {
     fn write(&mut self, addr: u8, bytes: &[u8]) -> Result<(), BusError> {
+        if bytes.len() > NBYTES_MAX {
+            return Err(BusError::Bus);
+        }
         self.start(addr, bytes.len(), false, true);
         for &b in bytes {
             if self.wait(ISR_TXIS).is_err() {
@@ -131,6 +140,9 @@ impl I2cBus for I2c {
     }
 
     fn read(&mut self, addr: u8, buf: &mut [u8]) -> Result<(), BusError> {
+        if buf.len() > NBYTES_MAX {
+            return Err(BusError::Bus);
+        }
         self.start(addr, buf.len(), true, true);
         for b in buf.iter_mut() {
             if self.wait(ISR_RXNE).is_err() {
@@ -142,6 +154,9 @@ impl I2cBus for I2c {
     }
 
     fn write_read(&mut self, addr: u8, bytes: &[u8], buf: &mut [u8]) -> Result<(), BusError> {
+        if bytes.len() > NBYTES_MAX || buf.len() > NBYTES_MAX {
+            return Err(BusError::Bus);
+        }
         self.start(addr, bytes.len(), false, false); // no autoend: repeated start
         for &b in bytes {
             if let Err(e) = self.wait(ISR_TXIS) {

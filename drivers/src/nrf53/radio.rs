@@ -119,7 +119,13 @@ impl Radio {
         unsafe {
             write_volatile((clock.base + EVENTS_HFCLKSTARTED) as *mut u32, 0);
             write_volatile((clock.base + TASKS_HFCLKSTART) as *mut u32, 1);
-            while read_volatile((clock.base + EVENTS_HFCLKSTARTED) as *const u32) == 0 {}
+            // Bounded: a dead crystal shows up as a radio that never
+            // receives, not a boot that never finishes.
+            for _ in 0..1_000_000 {
+                if read_volatile((clock.base + EVENTS_HFCLKSTARTED) as *const u32) != 0 {
+                    break;
+                }
+            }
         }
         let pin = |p: Option<thyra_hal::dt::PinRef>| match p {
             Some(p) => (if p.port == 0 { NET_P0 } else { NET_P1 }, 1u32 << p.pin),

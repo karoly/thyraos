@@ -116,7 +116,7 @@ impl<B: SpiBus, CS: OutputPin> SpiNor<B, CS> {
     pub fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError> {
         let addr = lba as usize * 512;
         if addr + 512 > self.size {
-            return Err(BusError::Nack);
+            return Err(BusError::Bus); // caller range error, not a device NAK
         }
         self.read(addr, buf)
     }
@@ -135,7 +135,7 @@ impl<B: SpiBus, CS: OutputPin> SpiNor<B, CS> {
     ) -> Result<(), BusError> {
         let addr = lba as usize * 512;
         if addr + 512 > self.size {
-            return Err(BusError::Nack);
+            return Err(BusError::Bus); // caller range error, not a device NAK
         }
         let mut old = [0u8; 512];
         self.read(addr, &mut old)?;

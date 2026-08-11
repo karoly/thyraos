@@ -67,7 +67,13 @@ pub fn micros_init(module_clock_hz: u32) {
     HIGH.store(0, Ordering::Relaxed);
 }
 
-/// Microseconds since [`micros_init`], extended to 32 bits in software.
+/// Microseconds since [`micros_init`], extended to 32 bits in
+/// software. NOT safe to call concurrently: the swap-then-conditional-
+/// increment is three separate atomics, so two racing callers around a
+/// 16-bit wrap can double-count or read a torn extension (a 65 ms
+/// jump). Today's callers are single-threaded shell commands; a timer
+/// service shared across threads would need a lock or a 32-bit-capture
+/// scheme.
 pub fn micros() -> u32 {
     let now = (unsafe { read_volatile(TIMER as *const u32) } & 0xFFFF) as u32;
     let last = LAST.swap(now, Ordering::Relaxed);

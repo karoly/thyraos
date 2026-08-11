@@ -328,13 +328,23 @@ unsafe fn write_unaligned_word(base: *mut u32, index: usize, value: u32) {
     (base as *mut u8).add(index * 4).cast::<u32>().write_unaligned(value)
 }
 
+/// The hal vocabulary: Timeout = never completed, Bus = completed
+/// with an error (CRC and friends: the signal-integrity class this
+/// board once cost hours to, which must not surface as "timeout").
+fn bus_err(e: Error) -> thyra_hal::BusError {
+    match e {
+        Error::Timeout => thyra_hal::BusError::Timeout,
+        _ => thyra_hal::BusError::Bus,
+    }
+}
+
 impl thyra_hal::BlockDevice for Emmc {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
-        Emmc::read_block(self, lba, buf).map_err(|_| thyra_hal::BusError::Timeout)
+        Emmc::read_block(self, lba, buf).map_err(bus_err)
     }
 
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
-        Emmc::write_block(self, lba, buf).map_err(|_| thyra_hal::BusError::Timeout)
+        Emmc::write_block(self, lba, buf).map_err(bus_err)
     }
 }
 
