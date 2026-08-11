@@ -46,11 +46,17 @@ shell walks the section. `help` lists everything present in the image.
 ## The path tree (examples shell)
 
 Devices and filesystems present as a tree: `ls`, `cat`, `cd`, `pwd`,
-`fsum` (FNV-1a checksum), `mount`/`umount`.
+`fsum` (FNV-1a checksum), `mount`/`umount`, and the Unix file family
+`cp`, `mv`, `rm`, `mkdir`, `rmdir`, `df` (FAT write support lives in
+`thyra-fs`; `mv` renames in place on one volume and copies+deletes
+across volumes). `mkfs <dev> yes` is a pure formatter sized to the
+device; a fresh volume starts empty and is populated with `cp`.
 
 - `/dev`: registered devices (block, console, rng) with one-line info.
 - `/dt`: the firmware-passed device tree; `cat` prints properties.
 - `/mnt/<vol>`: mounted FAT16/32 volumes.
+- `/rom`: files built into the image (the demo apps), the seed corn
+  for `cp` onto a freshly formatted volume; they also run directly.
 
 **Programs on disk are commands**: an unrecognized word resolves
 against the current directory under `/mnt`; a TAP2 app image found there is

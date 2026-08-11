@@ -57,6 +57,13 @@ codegen-units = 1
 [profile.dev.package.thyra-gui]
 opt-level = 2
 
+# The filesystem's write paths stack sector buffers through deep call
+# chains; at opt-level 0 the un-inlined, move-happy frames ran a single
+# `cp` to a 16 KiB stack high-water mark (measured via `ps` on the
+# XMC4700). Optimized, the same copy stays in low single-digit KiB.
+[profile.dev.package.thyra-fs]
+opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1

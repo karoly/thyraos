@@ -71,6 +71,15 @@
         reg = <0x24070000 0x10000>;
         thyra,export = "ETH_SRAM";
     };
+    /* AXI home for the GUI's ~50 KiB glyph cache: DTCM could not
+     * afford it once the kernel shell stack grew for the filesystem
+     * write paths. Below ETH_SRAM, above dmatest's transient scratch
+     * (first 128 KiB of AXI). */
+    gui-sram {
+        compatible = "thyra,region";
+        reg = <0x24020000 0x10000>;
+        thyra,export = "GUI_SRAM";
+    };
 
     /* True random number generator. */
     rng@48021800 {

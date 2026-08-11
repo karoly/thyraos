@@ -173,6 +173,14 @@ impl Emmc {
         self.read_transfer(8, 0, buf)
     }
 
+    /// Capacity in 512-byte blocks (EXT_CSD's SEC_COUNT, bytes
+    /// 212..216, little-endian per JESD84).
+    pub fn capacity_blocks(&mut self) -> Result<u32, Error> {
+        let mut ext = [0u8; 512];
+        self.read_ext_csd(&mut ext)?;
+        Ok(u32::from_le_bytes([ext[212], ext[213], ext[214], ext[215]]))
+    }
+
     /// One 512-byte data block. `lba` is a block number in sector mode
     /// (any modern eMMC), a byte address otherwise.
     pub fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), Error> {

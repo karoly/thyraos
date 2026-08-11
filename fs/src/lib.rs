@@ -12,6 +12,9 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod mkfs;
+mod write;
+
+pub use write::FileWriter;
 
 use thyra_hal::{BlockDevice, BusError};
 
@@ -27,6 +30,10 @@ pub enum FsError {
     IsADirectory,
     /// A cluster chain pointed outside the volume (corrupt FAT).
     Corrupt,
+    /// No free cluster, or no room left in a fixed-size directory.
+    Full,
+    /// A directory being removed still holds entries.
+    NotEmpty,
 }
 
 impl From<BusError> for FsError {
@@ -92,6 +99,12 @@ pub struct Volume<D: BlockDevice> {
     root: Dir,
     total_clusters: u32,
     label: [u8; 11],
+    /// For updating every FAT copy on writes.
+    num_fats: u32,
+    fat_size: u32,
+    /// Where the free-cluster scan resumes (avoids rescanning the
+    /// low FAT on every allocation of a growing file).
+    alloc_hint: u32,
 }
 
 fn u16le(b: &[u8], off: usize) -> u16 {
@@ -187,6 +200,9 @@ impl<D: BlockDevice> Volume<D> {
             root,
             total_clusters,
             label,
+            num_fats,
+            fat_size,
+            alloc_hint: 2,
         })
     }
 

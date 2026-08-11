@@ -93,19 +93,33 @@ command!("ps", "thread table (all reachable cores)", |_| {
         }
     }
     let smp = sched::core_count() > 1;
-    kprintln!("  id name                 state     prio{}", if smp { "  core" } else { "" });
+    kprintln!(
+        "  id name                 state     prio  stack{}",
+        if smp { "  core" } else { "" }
+    );
     sched::threads(|id, name, state, prio, base| {
         let core = match (smp, sched::thread_core(id)) {
             (false, _) => cell(format_args!("")),
             (true, Some(c)) => cell(format_args!("  c{c}")),
             (true, None) => cell(format_args!("  -")),
         };
+        // High-water mark: how deep this stack has EVER been.
+        let stack = match sched::stack_usage(id) {
+            Some((used, total)) => cell(format_args!("{used}/{total}")),
+            None => cell(format_args!("-")),
+        };
         if prio == base {
-            kprintln!("  {:>2} {name:<20} {state:<9} {prio}{}", id.index(), core.as_str());
+            kprintln!(
+                "  {:>2} {name:<20} {state:<9} {prio:<4}  {:<12}{}",
+                id.index(),
+                stack.as_str(),
+                core.as_str()
+            );
         } else {
             kprintln!(
-                "  {:>2} {name:<20} {state:<9} {prio} (base {base}){}",
+                "  {:>2} {name:<20} {state:<9} {prio} (base {base})  {:<12}{}",
                 id.index(),
+                stack.as_str(),
                 core.as_str()
             );
         }
@@ -793,7 +807,13 @@ fn shell_main(_: usize) {
 }
 
 // Self-register the shell task on the console-owning core.
-static SHELL_TASK: Task<8192> = Task::new();
+// 24 KiB. The filesystem write paths (cp's copy loop over create,
+// entry search and alias scan) are deep call chains of generic code,
+// monomorphized into the (unoptimized) image at debug opt-level:
+// measured on the XMC4700, one cp ran the high-water mark to 16.3 KiB
+// and 8 KiB overflowed into the guard immediately. Debug builds are
+// what every bench board runs, so the stack pays for them.
+static SHELL_TASK: Task<24576> = Task::new();
 
 fn spawn_hook(core: CoreId, cluster: ClusterId) {
     if Placement::core(0).matches(core, cluster) {

@@ -32,6 +32,9 @@ impl Class {
 pub struct BlockOps {
     pub read: fn(lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError>,
     pub write: fn(lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError>,
+    /// Capacity in 512-byte blocks; 0 when the device cannot say
+    /// (formatting tools refuse rather than guess).
+    pub blocks: fn() -> u32,
 }
 
 pub struct Device {

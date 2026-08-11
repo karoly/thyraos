@@ -372,10 +372,15 @@ fn ps_all() {
         });
         return;
     }
-    kprintln!("  core id name                 state     prio");
+    kprintln!("  core id name                 state     prio  stack");
     let here = task::current_core();
     sched::threads(|id, name, state, prio, base| {
-        kprintln!("  c{here}  {:>2} {name:<20} {state:<9} {prio} (base {base})", id.index());
+        // High-water mark: how deep this stack has EVER been.
+        let (used, total) = thyra_kernel::sched::stack_usage(id).unwrap_or((0, 0));
+        kprintln!(
+            "  c{here}  {:>2} {name:<20} {state:<9} {prio} (base {base})  {used}/{total}",
+            id.index()
+        );
     });
     if ipc::shared_region().is_none() || task::current_core().0 != 0 {
         return; // single kernel, or already ON the remote core
@@ -756,6 +761,16 @@ fn print_prop(data: &[u8]) {
 static HELLO_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
 static TOP_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP_TOP"));
 
+/// The image's built-in files, served read-only under `/rom`: how a
+/// freshly formatted volume gets its first content (`cp /rom/hello
+/// /mnt/...`) now that mkfs formats and nothing more.
+static ROM_FILES: &[(&str, &[u8])] = &[("hello", HELLO_TAPP), ("top", TOP_TAPP)];
+
+fn rom_file(path: &str) -> Option<&'static [u8]> {
+    let name = path.strip_prefix("/rom/")?;
+    ROM_FILES.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
+}
+
 
 /// The command fallback: an unrecognized word is looked up on the
 /// mounted volumes and, if it is a TAP2 app image, executed: programs on
@@ -778,6 +793,32 @@ fn exec_fallback(line: &str) -> bool {
     let explicit = word.contains('/');
     let Some(resolved) = resolve(word) else { return false };
     let path = resolved.as_str();
+    if let Some(data) = rom_file(path) {
+        // A built-in app runs straight from the image, no volume needed.
+        let mut ld = thyra_kernel::loader::Loader::new();
+        let name_full = path.rsplit('/').next().unwrap_or("app");
+        if let Err(e) = ld.feed(data) {
+            kprintln!("{word}: not runnable ({e:?})");
+            return true;
+        }
+        let daemon = ld.is_daemon();
+        return match ld.finish(name_full, 2) {
+            Ok(tid) => {
+                if daemon || background {
+                    sched::sleep_ms(200);
+                    kprintln!("{name_full}: running in the background, thread {}", tid.index());
+                } else {
+                    sched::join(tid);
+                    thyra_kernel::loader::reap();
+                }
+                true
+            }
+            Err(e) => {
+                kprintln!("{word}: {e:?}");
+                true
+            }
+        };
+    }
     if !path.starts_with("/mnt/") {
         return false;
     }
@@ -1185,7 +1226,8 @@ fn resolve(arg: &str) -> Option<Cwd> {
 /// node, a mounted volume's directory.)
 fn check_dir(path: &str) -> Result<(), &'static str> {
     match path {
-        "/" | "/dev" | "/dt" | "/mnt" => Ok(()),
+        "/" | "/dev" | "/dt" | "/mnt" | "/rom" => Ok(()),
+        p if p.starts_with("/rom/") => Err("not a directory"),
         p if p.starts_with("/dev/") => Err("not a directory"),
         p if p.starts_with("/dt/") => {
             let fdt = fdt().ok_or("no device tree on this kernel")?;
@@ -1346,14 +1388,14 @@ thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>
             let len = dev.name.len().min(12);
             name[..len].copy_from_slice(&dev.name.as_bytes()[..len]);
             kprintln!(
-                "mounted {} '{}' at /mnt/{} ({} KiB clusters)",
+                "mounted {} '{}' at /mnt/{} ({} clusters)",
                 match vol.kind() {
                     thyra_fs::FatKind::Fat16 => "FAT16",
                     thyra_fs::FatKind::Fat32 => "FAT32",
                 },
                 vol.label(),
                 dev.name,
-                vol.cluster_bytes() / 1024
+                fmt_size(vol.cluster_bytes() as u64)
             );
             *slot = Some(MountEntry { name, name_len: len, vol });
         }
@@ -1372,7 +1414,7 @@ thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     }
 });
 
-thyra_kernel::command!("mkfs", "mkfs <dev> yes: write the demo FAT16 volume (DESTROYS <dev>)", |args| {
+thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT16 volume (DESTROYS it)", |args| {
     // The target is always named: a board with an SD slot AND a NOR
     // flash must never guess which one dies. Write policy stays with
     // the device: a read-only registration (the XMC's sd0) refuses the
@@ -1390,16 +1432,280 @@ thyra_kernel::command!("mkfs", "mkfs <dev> yes: write the demo FAT16 volume (DES
     if confirm != Some("yes") {
         return kprintln!("this overwrites {} entirely. `mkfs {} yes` if you mean it", dev.name, dev.name);
     }
+    let blocks = (ops.blocks)();
+    if blocks == 0 {
+        return kprintln!("mkfs {}: device will not state its size", dev.name);
+    }
     unmount_all(); // a stale mount would read the old world
-    match thyra_fs::mkfs::mkfs_demo_with(
-        &mut RegistryDisk(ops),
-        &[(b"HELLO      ", HELLO_TAPP), (b"TOP        ", TOP_TAPP)],
-    ) {
+    match thyra_fs::mkfs::mkfs(&mut RegistryDisk(ops), blocks) {
         Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
         Ok(()) => kprintln!(
-            "FAT16 demo volume on {} (apps: hello, top); `mount {}` to use it",
-            dev.name, dev.name
+            "empty FAT16 volume on {} ({} blocks); `mount {}`, then `cp /rom/...` to populate",
+            dev.name, blocks, dev.name
         ),
+    }
+});
+
+/// Human sizes the way `df -h` writes them: one decimal below 10.
+/// Renders through `f.pad` so `{:>6}`-style column widths hold.
+fn fmt_size(bytes: u64) -> impl core::fmt::Display {
+    struct H(u64);
+    impl core::fmt::Display for H {
+        fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            let (val, unit) = match self.0 {
+                b if b >= 1 << 30 => (b * 10 >> 30, "G"),
+                b if b >= 1 << 20 => (b * 10 >> 20, "M"),
+                b if b >= 1 << 10 => (b * 10 >> 10, "K"),
+                b => (b * 10, "B"),
+            };
+            let mut buf = [0u8; 12];
+            let mut c = crate::shell::SmallCell { buf: &mut buf, len: 0 };
+            use core::fmt::Write;
+            if val < 100 {
+                let _ = write!(c, "{}.{}{}", val / 10, val % 10, unit);
+            } else {
+                let _ = write!(c, "{}{}", val / 10, unit);
+            }
+            let len = c.len;
+            f.pad(core::str::from_utf8(&buf[..len]).unwrap_or("?"))
+        }
+    }
+    H(bytes)
+}
+
+/// Borrowed write-into-buffer helper for padded custom Display impls.
+struct SmallCell<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for SmallCell<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for &b in s.as_bytes() {
+            if self.len < self.buf.len() {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+thyra_kernel::command!("df", "df: free space on every mounted volume", |_| {
+    let mut table = MOUNT_TABLE.lock();
+    let (mut n, mut tsize, mut tused) = (0u32, 0u64, 0u64);
+    kprintln!("{:<10} {:>6} {:>6} {:>6} {:>4}  mounted on", "volume", "size", "used", "avail", "use%");
+    for e in table.iter_mut().flatten() {
+        let cb = e.vol.cluster_bytes() as u64;
+        let total = e.vol.total_data_clusters() as u64 * cb;
+        let free = match e.vol.free_clusters() {
+            Ok(f) => f as u64 * cb,
+            Err(err) => return kprintln!("df: {}: {err:?}", e.name()),
+        };
+        let used = total - free;
+        let pct = if total > 0 { used * 100 / total } else { 0 };
+        kprintln!(
+            "{:<10} {:>6} {:>6} {:>6} {:>3}%  /mnt/{}",
+            e.name(),
+            fmt_size(total),
+            fmt_size(used),
+            fmt_size(free),
+            pct,
+            e.name(),
+        );
+        n += 1;
+        tsize += total;
+        tused += used;
+    }
+    if n == 0 {
+        kprintln!("(nothing mounted; try `mount`)");
+    } else if n > 1 {
+        kprintln!(
+            "{:<10} {:>6} {:>6} {:>6} {:>3}%",
+            "total",
+            fmt_size(tsize),
+            fmt_size(tused),
+            fmt_size(tsize - tused),
+            if tsize > 0 { tused * 100 / tsize } else { 0 },
+        );
+    }
+});
+
+/// Volume name + inner path of an `/mnt/...` path.
+fn mnt_split(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix("/mnt/")?;
+    Some(match rest.split_once('/') {
+        Some((n, i)) => (n, i),
+        None => (rest, ""),
+    })
+}
+
+/// Copy `src` (an `/mnt` file or a `/rom` built-in) to `dst` under
+/// `/mnt`. A `dst` naming an existing directory receives the file
+/// under its source name, like Unix cp.
+fn do_cp(src: &str, dst: &str) -> Result<u32, &'static str> {
+    // Resolve "into a directory" up front: append the source's base
+    // name when dst is a directory (or a volume root).
+    let mut joined = [0u8; PATH_MAX];
+    let mut jlen = 0usize;
+    let dst_is_dir = with_volume(dst, |vol, inner| {
+        inner.is_empty() || matches!(vol.list(inner, |_| ()), Ok(()))
+    })
+    .unwrap_or(false);
+    let dst = if dst_is_dir {
+        let base = src.rsplit('/').next().unwrap_or("");
+        for part in [dst, "/", base] {
+            if jlen + part.len() > PATH_MAX {
+                return Err("path too long");
+            }
+            joined[jlen..jlen + part.len()].copy_from_slice(part.as_bytes());
+            jlen += part.len();
+        }
+        core::str::from_utf8(&joined[..jlen]).map_err(|_| "bad path")?
+    } else {
+        dst
+    };
+    let (dname, dinner) = mnt_split(dst).ok_or("destination must be under /mnt")?;
+
+    if let Some(rom) = rom_file(src) {
+        let mut table = MOUNT_TABLE.lock();
+        let e = table
+            .iter_mut()
+            .flatten()
+            .find(|e| e.name() == dname)
+            .ok_or("no such mount (try `mount`)")?;
+        let mut w = e.vol.create(dinner).map_err(copy_err)?;
+        w.write(&mut e.vol, rom).map_err(copy_err)?;
+        return w.finish(&mut e.vol).map_err(copy_err);
+    }
+
+    let (sname, sinner) = mnt_split(src).ok_or("source must be under /mnt or /rom")?;
+    let mut table = MOUNT_TABLE.lock();
+    if sname == dname {
+        let e = table
+            .iter_mut()
+            .flatten()
+            .find(|e| e.name() == sname)
+            .ok_or("no such mount (try `mount`)")?;
+        if sinner.eq_ignore_ascii_case(dinner) {
+            return Err("source and destination are the same file");
+        }
+        return e.vol.copy(sinner, dinner).map_err(copy_err);
+    }
+    // Different volumes: split the (two-slot) mount table so both
+    // sides are borrowed at once, and stream reader into writer.
+    let (a, b) = table.split_at_mut(1);
+    let (se, de) = match (a[0].as_mut(), b[0].as_mut()) {
+        (Some(x), Some(y)) if x.name() == sname && y.name() == dname => (x, y),
+        (Some(x), Some(y)) if y.name() == sname && x.name() == dname => (y, x),
+        _ => return Err("both volumes must be mounted"),
+    };
+    let mut w = de.vol.create(dinner).map_err(copy_err)?;
+    let mut werr = None;
+    se.vol
+        .read_with(sinner, |chunk| match w.write(&mut de.vol, chunk) {
+            Ok(()) => true,
+            Err(e) => {
+                werr = Some(e);
+                false
+            }
+        })
+        .map_err(copy_err)?;
+    if let Some(e) = werr {
+        return Err(copy_err(e));
+    }
+    w.finish(&mut de.vol).map_err(copy_err)
+}
+
+fn copy_err(e: thyra_fs::FsError) -> &'static str {
+    match e {
+        thyra_fs::FsError::NotFound => "no such file",
+        thyra_fs::FsError::IsADirectory => "is a directory",
+        thyra_fs::FsError::NotADirectory => "not a directory",
+        thyra_fs::FsError::Full => "no space left",
+        thyra_fs::FsError::NotEmpty => "directory not empty",
+        _ => "filesystem error",
+    }
+}
+
+thyra_kernel::command!("cp", "cp <src> <dst>: copy a file (/rom or /mnt to /mnt)", |args| {
+    let mut w = args.split_whitespace();
+    let (Some(s), Some(d), None) = (w.next(), w.next(), w.next()) else {
+        return kprintln!("usage: cp <src> <dst>");
+    };
+    let (Some(src), Some(dst)) = (resolve(s), resolve(d)) else {
+        return kprintln!("cp: path too long");
+    };
+    match do_cp(src.as_str(), dst.as_str()) {
+        Err(e) => kprintln!("cp: {e}"),
+        Ok(bytes) => kprintln!("{bytes} bytes copied"),
+    }
+});
+
+thyra_kernel::command!("mv", "mv <src> <dst>: move or rename a file", |args| {
+    let mut w = args.split_whitespace();
+    let (Some(s), Some(d), None) = (w.next(), w.next(), w.next()) else {
+        return kprintln!("usage: mv <src> <dst>");
+    };
+    let (Some(src), Some(dst)) = (resolve(s), resolve(d)) else {
+        return kprintln!("mv: path too long");
+    };
+    let (src, dst) = (src.as_str(), dst.as_str());
+    let (Some((sname, sinner)), Some((dname, _))) = (mnt_split(src), mnt_split(dst)) else {
+        return kprintln!("mv: both paths must be under /mnt");
+    };
+    let _ = sinner;
+    if sname == dname {
+        // Same volume: a rename, no data movement.
+        let din = mnt_split(dst).map(|(_, i)| i).unwrap_or("");
+        return match with_volume(src, |vol, sin| vol.rename(sin, din)) {
+            Err(msg) => kprintln!("mv: {msg}"),
+            Ok(Err(e)) => kprintln!("mv: {}", copy_err(e)),
+            Ok(Ok(())) => {}
+        };
+    }
+    // Cross-volume: copy, then delete the source.
+    match do_cp(src, dst) {
+        Err(e) => kprintln!("mv: {e}"),
+        Ok(_) => match with_volume(src, |vol, inner| vol.remove(inner)) {
+            Err(msg) => kprintln!("mv: copied, but: {msg}"),
+            Ok(Err(e)) => kprintln!("mv: copied, but: {}", copy_err(e)),
+            Ok(Ok(())) => {}
+        },
+    }
+});
+
+thyra_kernel::command!("rm", "rm <file>: delete a file", |args| {
+    let Some(p) = resolve(args.trim()) else {
+        return kprintln!("rm: path too long");
+    };
+    match with_volume(p.as_str(), |vol, inner| vol.remove(inner)) {
+        Err(msg) => kprintln!("rm: {msg}"),
+        Ok(Err(thyra_fs::FsError::IsADirectory)) => kprintln!("rm: is a directory (try rmdir)"),
+        Ok(Err(e)) => kprintln!("rm: {}", copy_err(e)),
+        Ok(Ok(())) => {}
+    }
+});
+
+thyra_kernel::command!("mkdir", "mkdir <dir>: create a directory", |args| {
+    let Some(p) = resolve(args.trim()) else {
+        return kprintln!("mkdir: path too long");
+    };
+    match with_volume(p.as_str(), |vol, inner| vol.mkdir(inner)) {
+        Err(msg) => kprintln!("mkdir: {msg}"),
+        Ok(Err(e)) => kprintln!("mkdir: {}", copy_err(e)),
+        Ok(Ok(())) => {}
+    }
+});
+
+thyra_kernel::command!("rmdir", "rmdir <dir>: remove an empty directory", |args| {
+    let Some(p) = resolve(args.trim()) else {
+        return kprintln!("rmdir: path too long");
+    };
+    match with_volume(p.as_str(), |vol, inner| vol.rmdir(inner)) {
+        Err(msg) => kprintln!("rmdir: {msg}"),
+        Ok(Err(e)) => kprintln!("rmdir: {}", copy_err(e)),
+        Ok(Ok(())) => {}
     }
 });
 
@@ -1413,6 +1719,12 @@ thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args|
             kprintln!("  dev/");
             kprintln!("  dt/");
             kprintln!("  mnt/");
+            kprintln!("  rom/");
+        }
+        "/rom" => {
+            for (name, data) in ROM_FILES {
+                kprintln!("  {:>9}  {}", data.len(), name);
+            }
         }
         "/dev" => {
             let mut n = 0;
@@ -1455,7 +1767,7 @@ thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args|
                 Ok(Ok(())) => {}
             }
         }
-        _ => kprintln!("ls: no such path (try /, /dev, /dt, /mnt)"),
+        _ => kprintln!("ls: no such path (try /, /dev, /dt, /mnt, /rom)"),
     }
 });
 
@@ -1471,6 +1783,15 @@ thyra_kernel::command!("cat", "cat <path>: a file, a device, a tree node", |args
         return match thyra_kernel::dev::by_name(name.trim_end_matches('/')) {
             Some(d) => kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info),
             None => kprintln!("cat: no such device"),
+        };
+    }
+    if path.starts_with("/rom/") {
+        return match rom_file(path) {
+            Some(data) => {
+                print_bytes(&data[..data.len().min(4096)]);
+                kprintln!("");
+            }
+            None => kprintln!("cat: no such built-in (see `ls /rom`)"),
         };
     }
     if let Some(node) = path.strip_prefix("/dt") {
@@ -1513,6 +1834,17 @@ thyra_kernel::command!("fsum", "fsum <file>: FNV-1a checksum (under /mnt)", |arg
     let path = resolved.as_str();
     let mut hash: u32 = 0x811C_9DC5;
     let mut bytes = 0usize;
+    if path.starts_with("/rom/") {
+        return match rom_file(path) {
+            Some(data) => {
+                for &b in data {
+                    hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
+                }
+                kprintln!("fnv1a {hash:#010x}, {} bytes", data.len());
+            }
+            None => kprintln!("fsum: no such built-in (see `ls /rom`)"),
+        };
+    }
     match with_volume(path, |vol, inner| {
         vol.read_with(inner, |chunk| {
             for &b in chunk {
@@ -1649,8 +1981,12 @@ mod xmc_hw {
         Err(thyra_hal::BusError::Nack)
     }
 
+    fn sd_blocks() -> u32 {
+        sd_op(|c| Ok(c.capacity_blocks())).unwrap_or(0)
+    }
+
     static SD_OPS: thyra_kernel::dev::BlockOps =
-        thyra_kernel::dev::BlockOps { read: sd_read, write: sd_write };
+        thyra_kernel::dev::BlockOps { read: sd_read, write: sd_write, blocks: sd_blocks };
     static SD_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
         name: "sd0",
         class: thyra_kernel::dev::Class::Block,
@@ -1786,8 +2122,15 @@ mod xmc_hw {
         })
     }
 
-    static QFLASH_OPS: thyra_kernel::dev::BlockOps =
-        thyra_kernel::dev::BlockOps { read: qflash_read, write: qflash_write };
+    fn qflash_blocks() -> u32 {
+        qflash_op(|q| Ok(q.nor.blocks())).unwrap_or(0)
+    }
+
+    static QFLASH_OPS: thyra_kernel::dev::BlockOps = thyra_kernel::dev::BlockOps {
+        read: qflash_read,
+        write: qflash_write,
+        blocks: qflash_blocks,
+    };
     static QFLASH_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
         name: "flash0",
         class: thyra_kernel::dev::Class::Block,
@@ -2400,8 +2743,15 @@ mod hw {
         emmc_op(|m| m.write_block(lba, buf))
     }
 
-    static EMMC_OPS: thyra_kernel::dev::BlockOps =
-        thyra_kernel::dev::BlockOps { read: emmc_read, write: emmc_write };
+    fn emmc_blocks() -> u32 {
+        emmc_op(|m| m.capacity_blocks()).unwrap_or(0)
+    }
+
+    static EMMC_OPS: thyra_kernel::dev::BlockOps = thyra_kernel::dev::BlockOps {
+        read: emmc_read,
+        write: emmc_write,
+        blocks: emmc_blocks,
+    };
     static EMMC_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
         name: "emmc0",
         class: thyra_kernel::dev::Class::Block,
@@ -2556,8 +2906,13 @@ mod hw {
         /// IBM Plex Sans Regular (OFL 1.1; see NOTICE and
         /// gui/assets/OFL.txt). 200 KB of flash buys real typography.
         static PLEX: &[u8] = include_bytes!("../../gui/assets/IBMPlexSans-Regular.ttf");
-        /// The glyph cache is ~50 KB, so it lives here, not on a stack.
-        static RENDERER: Mutex<TextRenderer> = Mutex::new(TextRenderer::new());
+        /// The glyph cache's pristine image, kept in flash; the live
+        /// copy works out of GUI_SRAM (AXI): too big for a stack, and
+        /// DTCM could no longer afford it as a static once the shell
+        /// stack grew for the filesystem write paths.
+        static RENDERER_INIT: TextRenderer = TextRenderer::new();
+        const _: () = assert!(core::mem::size_of::<TextRenderer>() <= 0x10000);
+        static SEEDED: AtomicBool = AtomicBool::new(false);
 
         let Some(front) = lcd_up() else {
             return kprintln!("gui: display init failed");
@@ -2580,7 +2935,17 @@ mod hw {
         const CARBON_TEAL: Color = Color::rgb(0x00, 0x5D, 0x5D);
         const CARBON_MAGENTA: Color = Color::rgb(0xEE, 0x53, 0x96);
         let mut state = ui::UiState::new();
-        let mut renderer = RENDERER.lock();
+        // SAFETY: GUI_SRAM is this renderer's dedicated region (board
+        // tree), referenced nowhere else; the shell runs commands one
+        // at a time. Seeded by a flash-to-AXI copy, never through the
+        // stack (the value is ~50 KiB).
+        let renderer = unsafe {
+            let p = board::GUI_SRAM.base as *mut TextRenderer;
+            if !SEEDED.swap(true, Ordering::AcqRel) {
+                core::ptr::copy_nonoverlapping(&RENDERER_INIT, p, 1);
+            }
+            &mut *p
+        };
         let mut pts = [ft5336::Point::default(); ft5336::MAX_TOUCH];
         let mut taps = 0u32;
         let mut tb: TextBox<20> = TextBox::new();
@@ -2663,7 +3028,7 @@ mod hw {
                 Err(e) => return kprintln!("gui: touch bus error {e:?}"),
             };
             let fb_base = drawing.base_addr();
-            let mut f = state.frame_with_font(&mut drawing, touch, &mut renderer, font);
+            let mut f = state.frame_with_font(&mut drawing, touch, renderer, font);
             f.surf.fill_rect(Rect::new(0, 0, w, h), theme.background);
             f.label(12, 2, "ThyraOS", 26, theme.accent);
             f.label(12, 34, "rasterized on the M7", 13, theme.text);

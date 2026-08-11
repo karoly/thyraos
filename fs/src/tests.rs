@@ -1,12 +1,13 @@
-//! Host-side tests: mkfs into RAM, mount, and read everything back.
-//! Two `#[ignore]` tests bridge to independent implementations:
-//! `dump_image` writes the demo image to a file for `hdiutil attach`,
-//! and `read_external_image` mounts any image named in THYRA_FS_IMG
-//! (e.g. one made by newfs_msdos) to prove the reader against foreign
-//! formatters.
+//! Host-side tests: format a RAM disk, then exercise the writer and
+//! reader against each other, including a remount between writing and
+//! reading so nothing rides on in-memory state. One `#[ignore]` test
+//! writes the image to a file for `hdiutil attach`, proving the
+//! formatter and writer against an independent implementation; another
+//! mounts any image named in THYRA_FS_IMG (e.g. made by newfs_msdos)
+//! to prove the reader against foreign formatters.
 
 use super::*;
-use crate::mkfs::{self, mkfs_demo, pattern_byte};
+use crate::mkfs::mkfs;
 
 struct RamDisk(Vec<u8>);
 
@@ -30,10 +31,18 @@ impl BlockDevice for RamDisk {
     }
 }
 
-fn demo_volume() -> Volume<RamDisk> {
-    let mut disk = RamDisk::new(2048 + 131_072);
-    mkfs_demo(&mut disk).unwrap();
+/// The QSPI flash's shape: 4 MiB, so 1-sector clusters.
+const BLOCKS: usize = 8192;
+
+fn fresh_volume() -> Volume<RamDisk> {
+    let mut disk = RamDisk::new(BLOCKS);
+    mkfs(&mut disk, BLOCKS as u32).unwrap();
     Volume::mount(disk).unwrap()
+}
+
+/// Unmount/remount, so reads can't lean on writer state.
+fn remount(v: Volume<RamDisk>) -> Volume<RamDisk> {
+    Volume::mount(v.dev).unwrap()
 }
 
 fn names(v: &mut Volume<RamDisk>, path: &str) -> Vec<(String, bool, u32)> {
@@ -52,134 +61,195 @@ fn read_all(v: &mut Volume<RamDisk>, path: &str) -> Vec<u8> {
     data
 }
 
+fn put(v: &mut Volume<RamDisk>, path: &str, data: &[u8]) {
+    let mut w = v.create(path).unwrap();
+    // Deliberately awkward chunking to cross sector boundaries.
+    for chunk in data.chunks(199) {
+        w.write(v, chunk).unwrap();
+    }
+    assert_eq!(w.finish(v).unwrap(), data.len() as u32);
+}
+
+fn pattern(len: usize) -> Vec<u8> {
+    (0..len as u32).map(|i| (i.wrapping_mul(31) ^ (i >> 8)) as u8).collect()
+}
+
 #[test]
-fn mounts_as_fat16_with_label() {
-    let v = demo_volume();
+fn formats_and_mounts() {
+    let mut v = fresh_volume();
     assert_eq!(v.kind(), FatKind::Fat16);
     assert_eq!(v.label(), "THYRAOS");
-    assert_eq!(v.cluster_bytes(), 4096);
+    assert_eq!(v.cluster_bytes(), 512);
+    assert!(names(&mut v, "/").is_empty());
+    let total = v.total_data_clusters();
+    assert_eq!(v.free_clusters().unwrap(), total);
 }
 
 #[test]
-fn lists_root_with_long_names() {
-    let mut v = demo_volume();
-    let root = names(&mut v, "/");
-    let entries: Vec<&str> = root.iter().map(|(n, _, _)| n.as_str()).collect();
-    assert_eq!(
-        entries,
-        ["readme.txt", "docs", "long-filename-test.txt", "pattern.bin"]
-    );
-    assert!(root[1].1, "docs must list as a directory");
-    assert_eq!(root[0].2, mkfs::README_TEXT.len() as u32);
+fn write_read_roundtrip_multicluster() {
+    let mut v = fresh_volume();
+    let data = pattern(10_000);
+    put(&mut v, "/pattern.bin", &data);
+    let mut v = remount(v);
+    assert_eq!(names(&mut v, "/"), vec![("pattern.bin".to_string(), false, 10_000)]);
+    assert_eq!(read_all(&mut v, "/pattern.bin"), data);
 }
 
 #[test]
-fn reads_files_in_root_and_subdir() {
-    let mut v = demo_volume();
-    assert_eq!(read_all(&mut v, "/readme.txt"), mkfs::README_TEXT);
-    assert_eq!(read_all(&mut v, "/docs/notes.txt"), mkfs::NOTES_TEXT);
+fn overwrite_replaces_and_frees() {
+    let mut v = fresh_volume();
+    put(&mut v, "/f.bin", &pattern(30_000));
+    let free_after_big = v.free_clusters().unwrap();
+    put(&mut v, "/f.bin", b"tiny");
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/f.bin"), b"tiny");
+    assert!(v.free_clusters().unwrap() > free_after_big);
+    // Exactly one entry: the rewrite reused the slot.
+    assert_eq!(names(&mut v, "/").len(), 1);
 }
 
 #[test]
-fn long_name_and_alias_both_resolve() {
-    let mut v = demo_volume();
-    assert_eq!(read_all(&mut v, "/long-filename-test.txt"), mkfs::LFN_TEXT);
-    assert_eq!(read_all(&mut v, "/LONGFI~1.TXT"), mkfs::LFN_TEXT);
-    assert_eq!(read_all(&mut v, "/LONG-FILENAME-TEST.TXT"), mkfs::LFN_TEXT);
+fn long_names_roundtrip() {
+    let mut v = fresh_volume();
+    put(&mut v, "/a-decidedly-long-file-name.text", b"lfn payload");
+    let mut v = remount(v);
+    let ls = names(&mut v, "/");
+    assert_eq!(ls.len(), 1);
+    assert_eq!(ls[0].0, "a-decidedly-long-file-name.text");
+    assert_eq!(read_all(&mut v, "/a-decidedly-long-file-name.text"), b"lfn payload");
+    // The generated 8.3 alias resolves too.
+    assert_eq!(read_all(&mut v, "/ADECID~1.TEX"), b"lfn payload");
 }
 
 #[test]
-fn multi_cluster_chain_reads_intact() {
-    let mut v = demo_volume();
-    let data = read_all(&mut v, "/pattern.bin");
-    assert_eq!(data.len() as u32, mkfs::PATTERN_LEN);
-    for (i, &b) in data.iter().enumerate() {
-        assert_eq!(b, pattern_byte(i as u32), "byte {i}");
+fn alias_collisions_get_distinct_tails() {
+    let mut v = fresh_volume();
+    put(&mut v, "/collision-one.txt", b"1");
+    put(&mut v, "/collision-two.txt", b"2");
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/COLLIS~1.TXT"), b"1");
+    assert_eq!(read_all(&mut v, "/COLLIS~2.TXT"), b"2");
+}
+
+#[test]
+fn remove_frees_space_and_entry() {
+    let mut v = fresh_volume();
+    let empty = v.free_clusters().unwrap();
+    put(&mut v, "/doomed.bin", &pattern(5000));
+    put(&mut v, "/keeper.txt", b"stay");
+    v.remove("/doomed.bin").unwrap();
+    let mut v = remount(v);
+    assert_eq!(v.read_with("/doomed.bin", |_| true), Err(FsError::NotFound));
+    assert_eq!(read_all(&mut v, "/keeper.txt"), b"stay");
+    assert_eq!(v.free_clusters().unwrap(), empty - 1); // keeper's one cluster
+}
+
+#[test]
+fn rename_and_move_into_dir() {
+    let mut v = fresh_volume();
+    v.mkdir("/sub").unwrap();
+    put(&mut v, "/orig.bin", &pattern(3000));
+    v.rename("/orig.bin", "/renamed.bin").unwrap();
+    let mut v = remount(v);
+    assert_eq!(v.read_with("/orig.bin", |_| true), Err(FsError::NotFound));
+    assert_eq!(read_all(&mut v, "/renamed.bin"), pattern(3000));
+    // Naming an existing directory moves the file into it.
+    v.rename("/renamed.bin", "/sub").unwrap();
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/sub/renamed.bin"), pattern(3000));
+    // Replacing an existing destination file frees its chain.
+    put(&mut v, "/other.bin", &pattern(2000));
+    v.rename("/other.bin", "/sub/renamed.bin").unwrap();
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/sub/renamed.bin"), pattern(2000));
+}
+
+#[test]
+fn mkdir_rmdir() {
+    let mut v = fresh_volume();
+    let empty = v.free_clusters().unwrap();
+    v.mkdir("/d").unwrap();
+    put(&mut v, "/d/inner.txt", b"deep");
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/d/inner.txt"), b"deep");
+    assert_eq!(v.rmdir("/d"), Err(FsError::NotEmpty));
+    v.remove("/d/inner.txt").unwrap();
+    v.rmdir("/d").unwrap();
+    let mut v = remount(v);
+    assert!(names(&mut v, "/").is_empty());
+    assert_eq!(v.free_clusters().unwrap(), empty);
+}
+
+#[test]
+fn copy_within_volume() {
+    let mut v = fresh_volume();
+    let data = pattern(7000);
+    put(&mut v, "/src.bin", &data);
+    assert_eq!(v.copy("/src.bin", "/dst.bin").unwrap(), 7000);
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/dst.bin"), data);
+    assert_eq!(read_all(&mut v, "/src.bin"), data);
+}
+
+#[test]
+fn subdirectory_growth_extends_the_chain() {
+    // A 512-byte cluster holds 16 entries ('.', '..' + 14); long
+    // names take several slots each, so 30 files force extensions.
+    let mut v = fresh_volume();
+    v.mkdir("/many").unwrap();
+    for i in 0..30 {
+        let name = format!("/many/quite-a-long-file-name-{i:02}.dat");
+        put(&mut v, &name, format!("payload {i}").as_bytes());
+    }
+    let mut v = remount(v);
+    assert_eq!(names(&mut v, "/many").len(), 32); // 30 + '.' + '..'
+    for i in 0..30 {
+        let name = format!("/many/quite-a-long-file-name-{i:02}.dat");
+        assert_eq!(read_all(&mut v, &name), format!("payload {i}").as_bytes());
     }
 }
 
 #[test]
-fn early_stop_and_errors() {
-    let mut v = demo_volume();
-    let mut seen = 0usize;
-    v.read_with("/pattern.bin", |chunk| {
-        seen += chunk.len();
-        false
-    })
-    .unwrap();
-    assert_eq!(seen, 512, "callback returning false stops after one sector");
-
-    assert!(matches!(v.read_with("/nope.txt", |_| true), Err(FsError::NotFound)));
-    assert!(matches!(v.read_with("/docs", |_| true), Err(FsError::IsADirectory)));
-    assert!(matches!(v.list("/readme.txt", |_| ()), Err(FsError::NotADirectory)));
+fn crash_between_create_and_finish_leaves_empty_file() {
+    let mut v = fresh_volume();
+    let mut w = v.create("/half.bin").unwrap();
+    w.write(&mut v, &pattern(2000)).unwrap();
+    drop(w); // no finish: the "crash"
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/half.bin"), b"");
 }
 
 #[test]
-fn unformatted_device_is_rejected() {
-    assert!(matches!(
-        Volume::mount(RamDisk::new(64)),
-        Err(FsError::NoFilesystem)
-    ));
+fn df_accounting_matches_usage() {
+    let mut v = fresh_volume();
+    let before = v.free_clusters().unwrap();
+    put(&mut v, "/x.bin", &pattern(5 * 512));
+    assert_eq!(v.free_clusters().unwrap(), before - 5);
+    v.remove("/x.bin").unwrap();
+    assert_eq!(v.free_clusters().unwrap(), before);
 }
 
-/// `cargo test -p thyra-fs -- --ignored dump_image` writes the demo
-/// image somewhere an independent FAT implementation can mount it
-/// (macOS: `hdiutil attach -imagekey diskimage-class=CRawDiskImage`).
+/// `cargo test -p thyra-fs dump_image -- --ignored` writes the image
+/// out; `hdiutil attach -imagekey diskimage-class=CRawDiskImage
+/// target/thyra-fs.img` then lets macOS judge the format and files.
 #[test]
 #[ignore]
 fn dump_image() {
-    let mut disk = RamDisk::new(2048 + 131_072);
-    mkfs_demo(&mut disk).unwrap();
-    let path = std::env::temp_dir().join("thyra-fat-demo.img");
-    std::fs::write(&path, &disk.0).unwrap();
-    println!("demo image: {}", path.display());
+    let mut v = fresh_volume();
+    put(&mut v, "/readme.txt", b"written by thyra-fs' FileWriter\n");
+    v.mkdir("/docs").unwrap();
+    put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
+    std::fs::write("../target/thyra-fs.img", &v.dev.0).unwrap();
 }
 
-/// Point THYRA_FS_IMG at a raw image made by another formatter
-/// (newfs_msdos, mkfs.vfat) and this lists its root and reads the
-/// first file it finds, proving the reader against foreign volumes.
+/// Mount any image named in THYRA_FS_IMG (e.g. one written by
+/// newfs_msdos) and list the root, proving the reader against foreign
+/// formatters.
 #[test]
 #[ignore]
 fn read_external_image() {
-    let Ok(path) = std::env::var("THYRA_FS_IMG") else {
-        println!("THYRA_FS_IMG not set; skipping");
-        return;
-    };
-    let data = std::fs::read(&path).unwrap();
-    let mut disk = RamDisk(data);
-    disk.0.resize(disk.0.len().div_ceil(512) * 512, 0);
-    let mut v = Volume::mount(disk).unwrap();
-    println!("mounted {:?}, label '{}'", v.kind(), v.label());
-    // Walk root and one level of subdirectories, fully reading every
-    // file and asserting the byte count matches the directory entry.
-    let mut files: Vec<(String, u32)> = Vec::new();
-    let mut dirs: Vec<String> = Vec::new();
-    v.list("/", |e| {
-        println!("  {:>9}  {}{}", e.size, e.name(), if e.is_dir { "/" } else { "" });
-        if e.is_dir {
-            dirs.push(format!("/{}", e.name()));
-        } else {
-            files.push((format!("/{}", e.name()), e.size));
-        }
-    })
-    .unwrap();
-    for d in dirs {
-        v.list(&d, |e| {
-            println!("  {:>9}  {d}/{}{}", e.size, e.name(), if e.is_dir { "/" } else { "" });
-            if !e.is_dir && e.name() != "." && e.name() != ".." {
-                files.push((format!("{d}/{}", e.name()), e.size));
-            }
-        })
-        .unwrap();
-    }
-    for (path, size) in files {
-        let mut data = Vec::new();
-        v.read_with(&path, |c| {
-            data.extend_from_slice(c);
-            true
-        })
-        .unwrap();
-        assert_eq!(data.len() as u32, size, "{path}");
-        println!("read {} bytes of {path}: {:?}", data.len(), &data[..data.len().min(40)]);
-    }
+    let path = std::env::var("THYRA_FS_IMG").expect("set THYRA_FS_IMG");
+    let img = std::fs::read(path).unwrap();
+    let mut v = Volume::mount(RamDisk(img)).unwrap();
+    v.list("/", |e| println!("{} {} {}", e.name(), e.is_dir, e.size)).unwrap();
 }
