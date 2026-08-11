@@ -702,7 +702,14 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
             State::Blocked => Err("blocked on a resource; refusing"),
             State::Running => Err("running"),
             State::Ready | State::Sleeping => {
-                debug_assert!(pool[i].held_locks == 0 || pool[i].state == State::Ready);
+                // A dead lock holder is worse than a leak: RawMutex
+                // stores owner as slot+1, so once the slot recycles,
+                // priority inheritance boosts the unrelated new
+                // occupant and the mutex wedges with its waiters
+                // unkillable (they are Blocked, which kill refuses).
+                if pool[i].held_locks > 0 {
+                    return Err("holds a mutex; refusing");
+                }
                 let joiners = pool[i].join_waiters;
                 pool[i] = FREE_TCB;
                 mask_set(i, false);

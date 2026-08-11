@@ -293,6 +293,10 @@ command!("kill", "kill [cN] <id>: terminate a thread (ids from ps)", |args| {
         }
         (Some(id), None) => match id.parse::<usize>() {
             Err(_) => kprintln!("usage: kill [cN] <id>"),
+            // Bounds-check the operator's number HERE: from_index
+            // clamps, and a clamped typo (kill 99) would silently
+            // target the highest live slot instead.
+            Ok(id) if id >= sched::MAX_THREADS => kprintln!("kill {id}: no such thread"),
             Ok(id) => match sched::kill(sched::ThreadId::from_index(id)) {
                 Ok(()) => kprintln!("thread {id} killed"),
                 Err(e) => kprintln!("kill {id}: {e}"),

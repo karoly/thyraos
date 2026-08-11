@@ -83,6 +83,10 @@ fn evt(handle: i32) -> Option<&'static EventFlags> {
 extern "C" fn api_sem_create(initial: u32) -> i32 {
     let h = claim(&SEMS_USED, API_SEMS);
     if h >= 0 {
+        // The slot may have lived before: shed the previous life's
+        // count and any waiters its owner left blocked, or this
+        // semaphore is born with the wrong value.
+        SEMS[h as usize].reset();
         for _ in 0..initial {
             SEMS[h as usize].release();
         }
@@ -177,6 +181,11 @@ fn release_handle(used: &AtomicU32, handle: i32, count: usize) -> i32 {
 }
 
 extern "C" fn api_sem_destroy(handle: i32) -> i32 {
+    // Wake anything still blocked so no thread dangles in a dead
+    // slot's waiter mask; create() resets again on reuse.
+    if let Some(s) = sem(handle) {
+        s.reset();
+    }
     release_handle(&SEMS_USED, handle, API_SEMS)
 }
 

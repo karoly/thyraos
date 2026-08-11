@@ -93,8 +93,16 @@ impl<T> Mutex<T> {
         loop {
             let acquired = sched::with_irqs_off(|| unsafe {
                 let me = sched::current_idx();
-                if self.raw.owner.get() == 0 || self.raw.owner.get() == me + 1 {
-                    debug_assert!(self.raw.owner.get() == 0, "mutex is not reentrant");
+                // Re-entrant locking is a hard error in every build:
+                // the debug_assert it replaces let release builds
+                // "succeed", handing out a second guard aliasing the
+                // first's &mut (review finding on lock semantics). A
+                // loud panic beats silent aliasing or a quiet
+                // self-deadlock.
+                if self.raw.owner.get() == me + 1 {
+                    panic!("reentrant mutex lock by '{}'", sched::tcb(me).name);
+                }
+                if self.raw.owner.get() == 0 {
                     self.raw.owner.set(me + 1);
                     sched::tcb(me).held_locks += 1;
                     return true;
@@ -242,6 +250,24 @@ impl Semaphore {
                     // the waiter's retry loop re-checks... so credit it.
                     self.count.set(self.count.get() + 1);
                     sched::unblock(next);
+                }
+            }
+        });
+    }
+
+    /// Forget all state: zero the count and wake (then forget) every
+    /// waiter. For handle recyclers (the app ABI's destroy/create
+    /// cycle): a recycled slot must not inherit the previous life's
+    /// count or its dead owner's blocked waiters. Waiters that are
+    /// still alive get one wakeup out of it; blocking on a semaphore
+    /// being destroyed remains an application bug.
+    pub fn reset(&self) {
+        sched::with_irqs_off(|| unsafe {
+            self.count.set(0);
+            let mask = self.waiters.replace(0);
+            for i in 0..MAX_THREADS {
+                if mask & (1 << i) != 0 {
+                    sched::unblock(i);
                 }
             }
         });

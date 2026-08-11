@@ -327,7 +327,13 @@ impl Loader {
         // is gone, at which point nothing shows the name anymore).
         let name_str: &'static str = unsafe {
             let buf = &mut (*NAMES.0.get())[slot_idx];
-            let n = name.len().min(15);
+            // Truncate on a char boundary: a byte cut through a
+            // multibyte sequence would make from_utf8_unchecked UB
+            // the moment ps formats the name.
+            let mut n = name.len().min(15);
+            while !name.is_char_boundary(n) {
+                n -= 1;
+            }
             buf[..n].copy_from_slice(&name.as_bytes()[..n]);
             buf[n] = 0;
             core::str::from_utf8_unchecked(core::slice::from_raw_parts(buf.as_ptr(), n))

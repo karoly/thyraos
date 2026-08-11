@@ -448,7 +448,13 @@ fn ctl_main(_: usize) {
                 thyra_kernel::reboot();
             }
             OP_KILL => {
-                let r = sched::kill(sched::ThreadId::from_index(rq.arg as usize));
+                // The peer's argument is untrusted; from_index clamps,
+                // which would retarget an out-of-range id.
+                let r = if (rq.arg as usize) < thyra_kernel::sched::MAX_THREADS {
+                    sched::kill(sched::ThreadId::from_index(rq.arg as usize))
+                } else {
+                    Err("no such thread")
+                };
                 ctlr.send(CtlReply {
                     op: rq.op,
                     status: if r.is_ok() { ST_OK } else { ST_ERR },
