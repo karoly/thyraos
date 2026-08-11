@@ -1372,6 +1372,37 @@ thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     }
 });
 
+thyra_kernel::command!("mkfs", "mkfs <dev> yes: write the demo FAT16 volume (DESTROYS <dev>)", |args| {
+    // The target is always named: a board with an SD slot AND a NOR
+    // flash must never guess which one dies. Write policy stays with
+    // the device: a read-only registration (the XMC's sd0) refuses the
+    // first block and mkfs reports it.
+    let mut words = args.split_whitespace();
+    let (Some(name), confirm) = (words.next(), words.next()) else {
+        return kprintln!("usage: mkfs <dev> yes (see `ls /dev`)");
+    };
+    let Some(dev) = thyra_kernel::dev::by_name(name) else {
+        return kprintln!("no such device '{name}' (see `ls /dev`)");
+    };
+    let Some(ops) = dev.block else {
+        return kprintln!("{}: not a block device", dev.name);
+    };
+    if confirm != Some("yes") {
+        return kprintln!("this overwrites {} entirely. `mkfs {} yes` if you mean it", dev.name, dev.name);
+    }
+    unmount_all(); // a stale mount would read the old world
+    match thyra_fs::mkfs::mkfs_demo_with(
+        &mut RegistryDisk(ops),
+        &[(b"HELLO      ", HELLO_TAPP), (b"TOP        ", TOP_TAPP)],
+    ) {
+        Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
+        Ok(()) => kprintln!(
+            "FAT16 demo volume on {} (apps: hello, top); `mount {}` to use it",
+            dev.name, dev.name
+        ),
+    }
+});
+
 thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
     let Some(resolved) = resolve(args.trim()) else {
         return kprintln!("ls: path too long");
@@ -1670,10 +1701,124 @@ mod xmc_hw {
         kprintln!("sddiag: {count} blocks, fnv1a {sum:#010x}");
     });
 
+    // ---- on-board QSPI NOR flash -------------------------------------------
+    // The 32-Mbit N25Q032A behind USIC2_CH1 (board manual Table 8); the
+    // one storage device on this board that is OURS to write, unlike
+    // the microSD policy above. Plain-SPI mode 3 at ~12 MHz, chip
+    // select and the WP#/HOLD# straps as GPIOs.
+
+    use thyra_drivers::spinor::{self, SpiNor};
+    use thyra_drivers::xmc4::usic_spi::UsicSpi;
+    use thyra_hal::OutputPin;
+
+    type Nor = SpiNor<UsicSpi, gpio::Output>;
+
+    static QFLASH: Mutex<Option<Nor>> = Mutex::new(None);
+    /// RMW scratch for [`spinor`]'s rewrite path. Its own static, NOT
+    /// a field of the flash handle: a 4 KiB value materializing on the
+    /// shell task's 8 KiB stack on the way into the mutex was a hard
+    /// fault, found the hard way (the MPU guard slots were exhausted,
+    /// so the overflow faulted raw instead of being caught).
+    static QSCRATCH: Mutex<[u8; spinor::SUBSECTOR]> = Mutex::new([0; spinor::SUBSECTOR]);
+
+    /// The two halves as one [`thyra_hal::BlockDevice`] (what mkfs
+    /// wants to see).
+    struct Qflash<'a> {
+        nor: &'a mut Nor,
+        scratch: &'a mut [u8; spinor::SUBSECTOR],
+    }
+
+    impl thyra_hal::BlockDevice for Qflash<'_> {
+        fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
+            self.nor.read_block(lba, buf)
+        }
+        fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
+            self.nor.write_block(lba, buf, self.scratch)
+        }
+    }
+
+    fn qflash_up() -> Option<(Nor, [u8; 3])> {
+        for p in [board::QSPI_NCS, board::QSPI_WP, board::QSPI_HOLD] {
+            gpio::Pin::from_ref(p).into_output().set_high();
+        }
+        for p in [board::QSPI_CLK, board::QSPI_MOSI] {
+            let pin = gpio::Pin::from_ref(p);
+            pin.output_strength(1); // strong, medium edge
+            pin.set_mode(gpio::Mode::Alt(p.af));
+        }
+        gpio::Pin::from_ref(board::QSPI_MISO).set_mode(gpio::Mode::InputTristate);
+        thyra_drivers::xmc4::scu::enable_set1(thyra_drivers::xmc4::scu::PERIPH1_USIC2);
+        // SAFETY: clock and reset handled the line above; the board
+        // tree owns the base address.
+        let bus = unsafe { UsicSpi::new(board::QSPI.base) };
+        let hz = match thyra_kernel::measure_cpu_hz() {
+            0 => 144_000_000,
+            h => h,
+        };
+        bus.init(hz, 12_000_000, board::QSPI_DX0_SOURCE);
+        let cs = gpio::Pin::from_ref(board::QSPI_NCS).into_output();
+        SpiNor::probe(bus, cs)
+    }
+
+    fn qflash_op<R>(
+        f: impl FnOnce(&mut Qflash) -> Result<R, thyra_hal::BusError>,
+    ) -> Result<R, thyra_hal::BusError> {
+        let mut guard = QFLASH.lock();
+        if guard.is_none() {
+            *guard = Some(qflash_up().ok_or(thyra_hal::BusError::Timeout)?.0);
+        }
+        let mut scratch = QSCRATCH.lock();
+        let r = f(&mut Qflash { nor: guard.as_mut().unwrap(), scratch: &mut scratch });
+        if r.is_err() {
+            *guard = None;
+        }
+        r
+    }
+
+    fn qflash_read(lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
+        qflash_op(|q| q.nor.read_block(lba, buf))
+    }
+
+    fn qflash_write(lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
+        qflash_op(|q| {
+            let Qflash { nor, scratch } = q;
+            nor.write_block(lba, buf, scratch)
+        })
+    }
+
+    static QFLASH_OPS: thyra_kernel::dev::BlockOps =
+        thyra_kernel::dev::BlockOps { read: qflash_read, write: qflash_write };
+    static QFLASH_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
+        name: "flash0",
+        class: thyra_kernel::dev::Class::Block,
+        info: "4 MiB N25Q032A NOR on USIC2_CH1 (SPI mode 3, 12 MHz)",
+        block: Some(&QFLASH_OPS),
+    };
+
+    thyra_kernel::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
+        let mut guard = QFLASH.lock();
+        if guard.is_none() {
+            match qflash_up() {
+                None => return kprintln!("qspi: no response (bus floats)"),
+                Some((q, id)) => {
+                    kprintln!(
+                        "jedec {:02x} {:02x} {:02x}: {} KiB{}",
+                        id[0], id[1], id[2],
+                        (1usize << id[2]) / 1024,
+                        if id == [0x20, 0xBA, 0x16] { " (Micron N25Q032A): PASS" } else { "" },
+                    );
+                    *guard = Some(q);
+                }
+            }
+        } else {
+            kprintln!("qspi: up (probed earlier); lsdev shows flash0");
+        }
+    });
+
     /// One-shot: put this board's devices in the registry, then exit.
     #[task(name = "devreg", prio = 1, stack = 2048, on = Placement::core(0))]
     fn devreg(_: usize) {
-        for d in [&SD_DEVICE, &CONSOLE_DEVICE] {
+        for d in [&SD_DEVICE, &QFLASH_DEVICE, &CONSOLE_DEVICE] {
             if !thyra_kernel::dev::register(d) {
                 kprintln!("devreg: could not register {}", d.name);
             }
@@ -2338,24 +2483,6 @@ mod hw {
                 }
             }
             _ => kprintln!("usage: core [start|stop|restart]"),
-        }
-    });
-
-    thyra_kernel::command!("mkfs", "mkfs yes: write the demo FAT16 volume (DESTROYS the eMMC)", |args| {
-        if args.trim() != "yes" {
-            return kprintln!("this overwrites the eMMC. `mkfs yes` if you mean it");
-        }
-        super::unmount_all(); // a stale mount would read the old world
-        let (mut mmc, _) = match emmc_up() {
-            Err(e) => return kprintln!("emmc: init failed ({e:?})"),
-            Ok(x) => x,
-        };
-        match thyra_fs::mkfs::mkfs_demo_with(
-            &mut mmc,
-            &[(b"HELLO      ", super::HELLO_TAPP), (b"TOP        ", super::TOP_TAPP)],
-        ) {
-            Err(e) => kprintln!("mkfs: failed ({e:?})"),
-            Ok(()) => kprintln!("FAT16 demo volume written (apps: hello, top); `mount` to use it"),
         }
     });
 

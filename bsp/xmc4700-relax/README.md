@@ -99,10 +99,31 @@ changes.
     above).
   - MAC address is a locally-administered constant: unlike the H7
     there is no documented per-die unique id on this part.
-- **Drivers**: USIC-UART, GPIO, SCU, CCU4 (µs timebase), FCE (CRC-32),
-  DTS (die temperature), SDMMC (microSD), ETH (RMII ethernet). Shell
-  bench: `now`, `crc`, `temp`, `sdinfo`, `sddiag`, plus the net
-  commands above.
+- **QSPI flash**: the on-board 32-Mbit Micron N25Q032A (4 MiB), on
+  **USIC2_CH1** in plain-SPI mode 3 at 12 MHz (board manual Table 8:
+  SCLK P4.2 ALT4, MOSI P4.7 ALT1, MISO P4.6 via input mux DX0E; CS
+  P4.3, WP# P4.5 and HOLD# P4.4 are GPIOs, the straps idling high).
+  Generic `spinor` driver on top (JEDEC command set, 4 KiB subsector
+  RMW for the 512-byte block view, erase skipped when bits only
+  clear), registered as `flash0`: the writable volume on this board
+  (`mkfs flash0 yes`, then mount/ls/cat, and loadable apps run
+  straight off it). Verified end to end: JEDEC id 20 BA 16, mkfs,
+  FAT16 mount, multi-KB checksums, `/mnt/flash0/hello` executing.
+  USIC-as-SPI facts that cost silicon time:
+  - **`PCR.MSLSEN` is not optional in SSC master mode**: the internal
+    MSLS frame signal feeds the data shift unit itself (RM 18.4.3's
+    checklist), so with it off, TBUF loads but TDV never drains and
+    nothing ever shifts. Select output *pins* are genuinely optional;
+    none are routed and CS stays a GPIO.
+  - **`DX0CR.INSW = 1`** for the SSC data input; the UART's INSW=0
+    habit reads nothing here.
+  - The vendor's `TCSR.HPCMD` stays OFF: it repurposes the TBUF
+    register index as shift-mode/pin-direction control (their
+    dual/quad switch); plain SPI wants the index meaningless.
+- **Drivers**: USIC-UART, USIC-SPI, GPIO, SCU, CCU4 (µs timebase),
+  FCE (CRC-32), DTS (die temperature), SDMMC (microSD), ETH (RMII
+  ethernet), SPI-NOR (shared `spinor`). Shell bench: `now`, `crc`,
+  `temp`, `sdinfo`, `sddiag`, `flashid`, plus the net commands above.
   - CCU4 needs **two** gates: the peripheral gate (CGATCLR0) *and* the
     CCU clock domain (`SCU_CLK.CLKSET.CCUCEN`); without the latter every
     register reads 0. Its slices also need the module prescaler started

@@ -17,4 +17,5 @@ pub mod gpio;
 pub mod pins;
 pub mod scu;
 pub mod sdmmc;
+pub mod usic_spi;
 pub mod usic_uart;

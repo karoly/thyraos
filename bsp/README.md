@@ -57,6 +57,7 @@ older `_SOURCE`.)
 | --- | --- |
 | `CONSOLE` | the UART (or equivalent) the kernel console uses |
 | `ETH` | the ethernet MAC |
+| `QSPI` | the serial-NOR flash's SPI/QSPI controller |
 | `GICD` / `GICC` / `GICR` | interrupt controller blocks (GICv2 has C, GICv3 has R) |
 | `PLIC` / `CLINT` | the RISC-V equivalents |
 

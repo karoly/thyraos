@@ -12,6 +12,7 @@ pub mod gicv3;
 pub mod imx7;
 pub mod pl011;
 pub mod rtd16xx;
+pub mod spinor;
 pub mod stm32_usart;
 pub mod stm32h7;
 pub mod xmc4;

@@ -55,6 +55,21 @@
         thyra,export = "ETH_SRAM";
     };
 
+    /* 32-Mbit Micron N25Q032A serial NOR on USIC2_CH1, plain-SPI wiring
+     * per board manual Table 8: SCLK P4.2 ALT4, MOSI P4.7 ALT1, MISO
+     * P4.6 into input mux DX0E (QSPI_DX0_SOURCE below). CS (SELO2 by
+     * silicon, GPIO by our driver), WP# and HOLD# are the plain-GPIO
+     * pins QSPI_NCS / QSPI_WP / QSPI_HOLD; the last two idle high or
+     * the chip holds/write-protects itself. */
+    spi-flash@48024200 {
+        compatible = "thyra,mmio";
+        reg = <0x48024200 0x200>;
+        pins = "P4.2.4", "P4.7.1", "P4.6", "P4.3", "P4.5", "P4.4";
+        thyra,export = "QSPI";
+        thyra,pin-exports = "QSPI_CLK", "QSPI_MOSI", "QSPI_MISO",
+                            "QSPI_NCS", "QSPI_WP", "QSPI_HOLD";
+    };
+
     /* microSD slot on the SDMMC (board manual Table 9). These pins are
      * HARDWARE-controlled (HWSEL = HW0), not ALT-muxed: the alt digit
      * is deliberately absent. Order: CLK, CMD, DAT0..DAT3. */
@@ -103,6 +118,7 @@
 
     constants-u8 {
         CONSOLE_DX0_SOURCE = <1>; /* DX0B */
+        QSPI_DX0_SOURCE = <4>;    /* DX0E: MISO on P4.6 (Table 8) */
         /* The PHY answers at 0 (board straps); the shell still scans
          * on a miss. */
         ETH_PHY_ADDR = <0>;

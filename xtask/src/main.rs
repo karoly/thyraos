@@ -404,7 +404,50 @@ loadbin {bin} {load_addr}
         "-autoconnect", "1", "-CommandFile", &script,
     ]);
     println!("+ {} -device {jlink_device} (loadbin {bin} @ {load_addr})", jlink.display());
-    matches!(c.output(), Ok(o) if String::from_utf8_lossy(&o.stdout).contains("O.K."))
+    let flashed = matches!(c.output(), Ok(o) if String::from_utf8_lossy(&o.stdout).contains("O.K."));
+    if flashed && run {
+        jlink_ensure_running(jlink_device);
+    }
+    flashed
+}
+
+/// Reset and start the core after a flash, then PROVE it runs. The
+/// scripted `g` (and sometimes `r` itself) is quietly unreliable: an
+/// afternoon once went to a board that "ran" every flash while its
+/// core sat halted, resuming the stale pre-flash image when poked.
+/// So: explicit reset, explicit C_HALT clear via DHCSR (the sequence
+/// that demonstrably works on this J-Link), then read DHCSR back and
+/// insist S_HALT is gone.
+fn jlink_ensure_running(jlink_device: &str) -> bool {
+    fn run(jlink_device: &str, body: &str) -> Option<u32> {
+        let script = format!("target/jlink-verify-{jlink_device}.jlink");
+        std::fs::write(&script, format!("{body}sleep 200\nmem32 0xE000EDF0 1\nqc\n")).ok()?;
+        let out = Command::new(jlink_path())
+            .args([
+                "-NoGui", "1", "-device", jlink_device, "-if", "SWD", "-speed", "4000",
+                "-autoconnect", "1", "-CommandFile", &script,
+            ])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = text.lines().find(|l| l.starts_with("E000EDF0 = "))?;
+        u32::from_str_radix(line.split('=').nth(1)?.trim(), 16).ok()
+    }
+    const S_HALT: u32 = 1 << 17;
+    // Reset (halts at the reset vector on this probe), then clear
+    // C_HALT with the debug key so execution starts from the fresh
+    // image's entry, not from wherever the old world stopped.
+    match run(jlink_device, "r\nsleep 100\nw4 0xE000EDF0 0xA05F0000\n") {
+        Some(v) if v & S_HALT == 0 => true,
+        Some(_) => {
+            eprintln!("! core STILL halted after reset+resume; power-cycle the board");
+            false
+        }
+        None => {
+            eprintln!("! could not verify the core is running (DHCSR unreadable)");
+            false
+        }
+    }
 }
 
 /// Like [`flash_probe`], but reports failure instead of exiting: the
@@ -433,7 +476,11 @@ fn try_flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, 
     println!("+ {} -device {jlink_device} (loadbin {bin} @ {load_addr})", jlink.display());
     match c.output() {
         Ok(o) if String::from_utf8_lossy(&o.stdout).matches("O.K.").count() >= 2 => {
-            println!("+ flashed and running; console: picocom -b 115200 /dev/ttyACM<n> (J-Link CDC)");
+            let running = jlink_ensure_running(jlink_device);
+            println!(
+                "+ flashed and {}; console: picocom -b 115200 /dev/ttyACM<n> (J-Link CDC)",
+                if running { "running (core verified)" } else { "flashed, core NOT verified" }
+            );
             return true;
         }
         _ => eprintln!("J-Link flashing unavailable; trying probe-rs..."),
