@@ -9,7 +9,7 @@
 //! doorbells. `attach` asserts on them.
 
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use thyra_kernel::hook::AtomicHook;
 
 use super::gpio::Pin;
 use super::rcc;
@@ -55,11 +55,7 @@ pub enum Edge {
     Both,
 }
 
-static HANDLERS: [AtomicUsize; 16] = {
-    #[allow(clippy::declare_interior_mutable_const)]
-    const Z: AtomicUsize = AtomicUsize::new(0);
-    [Z; 16]
-};
+static HANDLERS: [AtomicHook<fn()>; 16] = [const { AtomicHook::new() }; 16];
 
 fn nvic_irq_for(line: usize) -> usize {
     match line {
@@ -75,10 +71,7 @@ fn dispatch() {
         unsafe { write_volatile(C1PR1 as *mut u32, pending) }; // ack (W1C)
         for line in 2..16 {
             if pending & (1 << line) != 0 {
-                let raw = HANDLERS[line].load(Ordering::Acquire);
-                if raw != 0 {
-                    // SAFETY: stored from a valid `fn()` in `attach`.
-                    let f: fn() = unsafe { core::mem::transmute(raw) };
+                if let Some(f) = HANDLERS[line].get() {
                     f();
                 }
             }
@@ -113,7 +106,7 @@ pub fn attach(pin: &Pin, edge: Edge, handler: fn()) {
                 set(FTSR1);
             }
         }
-        HANDLERS[line].store(handler as usize, Ordering::Release);
+        HANDLERS[line].set(handler);
         set(C1IMR1);
     }
     thyra_kernel::irq::register(nvic_irq_for(line), dispatch);

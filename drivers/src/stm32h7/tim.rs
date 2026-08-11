@@ -51,16 +51,13 @@ pub fn micros() -> u32 {
 /// Run `handler` every `hz` times per second from TIM3's update interrupt
 /// (interrupt context, so keep it short).
 pub fn periodic(hz: u32, handler: fn()) {
-    use core::sync::atomic::{AtomicUsize, Ordering};
-    static HANDLER: AtomicUsize = AtomicUsize::new(0);
-    HANDLER.store(handler as usize, Ordering::Release);
+    use thyra_kernel::hook::AtomicHook;
+    static HANDLER: AtomicHook<fn()> = AtomicHook::new();
+    HANDLER.set(handler);
 
     fn isr() {
         unsafe { write_volatile((TIM3 + SR) as *mut u32, 0) }; // clear UIF
-        let raw = HANDLER.load(Ordering::Acquire);
-        if raw != 0 {
-            // SAFETY: stored from a valid `fn()` above.
-            let f: fn() = unsafe { core::mem::transmute(raw) };
+        if let Some(f) = HANDLER.get() {
             f();
         }
     }
