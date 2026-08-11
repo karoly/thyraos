@@ -232,7 +232,7 @@ impl Semaphore {
             if self.try_acquire() {
                 return true;
             }
-            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+            if crate::timer::deadline_passed(deadline) {
                 return false;
             }
             sched::sleep(1);
@@ -344,7 +344,7 @@ impl EventFlags {
             if let Some(got) = sched::with_irqs_off(|| self.check(mask, all, clear)) {
                 return Some(got);
             }
-            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+            if crate::timer::deadline_passed(deadline) {
                 return None;
             }
             sched::sleep(1);

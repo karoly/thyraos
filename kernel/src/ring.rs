@@ -92,7 +92,7 @@ impl<const N: usize> ByteRing<N> {
             if n > 0 {
                 return n;
             }
-            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+            if crate::timer::deadline_passed(deadline) {
                 return 0;
             }
             sched::sleep(1);

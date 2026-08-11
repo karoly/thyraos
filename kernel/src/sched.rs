@@ -922,7 +922,7 @@ pub fn sleep(nticks: u32) {
 /// drift-free periodic scheduling possible; see [`timer::Periodic`].
 pub fn sleep_until(deadline: u32) {
     with_irqs_off(|| unsafe {
-        if timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+        if timer::deadline_passed(deadline) {
             return; // already due
         }
         let cur = current_idx();
@@ -1004,7 +1004,7 @@ pub fn wait_notify_timeout(ticks: u32) -> Option<u32> {
         if bits != 0 {
             return Some(bits);
         }
-        if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+        if crate::timer::deadline_passed(deadline) {
             return None;
         }
         sleep(1);
@@ -1097,7 +1097,7 @@ pub fn on_tick(now: u32) {
         }
         let mut woke = None;
         for (i, t) in pool.iter_mut().enumerate() {
-            if t.state == State::Sleeping && now.wrapping_sub(t.wake_at) as i32 >= 0 {
+            if t.state == State::Sleeping && timer::reached(now, t.wake_at) {
                 t.state = State::Ready;
                 mask_set(i, true);
                 woke = Some(i);

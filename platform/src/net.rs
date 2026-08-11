@@ -541,7 +541,7 @@ thyra_kernel::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/s
     kprintln!("waiting for the peer's HELLO (tools/speedtest-peer.py <board-ip>)...");
     let hello_deadline = now_ms().wrapping_add(15000);
     let peer = loop {
-        if (now_ms().wrapping_sub(hello_deadline) as i32) >= 0 {
+        if thyra_kernel::timer::reached(now_ms(), hello_deadline) {
             return kprintln!("speedtest: no HELLO within 15 s");
         }
         let Some(p) = n.poll() else {

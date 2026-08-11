@@ -81,7 +81,7 @@ fn service_main(_: usize) {
             let slots = &mut *TIMERS.0.get();
             for s in slots.iter_mut() {
                 if let Some(slot) = s {
-                    if now.wrapping_sub(slot.deadline) as i32 >= 0 {
+                    if timer::reached(now, slot.deadline) {
                         let cb = slot.cb;
                         if slot.period > 0 {
                             slot.deadline = slot.deadline.wrapping_add(slot.period);

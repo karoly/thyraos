@@ -103,7 +103,7 @@ impl<T, const N: usize> Queue<T, N> {
             if let Some(v) = self.try_recv() {
                 return Some(v);
             }
-            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+            if crate::timer::deadline_passed(deadline) {
                 return None;
             }
             sched::sleep(1);

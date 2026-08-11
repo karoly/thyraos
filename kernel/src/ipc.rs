@@ -288,7 +288,7 @@ impl<T: Copy, const N: usize> Channel<T, N> {
             if let Some(v) = self.try_recv() {
                 return Some(v);
             }
-            if crate::timer::ticks().wrapping_sub(deadline) as i32 >= 0 {
+            if crate::timer::deadline_passed(deadline) {
                 return None;
             }
             crate::sched::sleep(1);

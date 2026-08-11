@@ -37,6 +37,24 @@ pub fn ticks() -> u32 {
     TICKS.load(Ordering::Relaxed)
 }
 
+/// True once counter value `now` has reached or passed `deadline`,
+/// correct across the u32 wrap (deadlines are built with `wrapping_add`).
+/// Clock-agnostic: `now`/`deadline` may be ticks or any monotonic u32.
+///
+/// This is the one home for the `wrapping_sub(..) as i32 >= 0` idiom,
+/// which silently inverts (waits ~497 days instead of firing) if written
+/// backwards. Prefer [`deadline_passed`] when `now` is the current tick.
+#[inline]
+pub fn reached(now: u32, deadline: u32) -> bool {
+    now.wrapping_sub(deadline) as i32 >= 0
+}
+
+/// True once the current tick has reached or passed `deadline`.
+#[inline]
+pub fn deadline_passed(deadline: u32) -> bool {
+    reached(ticks(), deadline)
+}
+
 /// Measure a free-running cycle counter's rate against an independent
 /// reference clock, by spinning a 20 ms window.
 ///
