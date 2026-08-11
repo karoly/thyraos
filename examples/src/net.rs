@@ -96,9 +96,9 @@ mod glue {
                 pin.output_strength(1); // strong, medium edge
                 pin.set_mode(gpio::Mode::Alt(p.af));
             }
-            let mdo = gpio::Pin::from_ref(board::ETH_MDO);
-            mdo.output_strength(0); // strong, sharp edge
-            mdo.hardware_control();
+            let mdio = gpio::Pin::from_ref(board::ETH_MDIO);
+            mdio.output_strength(0); // strong, sharp edge
+            mdio.hardware_control();
         }
         // The MDC divider wants the real clock; the calibration task
         // publishes it a couple of seconds after boot. Until then

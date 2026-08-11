@@ -40,9 +40,9 @@
     ethernet@5000C000 {
         compatible = "thyra,mmio";
         reg = <0x5000C000 0x2000>;
-        pins = "P2.0", "P2.7.1"; /* MDO (HW1), MDC */
+        pins = "P2.0", "P2.7.1"; /* MDIO ("MDO" in the datasheet), MDC */
         thyra,export = "ETH";
-        thyra,pin-exports = "ETH_MDO", "ETH_MDC";
+        thyra,pin-exports = "ETH_MDIO", "ETH_MDC";
     };
     /* DSRAM2, the block the manual sets aside for communication
      * masters: DMA rings and buffers at the bottom (driver layout),
@@ -107,7 +107,7 @@
          * on a miss. */
         ETH_PHY_ADDR = <0>;
         /* ETH0_CON input-select columns for this board's wiring:
-         * A=0, B=1, C=2, D=3 against the pins in ETH_RX_PINS/ETH_MDO. */
+         * A=0, B=1, C=2, D=3 against the pins in ETH_RX_PINS/ETH_MDIO. */
         ETH_RXD0_SRC = <0>;     /* P2.2  = A */
         ETH_RXD1_SRC = <0>;     /* P2.3  = A */
         ETH_RXER_SRC = <0>;     /* P2.4  = A */
