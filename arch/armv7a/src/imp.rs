@@ -169,16 +169,7 @@ pub fn measure_cpu_hz() -> u32 {
         asm!("isb");
     }
 
-    let window = (freq / 50) as u64; // 20 ms, long enough to be stable
-    let t0 = cntpct();
-    let c0 = pmccntr();
-    while cntpct().wrapping_sub(t0) < window {}
-    let dt = cntpct().wrapping_sub(t0);
-    let cycles = pmccntr().wrapping_sub(c0) as u64;
-    if dt == 0 {
-        return 0;
-    }
-    ((cycles * freq as u64) / dt) as u32
+    thyra_kernel::timer::measure_cycle_hz(freq, cntpct, || pmccntr() as u64)
 }
 
 pub fn wait_for_interrupt() {

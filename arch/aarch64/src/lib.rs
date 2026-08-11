@@ -147,16 +147,7 @@ pub fn measure_cpu_hz() -> u32 {
             core::arch::asm!("msr pmcntenset_el0, {}", in(reg) 1u64 << 31);
             core::arch::asm!("isb");
         }
-        let window = freq / 50; // 20 ms
-        let t0 = cntpct();
-        let c0 = pmccntr();
-        while cntpct().wrapping_sub(t0) < window {}
-        let dt = cntpct().wrapping_sub(t0);
-        let cycles = pmccntr().wrapping_sub(c0);
-        if dt == 0 {
-            return 0;
-        }
-        return ((cycles * freq) / dt) as u32;
+        return thyra_kernel::timer::measure_cycle_hz(freq as u32, cntpct, pmccntr);
     }
     #[allow(unreachable_code)]
     0

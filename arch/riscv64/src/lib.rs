@@ -149,22 +149,12 @@ pub fn measure_cpu_hz(#[allow(unused_variables)] timebase_hz: u32) -> u32 {
             unsafe { core::arch::asm!("rdcycle {}", out(reg) v, options(nomem, nostack)) };
             v
         };
-        let t0 = timebase_now();
-        // A timebase that reads 0 twice is absent (M-mode with no
-        // CLINT adopted), not merely slow; waiting on it would spin
-        // forever.
-        if t0 == 0 && timebase_now() == 0 {
+        // A timebase that reads 0 twice is absent (M-mode with no CLINT
+        // adopted), not merely slow; the window spin would never end.
+        if timebase_now() == 0 && timebase_now() == 0 {
             return 0;
         }
-        let window = (timebase_hz / 50) as u64; // 20 ms
-        let c0 = cycles_now();
-        while timebase_now().wrapping_sub(t0) < window {}
-        let dt = timebase_now().wrapping_sub(t0);
-        let cycles = cycles_now().wrapping_sub(c0);
-        if dt == 0 {
-            return 0;
-        }
-        return ((cycles * timebase_hz as u64) / dt) as u32;
+        return thyra_kernel::timer::measure_cycle_hz(timebase_hz, timebase_now, cycles_now);
     }
     #[allow(unreachable_code)]
     0

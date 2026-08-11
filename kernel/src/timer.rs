@@ -37,6 +37,36 @@ pub fn ticks() -> u32 {
     TICKS.load(Ordering::Relaxed)
 }
 
+/// Measure a free-running cycle counter's rate against an independent
+/// reference clock, by spinning a 20 ms window.
+///
+/// `ref_now` reads a monotonic counter ticking at `ref_hz`; `cycles`
+/// reads the counter whose rate we want. Both may wrap (the arithmetic
+/// is wrap-safe). Returns 0 when the reference is unusable (`ref_hz == 0`
+/// or no elapsed reference time), so a caller can report "unmeasured"
+/// instead of dividing by zero.
+///
+/// Each arch that has a cycle counter and a reference clock reduces to
+/// this one call: the register reads differ (CNTPCT/PMCCNTR on ARM,
+/// mtime/rdcycle on RISC-V), the window math does not. Callers keep any
+/// pre-checks their reference needs (e.g. detecting an absent CLINT that
+/// would never advance) around this call.
+pub fn measure_cycle_hz(ref_hz: u32, ref_now: impl Fn() -> u64, cycles: impl Fn() -> u64) -> u32 {
+    if ref_hz == 0 {
+        return 0;
+    }
+    let window = (ref_hz / 50) as u64; // 20 ms, long enough to be stable
+    let t0 = ref_now();
+    let c0 = cycles();
+    while ref_now().wrapping_sub(t0) < window {}
+    let dt = ref_now().wrapping_sub(t0);
+    let elapsed = cycles().wrapping_sub(c0);
+    if dt == 0 {
+        return 0;
+    }
+    ((elapsed * ref_hz as u64) / dt) as u32
+}
+
 /// A drift-free periodic schedule: deadlines advance by exact intervals
 /// from the previous deadline, not from "now", so jitter in the work never
 /// accumulates. If the schedule falls behind by more than one interval
