@@ -143,12 +143,15 @@ const DCCMVAC: usize = 0xE000_EF68; // d-cache clean by address
 fn cache_op(op: usize, addr: usize, len: usize) {
     let mut line = addr & !31;
     unsafe {
-        core::arch::asm!("dsb");
+        // Spelled `dsb sy` (the architectural default) because this
+        // file compiles for every target and bare `dsb` does not
+        // assemble on aarch64.
+        core::arch::asm!("dsb sy");
         while line < addr + len {
             write_volatile(op as *mut u32, line as u32);
             line += 32;
         }
-        core::arch::asm!("dsb", "isb");
+        core::arch::asm!("dsb sy", "isb");
     }
 }
 

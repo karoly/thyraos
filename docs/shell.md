@@ -6,12 +6,17 @@ cannot be demonstrated through a command, it is not considered done.
 
 ## Line editing
 
-History (up/down), backspace, and tab completion: command names
-complete natively; arguments complete through a pluggable completer
-(`shell::set_completer`), which the examples wire to the path tree so
-`cat /mnt/em<TAB>` works. `exit` closes the session (the next byte
-reopens it); after 60 s of console silence the next keystroke first
-prints a greeting banner with a system summary.
+A cursor the arrow keys move: insert and delete happen at the cursor,
+with left/right, Home/End (also Ctrl-A/Ctrl-E), Delete and backspace
+all working mid-line; ESC clears the line. History (up/down) recalls
+the last commands, and a recalled line is editable like any other.
+Tab completion: command names complete natively; arguments complete
+through a pluggable completer (`shell::set_completer`), which the
+examples wire to the path tree so `cat /mnt/em<TAB>` works (a
+mid-line Tab first jumps to the end, so what completes is what you
+see). `exit` closes the session (the next byte reopens it); after
+60 s of console silence the next keystroke first prints a greeting
+banner with a system summary.
 
 ## Registering commands
 

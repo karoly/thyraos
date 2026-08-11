@@ -423,8 +423,10 @@ fn candidates(line: &str, word_start: usize, f: &mut dyn FnMut(&str)) {
 enum Esc {
     /// A bare ESC press (no sequence followed).
     Bare,
-    /// A CSI sequence `ESC [ x`, carrying its final byte.
-    Csi(u8),
+    /// A CSI sequence `ESC [ <param> x`: the final byte and its first
+    /// numeric parameter (0 when none was sent). Arrows arrive as
+    /// `ESC [ A`; editing keys as `ESC [ 3 ~` (Delete) and friends.
+    Csi(u8, u32),
     /// ESC followed by an ordinary byte, which is handed back.
     Then(u8),
 }
@@ -437,11 +439,23 @@ fn read_escape(try_read: fn() -> Option<u8>) -> Esc {
             if b != b'[' {
                 return Esc::Then(b);
             }
-            for _ in 0..20 {
+            // Collect `ESC [ <digits> (; more) <final>`; only the first
+            // numeric parameter matters to a line editor.
+            let mut param = 0u32;
+            let mut first_done = false;
+            for _ in 0..40 {
                 if let Some(f) = try_read() {
-                    return Esc::Csi(f);
+                    match f {
+                        b'0'..=b'9' if !first_done => {
+                            param = param.saturating_mul(10) + (f - b'0') as u32;
+                        }
+                        b';' => first_done = true,
+                        0x40..=0x7e => return Esc::Csi(f, param),
+                        _ => {}
+                    }
+                } else {
+                    sched::sleep(1);
                 }
-                sched::sleep(1);
             }
             return Esc::Bare;
         }
@@ -497,13 +511,17 @@ pub fn greeting() {
 /// input (see the shell example's `connect`, whose remote side loops
 /// on this and signals the tunnel when a session closes).
 ///
-/// Line editing: backspace, ESC clears the line, up/down walk the last
-/// [`HISTORY`] commands. A keystroke on an empty line after
-/// [`GREET_AFTER_IDLE_S`] of silence prints [`greeting`] first, so
-/// attaching a terminal and pressing Enter identifies the system.
+/// Line editing: insert and delete at a cursor the arrow keys (and
+/// Home/End/Delete, Ctrl-A/Ctrl-E) move, backspace, ESC clears the
+/// line, up/down walk the last [`HISTORY`] commands. A keystroke on an
+/// empty line after [`GREET_AFTER_IDLE_S`] of silence prints
+/// [`greeting`] first, so attaching a terminal and pressing Enter
+/// identifies the system.
 pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
     let mut line = [0u8; LINE_MAX];
     let mut len = 0usize;
+    // Insertion point, 0..=len; every edit happens here.
+    let mut cur = 0usize;
     // history[0] is the most recent; `browse` is None when editing a
     // fresh line, Some(i) while walking older entries.
     let mut history = [[0u8; LINE_MAX]; HISTORY];
@@ -512,11 +530,35 @@ pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
     let mut browse: Option<usize> = None;
 
     let redraw = |line: &[u8], len: usize| {
-        // CR + erase-to-end-of-line, then reprint prompt and buffer.
+        // CR + erase-to-end-of-line, then reprint prompt and buffer;
+        // the terminal cursor ends at the line's end.
         kprint!("\r\x1b[K{prompt}");
         for &b in &line[..len] {
             kprint!("{}", b as char);
         }
+    };
+    // Cursor-left/right by n columns (no-ops at n = 0).
+    let curs_left = |n: usize| {
+        if n > 0 {
+            kprint!("\x1b[{n}D");
+        }
+    };
+    let curs_right = |n: usize| {
+        if n > 0 {
+            kprint!("\x1b[{n}C");
+        }
+    };
+    // Repaint from the cursor to the end (after a mid-line edit), plus
+    // one blank to cover a shrink, and park the terminal cursor back
+    // at `cur`. `erase` is how many columns the line shrank by (0/1).
+    let repaint_tail = |line: &[u8], len: usize, cur: usize, erase: usize| {
+        for &b in &line[cur..len] {
+            kprint!("{}", b as char);
+        }
+        for _ in 0..erase {
+            kprint!(" ");
+        }
+        curs_left(len - cur + erase);
     };
 
     kprint!("{prompt}");
@@ -550,22 +592,37 @@ pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
                     return;
                 }
                 len = 0;
+                cur = 0;
                 browse = None;
                 kprint!("{prompt}");
             }
             0x08 | 0x7f => {
-                if len > 0 {
+                if cur > 0 {
+                    line.copy_within(cur..len, cur - 1);
+                    cur -= 1;
                     len -= 1;
-                    kprint!("\x08 \x08");
+                    kprint!("\x08");
+                    repaint_tail(&line, len, cur, 1);
                 }
+            }
+            0x01 => {
+                // Ctrl-A: line start.
+                curs_left(cur);
+                cur = 0;
+            }
+            0x05 => {
+                // Ctrl-E: line end.
+                curs_right(len - cur);
+                cur = len;
             }
             0x1b => match read_escape(try_read) {
                 Esc::Bare => {
                     len = 0;
+                    cur = 0;
                     browse = None;
                     redraw(&line, len);
                 }
-                Esc::Csi(b'A') => {
+                Esc::Csi(b'A', _) => {
                     // Older: None -> 0 -> 1 ... up to what we have.
                     let next = match browse {
                         None if stored > 0 => Some(0),
@@ -575,11 +632,12 @@ pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
                     if let Some(i) = next {
                         browse = Some(i);
                         len = hist_len[i];
+                        cur = len;
                         line[..len].copy_from_slice(&history[i][..len]);
                         redraw(&line, len);
                     }
                 }
-                Esc::Csi(b'B') => {
+                Esc::Csi(b'B', _) => {
                     // Newer; stepping past the newest clears the line.
                     match browse {
                         Some(0) | None => {
@@ -592,12 +650,44 @@ pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
                             line[..len].copy_from_slice(&history[i - 1][..len]);
                         }
                     }
+                    cur = len;
                     redraw(&line, len);
                 }
-                Esc::Csi(_) => {}
+                Esc::Csi(b'D', _) => {
+                    if cur > 0 {
+                        cur -= 1;
+                        curs_left(1);
+                    }
+                }
+                Esc::Csi(b'C', _) => {
+                    if cur < len {
+                        cur += 1;
+                        curs_right(1);
+                    }
+                }
+                // Home: CSI H, or CSI 1~/7~ in the tilde dialects.
+                Esc::Csi(b'H', _) | Esc::Csi(b'~', 1) | Esc::Csi(b'~', 7) => {
+                    curs_left(cur);
+                    cur = 0;
+                }
+                // End: CSI F, or CSI 4~/8~.
+                Esc::Csi(b'F', _) | Esc::Csi(b'~', 4) | Esc::Csi(b'~', 8) => {
+                    curs_right(len - cur);
+                    cur = len;
+                }
+                // Delete: CSI 3~, the character under the cursor.
+                Esc::Csi(b'~', 3) => {
+                    if cur < len {
+                        line.copy_within(cur + 1..len, cur);
+                        len -= 1;
+                        repaint_tail(&line, len, cur, 1);
+                    }
+                }
+                Esc::Csi(_, _) => {}
                 Esc::Then(b) if (0x20..=0x7e).contains(&b) => {
                     // ESC then a printable: treat the ESC as "clear line".
                     len = 1;
+                    cur = 1;
                     line[0] = b;
                     browse = None;
                     redraw(&line, len);
@@ -605,7 +695,14 @@ pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
                 Esc::Then(_) => {}
             },
             0x09 => {
-                // Tab. Work on a copy so the enumeration can borrow it
+                // Tab completes the line's last word; a mid-line cursor
+                // jumps to the end first so what is completed is what
+                // the user sees.
+                if cur < len {
+                    curs_right(len - cur);
+                    cur = len;
+                }
+                // Work on a copy so the enumeration can borrow it
                 // while we edit the real buffer.
                 let snapshot = line;
                 let Ok(text) = core::str::from_utf8(&snapshot[..len]) else { continue };
@@ -654,12 +751,18 @@ pub fn session(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) {
                     });
                     redraw(&line, len);
                 }
+                cur = len;
             }
             0x20..=0x7e => {
                 if len < line.len() {
-                    line[len] = b;
+                    line.copy_within(cur..len, cur + 1);
+                    line[cur] = b;
                     len += 1;
+                    cur += 1;
                     kprint!("{}", b as char);
+                    if cur < len {
+                        repaint_tail(&line, len, cur, 0);
+                    }
                 }
             }
             _ => {}
