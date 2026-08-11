@@ -250,32 +250,26 @@ extern "C" fn api_core_info(index: u32, out: *mut thyra_api::AbiCoreInfo) -> i32
     if out.is_null() {
         return -1;
     }
-    #[cfg(feature = "shell")]
-    {
-        let p = crate::platform();
-        let Some(c) = p.cpus.get(index as usize) else {
-            return -1;
-        };
-        let mut info = thyra_api::AbiCoreInfo::default();
-        let n = c.name.len().min(12);
-        info.name[..n].copy_from_slice(&c.name.as_bytes()[..n]);
-        info.name_len = n as u32;
-        let a = c.arch.len().min(12);
-        info.arch[..a].copy_from_slice(&c.arch.as_bytes()[..a]);
-        info.arch_len = a as u32;
-        info.id = c.id as u32;
-        info.cluster = c.cluster.map(|cl| cl as u32).unwrap_or(u32::MAX);
-        info.mhz = c.mhz;
-        info.is_self = (c.id == p.core_id) as u32;
-        // SAFETY: the app vouches for `out`.
-        unsafe { *out = info };
-        return 0;
-    }
-    #[cfg(not(feature = "shell"))]
-    {
-        let _ = index;
-        -1
-    }
+    // Platform facts are ungated now: an application enumerates its
+    // cores whether or not a shell was compiled in.
+    let p = crate::platform();
+    let Some(c) = p.cpus.get(index as usize) else {
+        return -1;
+    };
+    let mut info = thyra_api::AbiCoreInfo::default();
+    let n = c.name.len().min(12);
+    info.name[..n].copy_from_slice(&c.name.as_bytes()[..n]);
+    info.name_len = n as u32;
+    let a = c.arch.len().min(12);
+    info.arch[..a].copy_from_slice(&c.arch.as_bytes()[..a]);
+    info.arch_len = a as u32;
+    info.id = c.id as u32;
+    info.cluster = c.cluster.map(|cl| cl as u32).unwrap_or(u32::MAX);
+    info.mhz = c.mhz;
+    info.is_self = (c.id == p.core_id) as u32;
+    // SAFETY: the app vouches for `out`.
+    unsafe { *out = info };
+    0
 }
 
 /// Peer thread tables come over board-specific transports the kernel

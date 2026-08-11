@@ -48,10 +48,12 @@ pub mod prelude {
 pub const NAME: &str = "ThyraOS";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Platform facts the shell reports (`lscore`, `lsmem`, `reboot`). Set
-/// once from [`main`] before any task runs, read-only thereafter, so a
+/// Platform facts recorded at boot: the shell reports them (`lscore`,
+/// `lsmem`, `reboot`) and the app ABI serves them to programs
+/// (`core_info`). Ungated: whether an application can enumerate its
+/// cores must not depend on a human shell being compiled in. Set once
+/// from [`main`] before any task runs, read-only thereafter, so a
 /// plain static needs no lock.
-#[cfg(feature = "shell")]
 pub(crate) struct Platform {
     pub cpus: &'static [thyra_hal::dt::CpuNode],
     pub memories: &'static [thyra_hal::dt::MemNode],
@@ -62,7 +64,6 @@ pub(crate) struct Platform {
     pub arch: &'static str,
 }
 
-#[cfg(feature = "shell")]
 pub(crate) static mut PLATFORM: Platform = Platform {
     cpus: &[],
     memories: &[],
@@ -73,17 +74,13 @@ pub(crate) static mut PLATFORM: Platform = Platform {
     arch: "",
 };
 
-#[cfg(feature = "shell")]
 pub(crate) fn platform() -> &'static Platform {
     // SAFETY: written once in `main` before the scheduler starts; every
     // later access is a read.
     unsafe { &*core::ptr::addr_of!(PLATFORM) }
 }
 
-/// Latch the platform facts the shell reports. Only the shell reads
-/// them, so without that feature this is a no-op and the storage does
-/// not exist at all.
-#[cfg(feature = "shell")]
+/// Latch the platform facts at boot.
 fn record_platform(boot_info: &BootInfo) {
     // SAFETY: single-threaded here; the scheduler has not started, so
     // nothing else can observe this write.
@@ -99,9 +96,6 @@ fn record_platform(boot_info: &BootInfo) {
         };
     }
 }
-
-#[cfg(not(feature = "shell"))]
-fn record_platform(_boot_info: &BootInfo) {}
 
 /// The firmware-passed device tree blob's address; 0 when the boot path
 /// provided none. Written once in [`main`] before any task runs.
@@ -119,13 +113,11 @@ pub fn dtb_addr() -> Option<usize> {
 /// This core's clock measured via the platform's hook (0 where the
 /// part has no independent reference). Lets e.g. an AMP peer's query
 /// server report its own measured clock without knowing the platform.
-#[cfg(feature = "shell")]
 pub fn measure_cpu_hz() -> u32 {
     (platform().measure_cpu_hz)()
 }
 
 /// The platform string recorded at boot ("stm32h745i-disco/m7", ...).
-#[cfg(feature = "shell")]
 pub fn platform_name() -> &'static str {
     platform().platform
 }
@@ -133,7 +125,6 @@ pub fn platform_name() -> &'static str {
 /// Reboot this kernel through the platform hook. On a secondary AMP
 /// core the hook may restart just that core's image rather than the
 /// SoC, which is what makes remote lifecycle control possible.
-#[cfg(feature = "shell")]
 pub fn reboot() -> ! {
     (platform().reboot)()
 }
