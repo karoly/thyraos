@@ -3,6 +3,7 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use thyra_kernel::hook::AtomicHook;
 use thyra_kernel::{kprintln, timer};
 
 // MMODE selects which privilege level's CSRs the assembly uses. The
@@ -262,8 +263,8 @@ pub const EXTERNAL_BASE: usize = 0x1000;
 /// covers both with room to spare.
 const MAX_SOURCES: usize = 128;
 
-static EXT_HANDLERS: [core::sync::atomic::AtomicUsize; MAX_SOURCES] =
-    [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_SOURCES];
+static EXT_HANDLERS: [AtomicHook<fn()>; MAX_SOURCES] =
+    [const { AtomicHook::new() }; MAX_SOURCES];
 
 /// The PLIC and the context this hart uses, once a board declares one.
 static PLIC_BASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -297,16 +298,15 @@ pub fn init_plic(base: usize, context: usize) -> bool {
     true
 }
 
-/// Handler for the supervisor software interrupt, or 0 for none.
-static SOFT_HANDLER: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+/// Handler for the supervisor software interrupt, if any.
+static SOFT_HANDLER: AtomicHook<fn()> = AtomicHook::new();
 
 /// Register a handler for a local interrupt. Only [`IRQ_SOFT`] is
 /// supported today: external lines need the PLIC, which is not written
 /// yet, and a silent no-op for those would be worse than a refusal.
 pub fn irq_register(line: usize, handler: fn()) {
     if line == IRQ_SOFT {
-        SOFT_HANDLER.store(handler as usize, Ordering::Release);
+        SOFT_HANDLER.set(handler);
         pl::ie_enable(pl::IE_SOFT);
         return;
     }
@@ -327,7 +327,7 @@ pub fn irq_register(line: usize, handler: fn()) {
         thyra_kernel::kprintln!("irq_register: PLIC source {src} out of range (1..{MAX_SOURCES})");
         return;
     }
-    EXT_HANDLERS[src].store(handler as usize, Ordering::Release);
+    EXT_HANDLERS[src].set(handler);
     // SAFETY: `base` was validated in `init_plic`.
     let plic = unsafe { crate::plic::Plic::new(base) };
     plic.enable(PLIC_CONTEXT.load(Ordering::Acquire), src, 1);
@@ -341,16 +341,13 @@ pub fn irq_register(line: usize, handler: fn()) {
 /// console, whose own handler owns that line. Save, substitute,
 /// restore.
 pub fn irq_handler(line: usize) -> Option<fn()> {
-    let raw = if line == IRQ_SOFT {
-        SOFT_HANDLER.load(Ordering::Acquire)
+    if line == IRQ_SOFT {
+        SOFT_HANDLER.get()
     } else if line >= EXTERNAL_BASE {
-        let src = line - EXTERNAL_BASE;
-        EXT_HANDLERS.get(src).map(|h| h.load(Ordering::Acquire)).unwrap_or(0)
+        EXT_HANDLERS.get(line - EXTERNAL_BASE).and_then(|h| h.get())
     } else {
-        0
-    };
-    // SAFETY: only ever stored from a `fn()` in `irq_register`.
-    (raw != 0).then(|| unsafe { core::mem::transmute::<usize, fn()>(raw) })
+        None
+    }
 }
 
 /// Raise the software interrupt on this core.
@@ -448,10 +445,7 @@ extern "C" fn riscv_trap_handler() {
         // and clearing afterwards would swallow that.
         pl::soft_clear();
         thyra_kernel::sched::enter_irq();
-        let h = SOFT_HANDLER.load(Ordering::Acquire);
-        if h != 0 {
-            // SAFETY: only ever stored from a `fn()` in `irq_register`.
-            let f: fn() = unsafe { core::mem::transmute(h) };
+        if let Some(f) = SOFT_HANDLER.get() {
             f();
         }
         thyra_kernel::sched::exit_irq();
@@ -469,13 +463,7 @@ extern "C" fn riscv_trap_handler() {
             // pending sources, and leaving one unclaimed would fire
             // this trap forever.
             while let Some(src) = plic.claim(ctx) {
-                let h = EXT_HANDLERS
-                    .get(src as usize)
-                    .map(|s| s.load(Ordering::Acquire))
-                    .unwrap_or(0);
-                if h != 0 {
-                    // SAFETY: only ever stored from a `fn()`.
-                    let f: fn() = unsafe { core::mem::transmute(h) };
+                if let Some(f) = EXT_HANDLERS.get(src as usize).and_then(|s| s.get()) {
                     f();
                 } else {
                     // Report once and mask it: an unhandled source

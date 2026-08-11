@@ -4,6 +4,7 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use thyra_drivers::gicv2::{GicV2, SPURIOUS};
+use thyra_kernel::hook::AtomicHook;
 use thyra_kernel::{kprintln, timer};
 
 global_asm!(include_str!("boot.s"));
@@ -226,15 +227,13 @@ pub fn unprotect_range(_addr: usize, _len: usize) {}
 /// Registered IRQ handlers, indexed by GIC intid (SGIs and PPIs are
 /// 0..31, SPIs from 32). Same one-slot-per-line model as armv7em.
 const MAX_INTID: usize = 160;
-#[allow(clippy::declare_interior_mutable_const)]
-static HANDLERS: [core::sync::atomic::AtomicUsize; MAX_INTID] =
-    [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_INTID];
+static HANDLERS: [AtomicHook<fn()>; MAX_INTID] = [const { AtomicHook::new() }; MAX_INTID];
 
 pub fn irq_register(intid: usize, handler: fn()) {
     if intid >= MAX_INTID {
         return;
     }
-    HANDLERS[intid].store(handler as usize, Ordering::Release);
+    HANDLERS[intid].set(handler);
     gic().enable(intid as u32);
 }
 
@@ -260,16 +259,14 @@ extern "C" fn armv7a_irq_handler() {
         timer_rearm();
         timer::tick();
     } else if intid < SPURIOUS {
-        match (intid as usize) < MAX_INTID {
-            true => match HANDLERS[intid as usize].load(Ordering::Acquire) {
-                0 => {
+        match HANDLERS.get(intid as usize).and_then(|h| h.get()) {
+            Some(f) => f(),
+            None => {
+                if (intid as usize) < MAX_INTID {
                     kprintln!("\nspurious IRQ, intid {intid} with no handler; masking it");
-                    gic.disable(intid);
                 }
-                // SAFETY: stored from a valid fn in `irq_register`.
-                raw => unsafe { core::mem::transmute::<usize, fn()>(raw)() },
-            },
-            false => gic.disable(intid),
+                gic.disable(intid);
+            }
         }
     }
     if intid < SPURIOUS {

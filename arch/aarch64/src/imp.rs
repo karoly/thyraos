@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use thyra_drivers::gicv2::{GicV2, SPURIOUS};
 use thyra_drivers::gicv3::GicV3;
+use thyra_kernel::hook::AtomicHook;
 use thyra_kernel::{kprintln, timer};
 
 global_asm!(include_str!("boot.s"));
@@ -474,13 +475,13 @@ pub fn unprotect_range(addr: usize, len: usize) {
 /// Handlers by INTID (SGIs and PPIs live below 32, SPIs above). The
 /// dispatch below owns the timer; everything else comes from here.
 const MAX_INTID: usize = 256;
-static HANDLERS: [AtomicUsize; MAX_INTID] = [const { AtomicUsize::new(0) }; MAX_INTID];
+static HANDLERS: [AtomicHook<fn()>; MAX_INTID] = [const { AtomicHook::new() }; MAX_INTID];
 
 pub fn irq_register(intid: usize, handler: fn()) {
     if intid >= MAX_INTID {
         return;
     }
-    HANDLERS[intid].store(handler as usize, Ordering::Release);
+    HANDLERS[intid].set(handler);
     if GIC_GEN.load(Ordering::Relaxed) == 3 {
         gicv3().enable(intid as u32);
     } else {
@@ -489,14 +490,12 @@ pub fn irq_register(intid: usize, handler: fn()) {
 }
 
 fn run_handler(intid: u32) -> bool {
-    match HANDLERS.get(intid as usize).map(|h| h.load(Ordering::Acquire)) {
-        Some(raw) if raw != 0 => {
-            // SAFETY: stored from a valid fn in `irq_register`.
-            let f: fn() = unsafe { core::mem::transmute(raw) };
+    match HANDLERS.get(intid as usize).and_then(|h| h.get()) {
+        Some(f) => {
             f();
             true
         }
-        _ => false,
+        None => false,
     }
 }
 

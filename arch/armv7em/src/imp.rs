@@ -8,6 +8,7 @@
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
+use thyra_kernel::hook::AtomicHook;
 use thyra_kernel::{kprintln, timer};
 
 // PendSV performs every context switch (deferred model): it stacks the
@@ -176,15 +177,11 @@ pub const NUM_IRQS: usize = 150; // the H745's NVIC has 150 lines (HSEM sits at 
 #[used]
 static IRQ_VECTORS: [Vector; NUM_IRQS] = [Vector { handler: irq_dispatch }; NUM_IRQS];
 
-static IRQ_HANDLERS: [core::sync::atomic::AtomicUsize; NUM_IRQS] = {
-    #[allow(clippy::declare_interior_mutable_const)]
-    const Z: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-    [Z; NUM_IRQS]
-};
+static IRQ_HANDLERS: [AtomicHook<fn()>; NUM_IRQS] = [const { AtomicHook::new() }; NUM_IRQS];
 
 /// Install a handler for NVIC interrupt `irq` (also unmasks it).
 pub fn irq_register(irq: usize, handler: fn()) {
-    IRQ_HANDLERS[irq].store(handler as usize, core::sync::atomic::Ordering::Release);
+    IRQ_HANDLERS[irq].set(handler);
     irq_enable(irq);
 }
 
@@ -203,13 +200,7 @@ const NVIC_ICER: usize = 0xE000_E180;
 
 unsafe extern "C" fn irq_dispatch() {
     let irq = active_exception() - 16;
-    let raw = IRQ_HANDLERS
-        .get(irq)
-        .map(|h| h.load(core::sync::atomic::Ordering::Acquire))
-        .unwrap_or(0);
-    if raw != 0 {
-        // SAFETY: stored from a valid `fn()` in `irq_register`.
-        let handler: fn() = core::mem::transmute(raw);
+    if let Some(handler) = IRQ_HANDLERS.get(irq).and_then(|h| h.get()) {
         handler();
     } else {
         // Nobody owns this line. Returning would just re-enter forever
