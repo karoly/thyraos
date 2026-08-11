@@ -1592,13 +1592,21 @@ fn do_cp(src: &str, dst: &str) -> Result<u32, &'static str> {
         }
         return e.vol.copy(sinner, dinner).map_err(copy_err);
     }
-    // Different volumes: split the (two-slot) mount table so both
-    // sides are borrowed at once, and stream reader into writer.
+    // Different volumes: name the missing one before borrowing both
+    // (a typo'd volume should say so, not shrug about "both").
+    if !table.iter().flatten().any(|e| e.name() == sname) {
+        return Err("source volume is not mounted (see `mount`)");
+    }
+    if !table.iter().flatten().any(|e| e.name() == dname) {
+        return Err("destination volume is not mounted (see `mount`)");
+    }
+    // Split the (two-slot) mount table so both sides are borrowed at
+    // once, and stream reader into writer.
     let (a, b) = table.split_at_mut(1);
     let (se, de) = match (a[0].as_mut(), b[0].as_mut()) {
         (Some(x), Some(y)) if x.name() == sname && y.name() == dname => (x, y),
         (Some(x), Some(y)) if y.name() == sname && x.name() == dname => (y, x),
-        _ => return Err("both volumes must be mounted"),
+        _ => return Err("volumes must be mounted"),
     };
     let mut w = de.vol.create(dinner).map_err(copy_err)?;
     let mut werr = None;
