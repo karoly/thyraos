@@ -50,7 +50,7 @@ mod comm;
 #[cfg(all(feature = "shell", feature = "board-devices"))]
 mod board_cmds;
 
-#[cfg(all(feature = "shell", feature = "stm32h7-bench"))]
+#[cfg(all(feature = "shell", any(feature = "stm32h7-bench", feature = "xmc4-bench")))]
 mod net;
 
 /// Spawn every `#[task]`-annotated function in the selected example whose

@@ -1,35 +1,133 @@
-//! DISCO glue for the [`thyra_net`] IPv4 stack: pin routing, PHY
-//! bring-up, the AXI-SRAM frame scratch, the shell commands (`net`,
-//! `ntp`, `http`) and the `netd` background task that keeps the board
+//! Board glue for the [`thyra_net`] IPv4 stack: PHY bring-up, the
+//! frame scratch, the shell commands (`net`, `ntp`, `http`,
+//! `speedtest`) and the `netd` background task that keeps the board
 //! answering ARP and ping between commands and renews the DHCP lease
-//! at half-life.
+//! at half-life. Everything except the [`glue`] module is
+//! board-independent; the DISCO (EQOS MAC, MII) and the XMC4700
+//! Relax Kit (the older Synopsys MAC, RMII) both plug in there.
 //!
 //! Ownership: `NET` is one mutex over the whole interface. Commands
 //! hold it for their entire exchange; `netd` takes it in short sips.
 //! A command that waits seconds therefore also answers pings (its own
 //! polling does that), and `netd` covers the quiet stretches.
 //!
-//! History: bringing this stack up once "wedged the M4". The real
-//! mechanism was nothing in here: routing PA1 as ETH_RX_CLK fed a
-//! 25 MHz clock into EXTI line 1, which doubled as the M4's doorbell
-//! interrupt, and the storm starved that core. The doorbells live on
-//! HSEM notifications now (see the platform mains).
+//! History: bringing this stack up once "wedged the M4" on the H745.
+//! The real mechanism was nothing in here: routing PA1 as ETH_RX_CLK
+//! fed a 25 MHz clock into EXTI line 1, which doubled as the M4's
+//! doorbell interrupt, and the storm starved that core. The doorbells
+//! live on HSEM notifications now (see the platform mains).
 
 use thyra_kernel::prelude::*;
 use thyra_kernel::sync::Mutex;
 
 use board_current as board;
 use thyra_drivers::phy;
-use thyra_drivers::stm32h7::{eth, gpio, rtc};
 use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpStep};
 
+/// What differs per board: pad routing, the MDIO bus and MAC device
+/// types, the MAC address source, and whether an RTC is wired.
+#[cfg(feature = "stm32h7-bench")]
+mod glue {
+    use board_current as board;
+    use thyra_drivers::stm32h7::{eth, gpio, rtc};
+
+    pub use eth::board_mac;
+    pub type Dev = eth::Eth;
+
+    /// Route the pads once and power the MAC's bus clocks; returns
+    /// the station-management bus.
+    pub fn mdio_up() -> eth::Mdio {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            for p in board::ETH_MII_PINS {
+                let pin = gpio::Pin::from_ref(p);
+                pin.very_high_speed(); // 25 MHz MII edges
+                pin.into_alternate(p.af);
+            }
+            for p in [board::ETH_MDIO, board::ETH_MDC] {
+                gpio::Pin::from_ref(p).into_alternate(p.af);
+            }
+        }
+        eth::Mdio::new()
+    }
+
+    pub fn dev_up(mac: &[u8; 6], speed100: bool, full_duplex: bool) -> Option<Dev> {
+        eth::Eth::up(&board::ETH_SRAM, mac, speed100, full_duplex)
+    }
+
+    /// The H7's RTC is driven: set it, report success.
+    pub fn rtc_set(y: u16, mo: u8, d: u8, h: u8, mi: u8, s: u8) -> Option<bool> {
+        Some(rtc::init().is_some() && rtc::set_ymd(y, mo, d) && rtc::set_hms(h, mi, s))
+    }
+}
+
+#[cfg(feature = "xmc4-bench")]
+mod glue {
+    use board_current as board;
+    use thyra_drivers::xmc4::{eth, gpio};
+
+    pub use eth::board_mac;
+    pub type Dev = eth::Eth;
+
+    /// Route the ETH0_CON input muxes and the pads (port control
+    /// before module enable, the vendor's order), then ungate the
+    /// MAC. RX pads are plain inputs (two of them on the analog port
+    /// P15, where `into_input` also lifts PDISC); TX pads get the
+    /// strong-medium pad class the 50 MHz RMII timing needs; MDIO is
+    /// the MAC's own via hardware control (HW0).
+    pub fn mdio_up() -> eth::Mdio {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            eth::rmii_route(&eth::RmiiSources {
+                rxd0: board::ETH_RXD0_SRC,
+                rxd1: board::ETH_RXD1_SRC,
+                rxer: board::ETH_RXER_SRC,
+                clk_rmii: board::ETH_CLK_RMII_SRC,
+                crs_dv: board::ETH_CRS_DV_SRC,
+                mdio: board::ETH_MDIO_SRC,
+            });
+            for p in board::ETH_RX_PINS {
+                gpio::Pin::from_ref(p).into_input(false);
+            }
+            for p in board::ETH_TX_PINS.iter().chain(&[board::ETH_MDC]) {
+                let pin = gpio::Pin::from_ref(*p);
+                pin.output_strength(1); // strong, medium edge
+                pin.set_mode(gpio::Mode::Alt(p.af));
+            }
+            let mdo = gpio::Pin::from_ref(board::ETH_MDO);
+            mdo.output_strength(0); // strong, sharp edge
+            mdo.hardware_control();
+        }
+        // The MDC divider wants the real clock; the calibration task
+        // publishes it a couple of seconds after boot. Until then
+        // assume the PLL target: at either true rate that choice
+        // keeps MDC inside the IEEE ceiling.
+        let hz = match thyra_kernel::measure_cpu_hz() {
+            0 => 144_000_000,
+            h => h,
+        };
+        eth::Mdio::new(hz)
+    }
+
+    pub fn dev_up(mac: &[u8; 6], speed100: bool, full_duplex: bool) -> Option<Dev> {
+        eth::Eth::up(&board::ETH_SRAM, mac, speed100, full_duplex)
+    }
+
+    /// No settable RTC wired on this board yet.
+    pub fn rtc_set(_y: u16, _mo: u8, _d: u8, _h: u8, _mi: u8, _s: u8) -> Option<bool> {
+        None
+    }
+}
+
 /// Layout within the board tree's ETH_SRAM region: the driver claims
-/// the first `eth::RAM_CLAIM` bytes for its DMA rings and buffers,
-/// the platform takes the rest. Nothing here may live in .bss: the
-/// M7's DTCM is nearly full and its last bytes are the
-/// boot/interrupt stack; 2.3 KiB of new statics once left it 512
-/// bytes and the board fault-looped at the first tick (the linker now
-/// asserts 2 KiB headroom).
+/// its first bytes (`RAM_CLAIM`, 32 KiB on both MACs) for DMA rings
+/// and buffers, the platform takes the rest. Nothing here may live in
+/// .bss: on the H745 the M7's DTCM is nearly full and its last bytes
+/// are the boot/interrupt stack; 2.3 KiB of new statics once left it
+/// 512 bytes and the board fault-looped at the first tick (the linker
+/// now asserts 2 KiB headroom).
 ///
 ///   +0x8000  RX frame scratch (1600 B)
 ///   +0x8700  TX frame scratch (1600 B)
@@ -39,26 +137,10 @@ use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpStep};
 const RX_SCRATCH: usize = board::ETH_SRAM.base + 0x8000;
 const TX_SCRATCH: usize = board::ETH_SRAM.base + 0x8700;
 
-static NET: Mutex<Option<Netif<eth::Eth>>> = Mutex::new(None);
+static NET: Mutex<Option<Netif<glue::Dev>>> = Mutex::new(None);
 
 fn now_ms() -> u32 {
     timer::ticks().wrapping_mul(10) // 100 Hz kernel tick
-}
-
-fn route_pins() {
-    use core::sync::atomic::{AtomicBool, Ordering};
-    static ROUTED: AtomicBool = AtomicBool::new(false);
-    if ROUTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    for p in board::ETH_MII_PINS {
-        let pin = gpio::Pin::from_ref(p);
-        pin.very_high_speed(); // 25 MHz MII edges
-        pin.into_alternate(p.af);
-    }
-    for p in [board::ETH_MDIO, board::ETH_MDC] {
-        gpio::Pin::from_ref(p).into_alternate(p.af);
-    }
 }
 
 /// PHY link + MAC/DMA up, no addresses yet. Returns the error text for
@@ -68,8 +150,7 @@ fn link_up() -> Result<(), &'static str> {
     if net.is_some() {
         return Ok(());
     }
-    route_pins();
-    let mut mdio = eth::Mdio::new();
+    let mut mdio = glue::mdio_up();
     let addr = phy::find(&mut mdio, board::ETH_PHY_ADDR).ok_or("no PHY on MDIO")?;
     let mut bmsr = 0;
     for _ in 0..40 {
@@ -83,9 +164,8 @@ fn link_up() -> Result<(), &'static str> {
         return Err("no link (cable?)");
     }
     let (speed100, full_duplex) = phy::negotiated(&mut mdio, addr);
-    let mac = eth::board_mac();
-    let dev = eth::Eth::up(&board::ETH_SRAM, &mac, speed100, full_duplex)
-        .ok_or("MAC DMA reset stuck")?;
+    let mac = glue::board_mac();
+    let dev = glue::dev_up(&mac, speed100, full_duplex).ok_or("MAC DMA reset stuck")?;
     // SAFETY: fixed scratch addresses nothing else references; taken
     // exactly once (guarded by `net.is_some()` above under the lock).
     let (rx, tx) = unsafe {
@@ -273,9 +353,15 @@ thyra_kernel::command!("ntp", "ntp [server]: SNTP time, sets the RTC (UTC)", |ar
         Err(e) => kprintln!("ntp: {e}: FAIL"),
         Ok(unix) => {
             let (y, mo, d, h, mi, s) = civil(unix);
-            kprintln!("unix {unix}: {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC");
-            let rtc_ok = rtc::init().is_some() && rtc::set_ymd(y, mo, d) && rtc::set_hms(h, mi, s);
-            kprintln!("rtc {}: {}", if rtc_ok { "set" } else { "not set" }, if rtc_ok { "PASS" } else { "FAIL" });
+            kprintln!("unix {unix}: {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC: PASS");
+            match glue::rtc_set(y, mo, d, h, mi, s) {
+                None => {} // no RTC wired on this board
+                Some(ok) => kprintln!(
+                    "rtc {}: {}",
+                    if ok { "set" } else { "not set" },
+                    if ok { "PASS" } else { "FAIL" }
+                ),
+            }
         }
     }
 });
@@ -378,7 +464,7 @@ fn take_u32(b: &[u8]) -> (u32, &[u8]) {
 /// One control request to the peer; returns up to 63 payload bytes of
 /// the first reply starting with `want`.
 fn speed_ctl(
-    n: &mut Netif<eth::Eth>,
+    n: &mut Netif<glue::Dev>,
     peer: thyra_net::Ip,
     msg: &[u8],
     want: &[u8],
@@ -536,7 +622,7 @@ thyra_kernel::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/s
 
 /// The console drops bytes under sustained load: print in paced
 /// chunks, cap the dump, keep counting.
-fn print_paced(n: &Netif<eth::Eth>, p: &Pkt, printed: &mut usize) {
+fn print_paced(n: &Netif<glue::Dev>, p: &Pkt, printed: &mut usize) {
     const CAP: usize = 4096;
     let data = n.payload(p);
     let show = data.len().min(CAP.saturating_sub(*printed));

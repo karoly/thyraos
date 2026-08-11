@@ -54,10 +54,13 @@ impl Pin {
         }
     }
 
-    /// Hand the pin to a peripheral's hardware control (HWSEL = HW0):
-    /// how SDMMC owns its pins on this part; direction and function
-    /// switch with the controller's state machine, no ALT function
-    /// involved.
+    /// Hand the pin to a peripheral's hardware control (HWSEL = HW0,
+    /// the pin's *first* hardware controller): how SDMMC owns its
+    /// pins and how the ETH MAC owns the bidirectional MDIO line;
+    /// direction and function switch with the controller's state
+    /// machine, no ALT function involved. (Trap found on silicon:
+    /// P2.0's ETH0.MDO slot is HW0, not HW1; under HW1 the pin never
+    /// drives and every PHY read floats to 0xFFFF.)
     pub fn hardware_control(&self) {
         self.set_mode(Mode::InputTristate);
         self.enable_digital();
@@ -65,6 +68,17 @@ impl Pin {
             let r = (self.base + 0x74) as *mut u32; // HWSEL
             let shift = (self.n as u32) * 2;
             write_volatile(r, read_volatile(r) & !(0b11 << shift) | (0b01 << shift));
+        }
+    }
+
+    /// Pad driver mode (PDR, 3-bit field per pin): 0 strong-sharp,
+    /// 1 strong-medium, 2 strong-soft (reset), 4 medium, 7 weak. The
+    /// 50 MHz RMII outputs need the strong classes.
+    pub fn output_strength(&self, pdr: u8) {
+        unsafe {
+            let r = (self.base + 0x40 + 4 * (self.n as usize / 8)) as *mut u32;
+            let shift = 4 * (self.n as u32 % 8);
+            write_volatile(r, read_volatile(r) & !(0b111 << shift) | ((pdr as u32) << shift));
         }
     }
 

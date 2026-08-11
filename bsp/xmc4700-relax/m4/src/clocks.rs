@@ -164,8 +164,13 @@ pub fn init() -> Option<u32> {
         // The reset default switches to fOFI on WFI, which stops SysTick
         // dead: the kernel idles into a sleep it can never be woken from.
         // Infineon's own system file never touches this, because their
-        // examples don't sleep.
-        write_volatile(SLEEPCR as *mut u32, 1);
+        // examples don't sleep. ETH0CR (bit 18) is the same trap one
+        // field over: by default the ethernet clock GATES during WFI,
+        // so with an idling kernel the MAC's DMA freezes mid-burst and
+        // every frame dies in the RX FIFO while the MAC's own counters
+        // (on the PHY-supplied RMII clock) keep counting. Found on
+        // silicon by exactly that signature.
+        write_volatile(SLEEPCR as *mut u32, 1 | 1 << 18);
 
         let c0 = read_volatile(PLLCON0 as *const u32);
         write_volatile(PLLCON0 as *mut u32, c0 & !OSCDISCDIS);

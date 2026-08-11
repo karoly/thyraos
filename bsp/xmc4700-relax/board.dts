@@ -31,11 +31,42 @@
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
     };
 
+    /* ETH0, the on-chip MAC, wired to the board's PHY over RMII
+     * (KSZ8081-class part at address 0; wiring cross-checked against
+     * the vendor pin map and the board's upstream device trees).
+     * Station management: MDC is a plain ALT1 output, but MDIO is
+     * bidirectional and P2.0 hands it to the MAC via hardware
+     * control (HWSEL = HW0), so its pin carries no alt digit. */
+    ethernet@5000C000 {
+        compatible = "thyra,mmio";
+        reg = <0x5000C000 0x2000>;
+        pins = "P2.0", "P2.7.1"; /* MDO (HW1), MDC */
+        thyra,export = "ETH";
+        thyra,pin-exports = "ETH_MDO", "ETH_MDC";
+    };
+    /* DSRAM2, the block the manual sets aside for communication
+     * masters: DMA rings and buffers at the bottom (driver layout),
+     * frame scratch and the netd stack above (platform layout). Kept
+     * out of the linker script; this export is the single source of
+     * the base address. */
+    eth-sram {
+        compatible = "thyra,region";
+        reg = <0x20020000 0x20000>;
+        thyra,export = "ETH_SRAM";
+    };
+
     /* microSD slot on the SDMMC (board manual Table 9). These pins are
      * HARDWARE-controlled (HWSEL = HW0), not ALT-muxed: the alt digit
      * is deliberately absent. Order: CLK, CMD, DAT0..DAT3. */
     pin-arrays {
         SD_PINS = "P3.6", "P3.5", "P4.0", "P1.6", "P1.7", "P4.1";
+        /* RMII data path. TX pins are ALT1 outputs and need a strong
+         * pad-driver class for the 50 MHz timing; RX pins are plain
+         * inputs behind the ETH0_CON multiplexer (sources below).
+         * P15.8/P15.9 sit on an analog port: PDISC applies. Order:
+         * TX_EN, TXD0, TXD1 / RXD0, RXD1, RXER, CLK_RMII, CRS_DV. */
+        ETH_TX_PINS = "P2.5.1", "P2.8.1", "P2.9.1";
+        ETH_RX_PINS = "P2.2", "P2.3", "P2.4", "P15.8", "P15.9";
     };
 
     /* Silkscreen labels, never colours. Buttons sit on the analog port
@@ -51,10 +82,14 @@
         button-1 { label = "BUTTON2"; gpios = "P15.12"; active-low; };
     };
 
-    /* XMC4700-F144K2048: 2 MiB flash, 352 KiB SRAM in three blocks. */
+    /* XMC4700-F144K2048: 2 MiB flash, 352 KiB SRAM in three blocks.
+     * PSRAM sits at the TOP of the code region (0x1FFE8000, ending at
+     * 0x20000000 where DSRAM1 begins), not at 0x10000000: that whole
+     * range is reserved and bus-faults (probed the hard way; RM
+     * memory map agrees). */
     memory-map {
         m-flash  { label = "FLASH";  kind = "flash"; reg = <0x08000000 0x200000>; };
-        m-psram  { label = "PSRAM1"; kind = "sram";  reg = <0x10000000 0x10000>; speed = "code"; };
+        m-psram  { label = "PSRAM1"; kind = "sram";  reg = <0x1FFE8000 0x18000>; speed = "code"; };
         m-dsram1 { label = "DSRAM1"; kind = "sram";  reg = <0x20000000 0x20000>; speed = "system"; };
         m-dsram2 { label = "DSRAM2"; kind = "sram";  reg = <0x20020000 0x20000>; speed = "comm"; };
     };
@@ -68,5 +103,16 @@
 
     constants-u8 {
         CONSOLE_DX0_SOURCE = <1>; /* DX0B */
+        /* The PHY answers at 0 (board straps); the shell still scans
+         * on a miss. */
+        ETH_PHY_ADDR = <0>;
+        /* ETH0_CON input-select columns for this board's wiring:
+         * A=0, B=1, C=2, D=3 against the pins in ETH_RX_PINS/ETH_MDO. */
+        ETH_RXD0_SRC = <0>;     /* P2.2  = A */
+        ETH_RXD1_SRC = <0>;     /* P2.3  = A */
+        ETH_RXER_SRC = <0>;     /* P2.4  = A */
+        ETH_CLK_RMII_SRC = <2>; /* P15.8 = C */
+        ETH_CRS_DV_SRC = <2>;   /* P15.9 = C */
+        ETH_MDIO_SRC = <1>;     /* P2.0  = B */
     };
 };

@@ -31,7 +31,14 @@ changes.
     stops SysTick once the system runs from the PLL: the kernel idles
     into a sleep nothing can wake it from. `clocks.rs` sets it to keep
     the PLL running through sleep. (Infineon's system file never touches
-    this; their examples don't idle.)
+    this; their examples don't idle.) The same register's `ETH0CR` bit
+    is the identical trap one field over: by default the **ethernet
+    clock gates during WFI**, so with an idling kernel the MAC's DMA
+    freezes mid-burst; see the Ethernet section.
+  - `PSRAM1` (code SRAM) lives at `0x1FFE8000`, at the *top* of the
+    code region abutting DSRAM1 at 0x20000000. Address 0x10000000 is
+    reserved space and bus-faults (probed the hard way while chasing
+    the ethernet DMA; the RM memory map agrees).
 - **microSD slot**: SDMMC controller at `0x4801C000`, a standard SDHCI
   register layout (unlike the STM32H7's own IP). The driver speaks the
   SD-card identification flow (CMD8 / ACMD41; the card *publishes* its
@@ -53,9 +60,49 @@ changes.
     repeated multi-MB `fsum` runs with identical checksums, ~240 KB/s
     polled. Bench: `sdinfo` (CID name, capacity), `sddiag [blocks]`
     (bulk-read soak with controller state on failure).
+- **Ethernet**: the on-chip MAC (the older Synopsys core, version
+  register 0x1037; MAC at `0x5000C000`, DMA at +0x1000) wired to a
+  KSZ8081-class PHY over **RMII**, PHY address 0. The same `thyra-net`
+  stack and shell commands as the DISCO (`net`, `ntp`, `http`,
+  `speedtest`, the `netd` attendant); the board-specific glue is the
+  `glue` module in `examples/src/net.rs`. Verified on silicon: DHCP
+  lease on the wired LAN in ~270 ms, DNS + SNTP, HTTP GET through the
+  gateway, promiscuous sniff. (DHCP *renew* gets no ACK on the office
+  network; the identical code renews fine on the DISCO's LAN, so that
+  is site policy, and lease expiry re-acquisition is the backstop.)
+  Facts that matter, all found on silicon:
+  - **`SCU_CLK.SLEEPCR.ETH0CR` must be set** or the ethernet clock
+    gates on every WFI: the MAC's own counters keep counting (they run
+    on the PHY-supplied 50 MHz RMII clock) while the DMA freezes
+    mid-burst, so frames pile into the RX FIFO and die as overflows
+    with the descriptor never written back. With an idling kernel that
+    presents as "MDIO works, counters count, zero frames delivered".
+  - **MDIO's data line is hardware-controlled, HW0**: P2.0 carries
+    ETH0.MDO via `HWSEL = 01` (the *first* hardware controller; the
+    vendor tree calls it "periph1"). Routed as HW1 the pin never
+    drives and every PHY register read floats to 0xFFFF. MDC is a
+    plain ALT1 output on P2.7.
+  - **Plain 4-word descriptors, chained** (`TCH`/`RCH`, buffer2 = next
+    descriptor). The vendor library's 8-word ATDS shape only works
+    with its checksum-offload/timestamp engines feeding the extra
+    words; with both off the RX DMA wedges in the "time-stamp write"
+    state after the first frame.
+  - RX input muxing is chip-level, `ETH0_CON` at `0x50004040`: this
+    board is RXD0/RXD1/RXER on column A (P2.2/P2.3/P2.4), CLK_RMII and
+    CRS_DV on column C (P15.8/P15.9, the analog port: PDISC applies),
+    MDIO on column B, `INFSEL` = RMII. Selects live in the board tree.
+  - The bus matrix connects the ethernet master to **DSRAM1 and DSRAM2
+    only** (RM figure 1-2). Rings and buffers live in DSRAM2
+    (`ETH_SRAM`, the block the RM itself names "Communication SRAM"),
+    which the linker never touches; layout mirrors the DISCO
+    (driver claims the bottom 32 KiB, frame scratch and the netd stack
+    above).
+  - MAC address is a locally-administered constant: unlike the H7
+    there is no documented per-die unique id on this part.
 - **Drivers**: USIC-UART, GPIO, SCU, CCU4 (µs timebase), FCE (CRC-32),
-  DTS (die temperature), SDMMC (microSD). Shell bench: `now`, `crc`,
-  `temp`, `sdinfo`, `sddiag`.
+  DTS (die temperature), SDMMC (microSD), ETH (RMII ethernet). Shell
+  bench: `now`, `crc`, `temp`, `sdinfo`, `sddiag`, plus the net
+  commands above.
   - CCU4 needs **two** gates: the peripheral gate (CGATCLR0) *and* the
     CCU clock domain (`SCU_CLK.CLKSET.CCUCEN`); without the latter every
     register reads 0. Its slices also need the module prescaler started
@@ -67,7 +114,7 @@ changes.
     §3.2.5), valid with `DTSCON.BGTRIM = 8`, `REFTRIM = 4`, which the
     driver programs. ±1 °C linearity, ±6 °C offset.
   Planned: ERU (pin interrupts, replacing the polled button), VADC,
-  GPDMA, CAN, Ethernet.
+  GPDMA, CAN.
 - **Devices** (all hardware-verified, named by silkscreen label):
   `LED1` = P5.9, `LED2` = P5.8, `BUTTON1` = P15.13, `BUTTON2` = P15.12
   (buttons active low). Check them with `led` / `button` in the shell.
