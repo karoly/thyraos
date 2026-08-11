@@ -127,7 +127,7 @@ extern "C" fn kmain() -> ! {
         preemptive: true,
         measure_cpu_hz: thyra_drivers::xmc4::cpuclk::measure_cpu_hz,
         cpus: &board::CPUS,
-        memories: &[],
+        memories: &board::MEMORIES,
         core_id: 0,
         cluster_id: 0,
         shared_ipc: 0,
