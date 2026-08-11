@@ -25,6 +25,9 @@ pub use amp::{ctl_ask, probe_peer};
 /// image with a shell references this to anchor the crate.
 pub fn anchor() {}
 
+#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4"))]
+mod net;
+
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
 thyra_kernel::command!("peek", "peek <hexaddr> [words]: read memory (faults kill the shell)", |args| {

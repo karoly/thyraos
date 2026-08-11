@@ -26,7 +26,7 @@ use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpStep};
 
 /// What differs per board: pad routing, the MDIO bus and MAC device
 /// types, the MAC address source, and whether an RTC is wired.
-#[cfg(feature = "stm32h7-bench")]
+#[cfg(feature = "eth-stm32h7")]
 mod glue {
     use board_current as board;
     use thyra_drivers::stm32h7::{eth, gpio, rtc};
@@ -63,7 +63,7 @@ mod glue {
     }
 }
 
-#[cfg(feature = "xmc4-bench")]
+#[cfg(feature = "eth-xmc4")]
 mod glue {
     use board_current as board;
     use thyra_drivers::xmc4::{eth, gpio};

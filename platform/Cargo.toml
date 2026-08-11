@@ -18,3 +18,12 @@ thyra-hal = { path = "../hal" }
 thyra-fs = { path = "../fs" }
 thyra-fdt = { path = "../fdt" }
 thyra-api = { path = "../api" }
+thyra-net = { path = "../net", optional = true }
+thyra-drivers = { path = "../drivers", optional = true }
+board-current = { path = "../bsp/current", optional = true }
+
+[features]
+# Ethernet support pulls the board-specific MAC bring-up glue and the
+# generic net/ntp/http/speedtest commands + netd. Selected per board.
+eth-stm32h7 = ["dep:thyra-net", "dep:thyra-drivers", "dep:board-current"]
+eth-xmc4 = ["dep:thyra-net", "dep:thyra-drivers", "dep:board-current"]

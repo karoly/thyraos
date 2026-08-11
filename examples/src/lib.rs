@@ -47,9 +47,6 @@ mod hal_demo;
 #[cfg(all(feature = "shell", feature = "board-devices"))]
 mod board_cmds;
 
-#[cfg(all(feature = "shell", any(feature = "stm32h7-bench", feature = "xmc4-bench")))]
-mod net;
-
 /// Spawn every `#[task]`-annotated function in the selected example whose
 /// placement matches this kernel instance (linker-section registry).
 pub fn spawn_all(core: thyra_kernel::task::CoreId, cluster: thyra_kernel::task::ClusterId) {

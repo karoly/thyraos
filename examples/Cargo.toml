@@ -32,10 +32,10 @@ shell = ["thyra-kernel/shell"]
 hal-demo = []
 # STM32H7-silicon test benches (hal-demo hw + shell driver commands);
 # requested only by the DISCO platforms.
-stm32h7-bench = []
+stm32h7-bench = ["thyra-platform/eth-stm32h7"]
 nrf53-bench = []
 # XMC4-silicon test benches (shell driver commands + hal-demo hw).
-xmc4-bench = []
+xmc4-bench = ["thyra-platform/eth-xmc4"]
 # RTD16xx-silicon test bench (XpressReal T3 die temperature).
 rtd16xx-bench = []
 # `led`/`button` shell commands for boards following the LED/button

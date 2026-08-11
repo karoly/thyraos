@@ -259,11 +259,14 @@ dependencies = [
 name = "thyra-platform"
 version = "0.1.0"
 dependencies = [
+ "board-current",
  "thyra-api",
+ "thyra-drivers",
  "thyra-fdt",
  "thyra-fs",
  "thyra-hal",
  "thyra-kernel",
+ "thyra-net",
 ]
 
 [[package]]
