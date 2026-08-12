@@ -55,6 +55,38 @@
         thyra,export = "WDOG1";
     };
 
+    /* uSDHC2: the AP6335 (BCM4339) WiFi module's SDIO bus, 4-bit,
+     * 3.3 V only. Facts from the vendor device tree read off the
+     * board (fsl,imx7d-usdhc, GIC SPI 23, non-removable). */
+    usdhc@30b50000 {
+        compatible = "thyra,mmio";
+        reg = <0x30b50000 0x10000>;
+        interrupts = <23>;
+        thyra,export = "WIFI_SDHC";
+    };
+
+    /* GPIO4: bank carrying WL_REG_ON (IO16, the WiFi power rail
+     * switch, active high) per the vendor tree's wlreg_on regulator. */
+    gpio@30230000 {
+        compatible = "thyra,mmio";
+        reg = <0x30230000 0x10000>;
+        thyra,export = "GPIO4";
+    };
+
+    /* IOMUXC and CCM, for the pad routing and clock root the WiFi
+     * bring-up must program itself (U-Boot only touches them for the
+     * peripherals it uses). */
+    iomuxc@30330000 {
+        compatible = "thyra,mmio";
+        reg = <0x30330000 0x10000>;
+        thyra,export = "IOMUXC";
+    };
+    ccm@30380000 {
+        compatible = "thyra,mmio";
+        reg = <0x30380000 0x10000>;
+        thyra,export = "CCM";
+    };
+
     /* DDR3L as U-Boot's bdinfo reports it. */
     dram {
         compatible = "thyra,region";

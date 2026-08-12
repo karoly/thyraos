@@ -166,6 +166,168 @@ fn m4_pump() {
     }
 }
 
+// ---- WiFi bring-up (AP6335 module, BCM4339 die, on uSDHC2) -----------------
+// Facts read off this board's vendor device tree and its running Linux
+// (2026-08-12): SDIO ID 02d0:4335 behind uSDHC2, WL_REG_ON on
+// GPIO4_IO16 (active high), SD2 pads muxed to function 0 with pad
+// config 0x19 (CLK) / 0x59 (CMD, DATA0-3), the WiFi control pads at
+// mux +0x168/+0x174 in mode 5 (GPIO), and the uSDHC2 clock root at
+// 196.36 MHz from SYS_PLL_PFD0/2. U-Boot programs that root itself
+// (init_clk_esdhc), so the CCM writes below are normally confirmations.
+
+static WIFI_HOST: thyra_drivers::imx7::usdhc::Usdhc =
+    unsafe { thyra_drivers::imx7::usdhc::Usdhc::new(board::WIFI_SDHC.base) };
+static GPIO4: thyra_drivers::imx7::gpio::Gpio =
+    unsafe { thyra_drivers::imx7::gpio::Gpio::new(board::GPIO4.base) };
+
+/// WL_REG_ON, the module's power switch.
+const WL_REG_ON: u8 = 16;
+
+/// The chip's FullMAC firmware and this module's calibration, lifted
+/// off the vendor rootfs (md5-verified; see the port README). Both are
+/// downloaded into the chip's RAM at every power-on.
+static WIFI_FW: &[u8] = include_bytes!("../../firmware/fw_bcm4339a0_ag.bin");
+static WIFI_NVRAM_TXT: &[u8] = include_bytes!("../../firmware/nvram_ap6335.txt");
+
+/// Scratch for the download (CMD53 staging), the processed NVRAM blob
+/// and the console dump. Statics, not shell stack.
+static mut WIFI_BUFS: ([u8; 512], [u8; 4096], [u8; 4096]) = ([0; 512], [0; 4096], [0; 4096]);
+
+fn wifi_route_pads_and_clocks() {
+    let mmio = |off: usize, v: u32| unsafe {
+        core::ptr::write_volatile((board::IOMUXC.base + off) as *mut u32, v);
+    };
+    // SD2 pads to the uSDHC (mux mode 0), pull/drive per the vendor tree.
+    for mux in [0x1b8usize, 0x1bc, 0x1c0, 0x1c4, 0x1c8, 0x1cc] {
+        mmio(mux, 0);
+    }
+    mmio(0x428, 0x19); // SD2_CLK
+    for pad in [0x42cusize, 0x430, 0x434, 0x438, 0x43c] {
+        mmio(pad, 0x59); // SD2_CMD, SD2_DATA0..3
+    }
+    // WiFi control pads to GPIO (mode 5): WL_REG_ON and the module's
+    // host-wake line.
+    mmio(0x168, 0x5);
+    mmio(0x3d8, 0x59);
+    mmio(0x174, 0x5);
+    mmio(0x3e4, 0x59);
+
+    unsafe {
+        // Gate uSDHC2 on (CCGR109) and make sure its root is running;
+        // 0x1100_0001 = enable, SYS_PLL_PFD0 (392.7 MHz), post-div 2.
+        core::ptr::write_volatile((board::CCM.base + 0x4000 + 109 * 0x10) as *mut u32, 0x3);
+        let root = (board::CCM.base + 0x8000 + 87 * 0x80) as *mut u32;
+        if core::ptr::read_volatile(root) & 1 << 28 == 0 {
+            core::ptr::write_volatile(root, 0x1100_0001);
+        }
+    }
+}
+
+thyra_kernel::command!("wifi", "wifi: power the BCM4339 and probe it on SDIO", |_| {
+    use thyra_drivers::imx7::usdhc;
+    wifi_route_pads_and_clocks();
+    // Power cycle the module: REG_ON low, then high, then let the
+    // chip's internal power-up finish (the datasheet asks for ms, the
+    // vendor driver waits far longer; be generous, this is bring-up).
+    GPIO4.dir_output(WL_REG_ON);
+    GPIO4.set(WL_REG_ON, false);
+    thyra_kernel::sched::sleep_ms(10);
+    GPIO4.set(WL_REG_ON, true);
+    thyra_kernel::sched::sleep_ms(150);
+
+    if let Err(e) = WIFI_HOST.init() {
+        return thyra_kernel::kprintln!("wifi: host init failed: {e:?}");
+    }
+    let card = match usdhc::enumerate(&WIFI_HOST) {
+        Ok(card) => {
+            thyra_kernel::kprintln!(
+                "wifi: SDIO card up: {:04x}:{:04x} (ocr {:#010x}, {} functions, rca {:#06x}, cccr rev {:#04x})",
+                card.vendor,
+                card.device,
+                card.ocr,
+                card.functions,
+                card.rca,
+                card.cccr_rev,
+            );
+            card
+        }
+        Err(e) => return thyra_kernel::kprintln!("wifi: enumeration failed: {e:?}"),
+    };
+    let _ = card;
+
+    // Slice 2: through function 1 onto the chip's backplane.
+    let bp = thyra_drivers::bcm43xx::Backplane::new(&WIFI_HOST);
+    if let Err(e) = bp.full_speed() {
+        return thyra_kernel::kprintln!("wifi: full-speed switch failed: {e:?}");
+    }
+    if let Err(e) = bp.enable_f1() {
+        return thyra_kernel::kprintln!("wifi: F1 enable failed: {e:?}");
+    }
+    if let Err(e) = bp.request_alp() {
+        return thyra_kernel::kprintln!("wifi: ALP clock not granted: {e:?}");
+    }
+    if let Err(e) = bp.set_block_size(1, 64) {
+        return thyra_kernel::kprintln!("wifi: F1 block size failed: {e:?}");
+    }
+    match bp.chip_id() {
+        Ok((id, rev)) => {
+            thyra_kernel::kprintln!("wifi: backplane up: chip {id:#06x} rev {rev}")
+        }
+        Err(e) => return thyra_kernel::kprintln!("wifi: backplane read failed: {e:?}"),
+    }
+
+    // Slice 3: firmware and NVRAM into chip RAM, then let it boot.
+    let cores = match bp.discover_cores() {
+        Ok(c) => c,
+        Err(e) => return thyra_kernel::kprintln!("wifi: EROM walk failed: {e:?}"),
+    };
+    thyra_kernel::kprintln!(
+        "wifi: cores: cc {:#010x} sdiod {:#010x} arm {:#010x}/{:#010x} d11 {:#010x}",
+        cores.chipcommon,
+        cores.sdiod,
+        cores.arm,
+        cores.arm_wrap,
+        cores.d11,
+    );
+    if bp.request_ht().is_err() {
+        // Not fatal: the download also runs on the ALP clock, just
+        // slower; report and continue.
+        thyra_kernel::kprintln!("wifi: HT clock not granted, downloading on ALP");
+    }
+    // SAFETY: the shell runs commands one at a time; these buffers
+    // belong to this command alone.
+    let (scratch, nvbuf, console) = unsafe { &mut *core::ptr::addr_of_mut!(WIFI_BUFS) };
+    let nvlen = thyra_drivers::bcm43xx::build_nvram(WIFI_NVRAM_TXT, nvbuf);
+    thyra_kernel::kprintln!(
+        "wifi: downloading {} bytes firmware + {} bytes nvram",
+        WIFI_FW.len(),
+        nvlen
+    );
+    if let Err(e) = bp.start_firmware(&cores, WIFI_FW, &nvbuf[..nvlen], scratch) {
+        return thyra_kernel::kprintln!("wifi: firmware start failed: {e:?}");
+    }
+    // Give the CR4 time to boot and publish its shared area.
+    thyra_kernel::sched::sleep_ms(250);
+    let caddr = match bp.console_addr() {
+        Ok(a) => a,
+        Err(e) => return thyra_kernel::kprintln!("wifi: no shared area from firmware: {e:?}"),
+    };
+    match bp.read_console(caddr, console) {
+        Ok(n) => {
+            for line in console[..n].split(|&b| b == b'\n') {
+                if line.is_empty() {
+                    continue;
+                }
+                if let Ok(s) = core::str::from_utf8(line) {
+                    thyra_kernel::kprintln!("wl: {}", s.trim_end());
+                }
+            }
+            thyra_kernel::kprintln!("wifi: firmware is up ({n} console bytes)");
+        }
+        Err(e) => thyra_kernel::kprintln!("wifi: console read failed: {e:?}"),
+    }
+});
+
 fn irq_init() {
     thyra_arch_armv7a::init_irqs_and_timer(board::GICD.base, board::GICC.base);
 }

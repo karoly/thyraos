@@ -2,6 +2,7 @@
 
 #![no_std]
 
+pub mod bcm43xx;
 pub mod bitbang_spi;
 pub mod ft5336;
 pub mod nrf53;
