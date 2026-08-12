@@ -16,6 +16,8 @@
 #![no_std]
 #![no_main]
 
+mod devices;
+
 use board_current as board;
 use thyra_drivers::rtt;
 use thyra_kernel::ipc::ByteRing;
@@ -209,6 +211,9 @@ fn platform_tasks() {
     LOG_PUMP.spawn("log-pump", 3, log_pump).unwrap();
     BATTERY.spawn("battery", 4, battery_gauge).unwrap();
     HEARTBEAT.spawn("heartbeat", 4, heartbeat).unwrap();
+    // Register the on-board NOR flash (and console) so `/dev`, `mount`
+    // and disk-loaded programs work in every image, as on other boards.
+    devices::register();
 }
 
 fn irq_init() {

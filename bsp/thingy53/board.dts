@@ -91,6 +91,16 @@
          * by driving BAT_MEAS_ENABLE high. Divider is 1.5 M over
          * 180 k, so the pin sees V_bat * 180/1680 (4.2 V -> 450 mV). */
         BAT_MEAS_EN = "P0.16";
+        /* On-board MX25R6435F 8-Mbyte serial NOR, wired to the SoC's
+         * QSPI pins but driven here as plain single-bit SPI (the SPIM
+         * is EasyDMA-only, so a bit-banged bus keeps the file-layer
+         * bring-up trivial). Only four lines reach the SoC: IO2/IO3
+         * (the chip's WP#/HOLD#) are board-tied, so the part stays in
+         * single-SPI mode. CS is a plain GPIO the driver frames. */
+        FLASH_SCK = "P0.17";
+        FLASH_MOSI = "P0.13";
+        FLASH_MISO = "P0.14";
+        FLASH_CS = "P0.18";
     };
 
     /* nRF5340 map: application core 1 MiB flash + 512 KiB RAM, network
