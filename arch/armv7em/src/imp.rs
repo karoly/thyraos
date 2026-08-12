@@ -327,6 +327,11 @@ pub fn irq_restore(flags: usize) {
     }
 }
 
+/// Nothing to unmask at thread start: the deferred-switch model only
+/// runs PendSV once the blocking section has restored PRIMASK, so a
+/// fresh thread already begins with interrupts open.
+pub fn irq_unmask() {}
+
 /// Build the initial PendSV-shaped frame for a fresh thread: a software
 /// frame (r3-r11, EXC_RETURN) under a fabricated hardware exception frame
 /// (r0 = arg, pc = entry, xPSR = Thumb). The thread starts life by being
@@ -426,7 +431,12 @@ extern "C" fn _thyra_armv7em_arm_guard() {
 /// `_thyra_armv7em_arm_guard`; v8-M: MSPLIM), armed on every context
 /// switch. Both cover EVERY thread; the per-slot MPU scheme this
 /// replaces ran out of regions at slot 8.
-pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
+pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) -> usize {
+    // The rolling guard is armed per context switch, not per slot, and
+    // covers only the RUNNING thread's base: the generic STACK_GUARD
+    // skip already keeps scans out of it.
+    0
+}
 
 /// Nothing to disarm per slot: the rolling guard never outlives the
 /// context switch that armed it.

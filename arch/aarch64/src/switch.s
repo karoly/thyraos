@@ -38,10 +38,12 @@ _thyra_switch:
 
 // First-run entry for a fresh thread: init_stack parks the entry fn in
 // x19 and its argument in x20, and points x30 here. If the entry function
-// returns, the task exits cleanly.
+// returns, the task exits cleanly. IRQs stay MASKED here: the kernel
+// trampoline unmasks them itself, after it has released the critical
+// section the fresh thread inherits (unmasking first let the tick
+// nest that section and switch at depth 2).
 .global _thyra_thread_tramp
 _thyra_thread_tramp:
-    msr     daifclr, #2
     mov     x0, x20
     blr     x19
     bl      _thyra_task_exit

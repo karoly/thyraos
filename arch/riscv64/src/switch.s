@@ -71,13 +71,10 @@ _thyra_switch:
 // First-run entry for a fresh thread: init_stack parks the entry fn in
 // s0 and its argument in s1, and points ra here. If the entry function
 // returns, the task exits cleanly.
+// Interrupts stay off here: the kernel trampoline enables them after
+// it releases the critical section the fresh thread inherits.
 .global _thyra_thread_tramp
 _thyra_thread_tramp:
-.if MMODE
-    csrsi   mstatus, 8          # MIE: interrupts on
-.else
-    csrsi   sstatus, 2          # SIE: interrupts on
-.endif
     mv      a0, s1
     jalr    s0
     call    _thyra_task_exit

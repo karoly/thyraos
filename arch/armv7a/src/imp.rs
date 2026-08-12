@@ -197,6 +197,13 @@ pub fn irq_restore(flags: usize) {
     }
 }
 
+/// Unmask IRQs (the trampoline's post-handover enable).
+pub fn irq_unmask() {
+    unsafe {
+        asm!("cpsie i");
+    }
+}
+
 /// Build the initial `_thyra_switch` frame: r4 = entry, r5 = arg,
 /// lr = trampoline (see switch.s for the layout).
 ///
@@ -220,7 +227,9 @@ pub unsafe fn context_switch(save: *mut *mut u8, load: *mut u8) {
 }
 
 /// No MPU/MMU protection wired yet on this port.
-pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
+pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) -> usize {
+    0
+}
 pub fn unprotect_stack(_slot: usize) {}
 pub fn unprotect_range(_addr: usize, _len: usize) {}
 

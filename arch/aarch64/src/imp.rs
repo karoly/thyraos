@@ -173,12 +173,24 @@ fn clean_image_to_poc() {
         static __bss_end: u8;
         fn _start();
     }
-    let start = _start as usize & !63;
+    let start = _start as usize & !(PAGE - 1);
     let end = unsafe { core::ptr::addr_of!(__bss_end) } as usize;
-    let mut a = start;
-    while a < end {
-        unsafe { asm!("dc cvac, {}", in(reg) a) };
-        a += 64;
+    // Page by page, skipping armed stack guards: `dc cvac` is a data
+    // access, so an unmapped guard page inside the image faults the
+    // sweep (CM data abort). A guard page holds no live data by
+    // definition, so there is nothing to clean there.
+    let mut page = start;
+    while page < end {
+        let guarded = GUARD_VA.iter().any(|g| g.load(Ordering::Relaxed) == page);
+        if !guarded {
+            let stop = end.min(page + PAGE);
+            let mut a = page;
+            while a < stop {
+                unsafe { asm!("dc cvac, {}", in(reg) a) };
+                a += 64;
+            }
+        }
+        page += PAGE;
     }
     unsafe { asm!("dsb sy", "isb") };
 }
@@ -433,7 +445,7 @@ unsafe fn set_page(va: usize, mapped: bool) -> bool {
 }
 
 /// Arm an unmapped guard page at a task stack's base.
-pub fn protect_stack(slot: usize, base: *mut u8, len: usize) {
+pub fn protect_stack(slot: usize, base: *mut u8, len: usize) -> usize {
     let va = base as usize;
     // A guard must sit BELOW live stack, never over it: a stack of one
     // page or less would be entirely inside its own guard.
@@ -442,13 +454,15 @@ pub fn protect_stack(slot: usize, base: *mut u8, len: usize) {
     // and fires on healthy code. Cortex-M's 256-byte MPU guard has no
     // such problem, which is why the threshold lives in the arch.
     if slot == 0 || slot >= GUARD_VA.len() || va % PAGE != 0 || len < 4 * PAGE {
-        return;
+        return 0;
     }
     unsafe {
         if set_page(va, false) {
             GUARD_VA[slot].store(va, Ordering::Relaxed);
+            return PAGE;
         }
     }
+    0
 }
 
 pub fn unprotect_stack(slot: usize) {
@@ -745,6 +759,13 @@ pub fn irq_save() -> usize {
 pub fn irq_restore(flags: usize) {
     unsafe {
         asm!("msr daif, {}", in(reg) flags as u64);
+    }
+}
+
+/// Unmask IRQs on this core (the trampoline's post-handover enable).
+pub fn irq_unmask() {
+    unsafe {
+        asm!("msr daifclr, #2");
     }
 }
 

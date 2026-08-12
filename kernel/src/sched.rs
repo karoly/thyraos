@@ -88,11 +88,21 @@ pub struct ArchApi {
     /// Which core is executing (0 on single-core arches). SMP dispatch
     /// keys every per-core decision on this.
     pub core_id: fn() -> usize,
+    /// Unmask interrupts on this core. Called by the thread trampoline
+    /// AFTER it has released the critical section a fresh thread
+    /// inherits: unmasking earlier (as the arch tramps once did) opens
+    /// a window where the tick IRQ re-enters the still-held kernel
+    /// lock and then context-switches at depth 2. On the deferred
+    /// -switch arch threads already start unmasked, so it may be a
+    /// no-op there.
+    pub irq_unmask: fn(),
     /// Arm a hardware no-access guard at a task stack's base: an MPU
     /// region on Cortex-M, an unmapped page on aarch64. A no-op on
     /// ARMv7-A and riscv64, where a stack overflow therefore corrupts
-    /// silently instead of faulting.
-    pub protect_stack: fn(slot: usize, base: *mut u8, len: usize),
+    /// silently instead of faulting. Returns the bytes actually made
+    /// no-access at the base (0 if nothing was armed), so diagnostics
+    /// that read stack memory know how much of it must not be touched.
+    pub protect_stack: fn(slot: usize, base: *mut u8, len: usize) -> usize,
     /// Disarm a slot's stack guard. A freed slot's memory may be reused
     /// for anything, since the app pool hands blocks back, and a stale
     /// guard over reused memory faults whoever owns it next.
@@ -141,6 +151,9 @@ pub(crate) struct Tcb {
     /// Stack bounds, for diagnostics (watermark scans).
     pub(crate) stack_base: *mut u8,
     pub(crate) stack_len: usize,
+    /// Bytes at the stack's base the arch made no-access (its guard);
+    /// reading them faults, so scans start above.
+    pub(crate) guard_len: usize,
     /// Cores this thread may run on (bit per core). Placement becomes
     /// affinity here; 0 means "no restriction" for older callers.
     pub(crate) affinity: u8,
@@ -171,6 +184,7 @@ const FREE_TCB: Tcb = Tcb {
     run_ticks: 0,
     stack_base: null_mut(),
     stack_len: 0,
+    guard_len: 0,
     affinity: 0,
     on_core: NO_CORE,
     entry: None,
@@ -673,7 +687,7 @@ pub unsafe fn spawn_raw(
             .find(|&i| pool[i].state == State::Free)
             .ok_or(SpawnError::NoFreeSlot)?;
         let top = ((stack as usize + stack_len) & !15) as *mut u8;
-        (api.protect_stack)(slot, stack, stack_len);
+        let guard_len = (api.protect_stack)(slot, stack, stack_len);
         pool[slot] = Tcb {
             name,
             sp: (api.init_stack)(top, thread_trampoline, slot),
@@ -686,6 +700,7 @@ pub unsafe fn spawn_raw(
             arg,
             stack_base: stack,
             stack_len,
+            guard_len,
             ..FREE_TCB
         };
         mask_set(slot, true); // the Tcb above is built Ready
@@ -722,19 +737,21 @@ pub const STACK_GUARD: usize = 256;
 /// Returns None for the idle thread (its boot stack isn't tracked) and
 /// respawned slots may over-report (stacks aren't re-zeroed on reuse).
 pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
-    let (base, len) = with_irqs_off(|cs| {
+    let (base, len, guard) = with_irqs_off(|cs| {
         let t = cs.tcb_ref(id.0);
         if t.state == State::Free || t.stack_base.is_null() {
-            (core::ptr::null_mut(), 0)
+            (core::ptr::null_mut(), 0, 0)
         } else {
-            (t.stack_base, t.stack_len)
+            (t.stack_base, t.stack_len, t.guard_len)
         }
     });
     if base.is_null() {
         return None;
     }
     let mut first_used = len;
-    for i in STACK_GUARD..len {
+    // Never read the arch's no-access guard at the base: on aarch64 it
+    // is a whole unmapped page, and a diagnostic read of it is a fault.
+    for i in STACK_GUARD.max(guard)..len {
         if unsafe { core::ptr::read_volatile(base.add(i)) } != 0 {
             first_used = i;
             break;
@@ -1075,6 +1092,11 @@ extern "C" fn thread_trampoline(slot: usize) {
     };
     lock_reown(core_id());
     lock_release();
+    // Only now is it safe to take interrupts: an IRQ landing between
+    // the switch and the release above would find this core already
+    // owning the lock, nest into it, and preempt-switch at depth 2
+    // (seen as a rare suite panic on the T3 and QEMU SMP).
+    (arch().unwrap().irq_unmask)();
     if let Some(e) = entry {
         e(arg);
     }
@@ -1297,7 +1319,12 @@ pub(crate) unsafe fn schedule_locked() {
         // callers satisfy this; the assert keeps it that way.
         debug_assert!(
             !smp_live() || LOCK_DEPTH.load(Ordering::Relaxed) == 1,
-            "context switch inside a nested critical section"
+            "context switch inside a nested critical section \
+             (depth {}, core {}, cur '{}' -> next '{}')",
+            LOCK_DEPTH.load(Ordering::Relaxed),
+            me,
+            pool[cur].name,
+            pool[next].name,
         );
         (api.context_switch)(save, pool[next].sp);
         // Resumed (possibly on another core): the critical section

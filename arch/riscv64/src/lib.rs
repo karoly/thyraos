@@ -40,6 +40,7 @@ mod stub {
         0
     }
     pub fn irq_restore(_flags: usize) {}
+    pub fn irq_unmask() {}
     pub unsafe fn init_stack(
         _top: *mut u8,
         _entry: extern "C" fn(usize),
@@ -72,7 +73,9 @@ pub use stub::*;
 /// the MMU is not wired up, so a stack overflow on riscv64 corrupts
 /// silently instead of faulting. That is a real gap, not an oversight
 /// in this file; see docs/api.md.
-pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
+pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) -> usize {
+    0
+}
 pub fn unprotect_stack(_slot: usize) {}
 pub fn unprotect_range(_addr: usize, _len: usize) {}
 
@@ -80,6 +83,7 @@ pub fn unprotect_range(_addr: usize, _len: usize) {}
 pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi {
     irq_save,
     irq_restore,
+    irq_unmask,
     init_stack,
     context_switch,
     protect_stack,

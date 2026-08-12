@@ -44,6 +44,7 @@ mod stub {
         0
     }
     pub fn irq_restore(_flags: usize) {}
+    pub fn irq_unmask() {}
     pub unsafe fn init_stack(
         _top: *mut u8,
         _entry: extern "C" fn(usize),
@@ -54,7 +55,9 @@ mod stub {
     pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
         unimplemented!("aarch64 only")
     }
-    pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) {}
+    pub fn protect_stack(_slot: usize, _base: *mut u8, _len: usize) -> usize {
+        0
+    }
     pub fn unprotect_stack(_slot: usize) {}
     pub fn unprotect_range(_addr: usize, _len: usize) {}
 }
@@ -65,6 +68,7 @@ pub use stub::*;
 pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi {
     irq_save,
     irq_restore,
+    irq_unmask,
     init_stack,
     context_switch,
     protect_stack,

@@ -411,6 +411,11 @@ pub fn irq_restore(flags: usize) {
     }
 }
 
+/// Unmask interrupts (the trampoline's post-handover enable).
+pub fn irq_unmask() {
+    pl::irq_enable();
+}
+
 /// Build the initial `_thyra_switch` frame for a fresh thread (see
 /// switch.s for the layout): s0 = entry, s1 = arg, ra = trampoline.
 ///
