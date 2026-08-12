@@ -190,8 +190,11 @@ static WIFI_FW: &[u8] = include_bytes!("../../firmware/fw_bcm4339a0_ag.bin");
 static WIFI_NVRAM_TXT: &[u8] = include_bytes!("../../firmware/nvram_ap6335.txt");
 
 /// Scratch for the download (CMD53 staging), the processed NVRAM blob
-/// and the console dump. Statics, not shell stack.
+/// and a frame/console buffer. Statics, not shell stack.
 static mut WIFI_BUFS: ([u8; 512], [u8; 4096], [u8; 4096]) = ([0; 512], [0; 4096], [0; 4096]);
+
+/// The live WLAN control handle once `wifi` has brought the chip up.
+static mut WLAN: Option<thyra_drivers::bcm43xx::wlan::Wlan<'static>> = None;
 
 fn wifi_route_pads_and_clocks() {
     let mmio = |off: usize, v: u32| unsafe {
@@ -223,8 +226,16 @@ fn wifi_route_pads_and_clocks() {
     }
 }
 
-thyra_kernel::command!("wifi", "wifi: power the BCM4339 and probe it on SDIO", |_| {
+thyra_kernel::command!("wifi", "wifi [scan]: BCM4339 bring-up, then scanning", |args| {
     use thyra_drivers::imx7::usdhc;
+    match args.trim() {
+        "" => {}
+        "scan" => return wifi_scan(),
+        _ => return thyra_kernel::kprintln!("usage: wifi [scan]"),
+    }
+    if unsafe { (*core::ptr::addr_of!(WLAN)).is_some() } {
+        return thyra_kernel::kprintln!("wifi: already up (try 'wifi scan')");
+    }
     wifi_route_pads_and_clocks();
     // Power cycle the module: REG_ON low, then high, then let the
     // chip's internal power-up finish (the datasheet asks for ms, the
@@ -324,9 +335,137 @@ thyra_kernel::command!("wifi", "wifi: power the BCM4339 and probe it on SDIO", |
             }
             thyra_kernel::kprintln!("wifi: firmware is up ({n} console bytes)");
         }
-        Err(e) => thyra_kernel::kprintln!("wifi: console read failed: {e:?}"),
+        Err(e) => return thyra_kernel::kprintln!("wifi: console read failed: {e:?}"),
     }
+
+    // Slice 4: open function 2 and speak BCDC to the firmware.
+    use thyra_drivers::bcm43xx::wlan::{Wlan, WLC_UP};
+    let mut wl = Wlan::new(bp, &cores);
+    if let Err(e) = wl.f2_up() {
+        return thyra_kernel::kprintln!("wifi: F2 bring-up failed: {e:?}");
+    }
+    let frames = console; // console dump is done; reuse as frame buffer
+    // Subscribe to the events the scan and join paths read. GET the
+    // firmware's mask (its length is the firmware's truth: 16 bytes is
+    // BUFTOOSHORT for this one), OR our bits in, SET the same length.
+    let mut mask = [0u8; 64];
+    let mask_len = match wl.iovar_get("event_msgs", 64, frames, |_| {}) {
+        Ok(n) if n > 0 && n <= 64 => {
+            mask[..n].copy_from_slice(&frames[..n]);
+            n
+        }
+        _ => 24,
+    };
+    for bit in [0u32, 3, 7, 11, 16, 46, 69] {
+        mask[(bit / 8) as usize] |= 1 << (bit % 8);
+    }
+    if let Err(e) = wl.iovar_set("event_msgs", &mask[..mask_len], frames, |_| {}) {
+        thyra_kernel::kprintln!("wifi: event mask set failed: {e:?}");
+        let mut head = [0u8; 16];
+        let (ints, seq, max) = wl.debug_snapshot(&mut head);
+        thyra_kernel::kprintln!(
+            "wifi: intstatus {ints:#010x} tx_seq {seq} tx_max {max} f2 head {:02x?}",
+            head
+        );
+        return wifi_dump_fw_console(wl.backplane());
+    }
+    // The firmware's minimum-power-consumption logic downs the WLAN
+    // core whenever it is idle and unassociated, which also blocks
+    // active scanning; hold it up while we are the ones driving.
+    if let Err(e) = wl.iovar_set("mpc", &0u32.to_le_bytes(), frames, |_| {}) {
+        thyra_kernel::kprintln!("wifi: mpc=0 failed: {e:?} (continuing)");
+    }
+    if let Err(e) = wl.ioctl(true, WLC_UP, &[], frames, |_| {}) {
+        thyra_kernel::kprintln!("wifi: WLC_UP failed: {e:?}");
+        return wifi_dump_fw_console(wl.backplane());
+    }
+    // SAFETY: shell commands run one at a time; WLAN is only touched here.
+    unsafe { *core::ptr::addr_of_mut!(WLAN) = Some(wl) };
+    thyra_kernel::kprintln!("wifi: interface up, 'wifi scan' is ready");
 });
+
+/// Diagnostic: dump whatever the firmware wrote to its in-RAM console
+/// since boot (it logs protocol complaints there).
+fn wifi_dump_fw_console(bp: &thyra_drivers::bcm43xx::Backplane) {
+    // SAFETY: single-threaded shell.
+    let (_, _, console) = unsafe { &mut *core::ptr::addr_of_mut!(WIFI_BUFS) };
+    let Ok(addr) = bp.console_addr() else { return };
+    let Ok(n) = bp.read_console(addr, console) else { return };
+    for line in console[..n].split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(s) = core::str::from_utf8(line) {
+            thyra_kernel::kprintln!("wl: {}", s.trim_end());
+        }
+    }
+}
+
+/// Broadcast scan: fire an escan and print hits as their events land.
+fn wifi_scan() {
+    use thyra_drivers::bcm43xx::wlan::{escan_request, parse_escan_hit, Event, CH_EVENT, E_ESCAN_RESULT};
+    // SAFETY: single-threaded shell, as above.
+    let wl = match unsafe { (*core::ptr::addr_of_mut!(WLAN)).as_mut() } {
+        Some(wl) => wl,
+        None => return thyra_kernel::kprintln!("wifi: not up yet, run 'wifi' first"),
+    };
+    let (_, _, frames) = unsafe { &mut *core::ptr::addr_of_mut!(WIFI_BUFS) };
+
+    let mut req = [0u8; 80];
+    let n = escan_request(0x53ca, &mut req);
+    if let Err(e) = wl.iovar_set("escan", &req[..n], frames, |_| {}) {
+        return thyra_kernel::kprintln!("wifi: escan start failed: {e:?}");
+    }
+    let deadline = thyra_kernel::timer::ticks().wrapping_add(1500); // 15 s
+    let mut hits = 0u32;
+    // Remember BSSIDs already printed: the firmware sends one partial
+    // per beacon, so a nearby AP appears many times in one scan.
+    let mut seen = [[0u8; 6]; 64];
+    let mut nseen = 0usize;
+    while !thyra_kernel::timer::deadline_passed(deadline) {
+        let frame = match wl.poll_frame(frames) {
+            Err(e) => return thyra_kernel::kprintln!("wifi: scan poll failed: {e:?}"),
+            Ok(None) => {
+                thyra_kernel::sched::sleep(1);
+                continue;
+            }
+            Ok(Some(f)) => f,
+        };
+        if frame.channel != CH_EVENT {
+            continue;
+        }
+        let Some(ev) = Event::parse(&frames[frame.start..frame.end]) else {
+            continue;
+        };
+        if ev.event_type != E_ESCAN_RESULT {
+            continue;
+        }
+        if ev.status == 8 {
+            // Partial result: one BSS per event.
+            let d = frame.start + ev.data_start;
+            if let Some(hit) = parse_escan_hit(&frames[d..d + ev.data_len]) {
+                if seen[..nseen].contains(&hit.bssid) {
+                    continue;
+                }
+                if nseen < seen.len() {
+                    seen[nseen] = hit.bssid;
+                    nseen += 1;
+                }
+                hits += 1;
+                let ssid = core::str::from_utf8(&hit.ssid[..hit.ssid_len]).unwrap_or("<binary>");
+                thyra_kernel::kprintln!(
+                    "  {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  {}",
+                    hit.bssid[0], hit.bssid[1], hit.bssid[2],
+                    hit.bssid[3], hit.bssid[4], hit.bssid[5],
+                    if ssid.is_empty() { "<hidden>" } else { ssid },
+                );
+            }
+        } else {
+            return thyra_kernel::kprintln!("wifi: scan complete, {hits} networks");
+        }
+    }
+    thyra_kernel::kprintln!("wifi: scan timed out after {hits} networks");
+}
 
 fn irq_init() {
     thyra_arch_armv7a::init_irqs_and_timer(board::GICD.base, board::GICC.base);

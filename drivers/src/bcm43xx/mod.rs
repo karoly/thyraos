@@ -12,6 +12,8 @@
 //! Today this is written against the one SDIO host in the tree (the
 //! i.MX7's uSDHC); a host trait can grow when a second host exists.
 
+pub mod wlan;
+
 use core::cell::Cell;
 
 use crate::imx7::usdhc::{SdError, Usdhc};
