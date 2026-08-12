@@ -38,8 +38,23 @@ pub const WLC_SET_AUTH: u32 = 22;
 pub const WLC_SET_SSID: u32 = 26;
 pub const WLC_SET_WSEC: u32 = 134;
 pub const WLC_SET_WPA_AUTH: u32 = 165;
+const WLC_SET_KEY: u32 = 45;
 const WLC_GET_VAR: u32 = 262;
 const WLC_SET_VAR: u32 = 263;
+
+// Security constants for a WPA2-PSK join.
+const WSEC_AES: u32 = 0x0004;
+const WPA2_AUTH_PSK: u32 = 0x0080;
+const CRYPTO_ALGO_AES_CCM: u32 = 4;
+const BRCMF_PRIMARY_KEY: u32 = 1 << 1;
+
+/// How long the host waits for the AP to drive the 4-way handshake.
+const HANDSHAKE_TIMEOUT_TICKS: u32 = 500; // 5 s at 100 Hz
+
+// BDC (data channel) header: 4 bytes ahead of every 802.3 frame.
+const BDC_HDR: usize = 4;
+// BDC protocol version, carried in the flags byte's high nibble.
+const BDC_PROTO_VER: u8 = 2;
 
 // SDIO device core (sdpcmd) registers, relative to the core base.
 const SD_INTSTATUS: u32 = 0x020;
@@ -59,6 +74,11 @@ const HMB_DATA_VERSION_MASK: u32 = 0x00ff_0000;
 
 // F1 watermark register (bytes queued before the device asserts data).
 const F1_WATERMARK: u32 = 0x10008;
+
+/// How long an ioctl waits for its response before giving up. The
+/// kernel ticks at 100 Hz, so this is three seconds: far beyond any
+/// control-command turnaround, short enough not to strand the shell.
+const RESP_TIMEOUT_TICKS: u32 = 300;
 
 /// Firmware events this driver understands.
 pub const E_SET_SSID: u32 = 0;
@@ -193,8 +213,13 @@ impl<'a> Wlan<'a> {
         self.bp
             .write32(self.sdiod + SD_INTSTATUS, ints & FRAMES_PENDING)?;
 
-        // First chunk carries the headers.
-        let first = 64usize;
+        // Read the 12-byte SDPCM header first (HW len + SW header),
+        // then EXACTLY the rest of the frame. Reading a fixed larger
+        // chunk over-reads short frames and misaligns the F2 FIFO,
+        // which desyncs every subsequent transfer (seen after the
+        // handshake's small event frames: the next ioctl fails its
+        // frame check).
+        let first = HDR; // 12: the whole software header
         self.bp
             .host()
             .io_rw_extended(2, F2_ADDR, &mut buf[..first], false)?;
@@ -206,17 +231,15 @@ impl<'a> Wlan<'a> {
         if check != !(len as u16) || len < HDR || len > buf.len() {
             return Err(WlanError::Frame);
         }
-        if len > first {
-            let padded = (len - first + 3) & !3;
-            let mut off = first;
-            let end = first + padded;
-            while off < end {
-                let n = (end - off).min(512);
-                self.bp
-                    .host()
-                    .io_rw_extended(2, F2_ADDR, &mut buf[off..off + n], false)?;
-                off += n;
-            }
+        // The on-wire frame is padded to a 4-byte boundary (byte mode).
+        let padded = (len + 3) & !3;
+        let mut off = first;
+        while off < padded {
+            let n = (padded - off).min(512);
+            self.bp
+                .host()
+                .io_rw_extended(2, F2_ADDR, &mut buf[off..off + n], false)?;
+            off += n;
         }
         self.tx_max = buf[9]; // credit window
         let channel = buf[5] & 0xf;
@@ -254,9 +277,17 @@ impl<'a> Wlan<'a> {
         self.send_frame(CH_CONTROL, buf, BCDC_HDR + data.len())?;
 
         // Wait for the matching response, pumping events meanwhile.
-        for _ in 0..2_000_000 {
+        // Bounded by wall clock, not iteration count: a fixed spin
+        // count blocks the calling (shell) thread for minutes if a
+        // response never matches. Yield between polls so the rest of
+        // the system keeps running while we wait.
+        let start = thyra_kernel::timer::ticks();
+        while thyra_kernel::timer::ticks().wrapping_sub(start) < RESP_TIMEOUT_TICKS {
             let got = match self.poll_frame(buf)? {
-                None => continue,
+                None => {
+                    thyra_kernel::sched::yield_now();
+                    continue;
+                }
                 Some(f) => f,
             };
             match got.channel {
@@ -339,6 +370,217 @@ impl<'a> Wlan<'a> {
     ) -> Result<(), WlanError> {
         self.ioctl(true, cmd, &v.to_le_bytes(), buf, on_event)?;
         Ok(())
+    }
+
+    /// Associate with a WPA2-PSK network. This firmware has no in-chip
+    /// supplicant (both sup_wpa and the wsec_pmk passphrase ioctl are
+    /// UNSUPPORTED), so we set the security policy, associate, and let
+    /// the firmware relay the EAPOL frames up to the host supplicant
+    /// ([`Wlan::wpa2_handshake`]). On failure the tuple names the step.
+    ///
+    /// The config knobs are the plain WLC ioctls, not the bsscfg-scoped
+    /// iovars cfg80211 uses: this 2013 FullMAC firmware answers the
+    /// iovar forms UNSUPPORTED (-23).
+    pub fn join_wpa2(
+        &mut self,
+        ssid: &[u8],
+        buf: &mut [u8],
+    ) -> Result<(), (&'static str, WlanError)> {
+        self.ioctl_set_u32(WLC_SET_INFRA, 1, buf, |_| {})
+            .map_err(|e| ("infra", e))?;
+        self.ioctl_set_u32(WLC_SET_WSEC, WSEC_AES, buf, |_| {})
+            .map_err(|e| ("wsec", e))?;
+        self.ioctl_set_u32(WLC_SET_WPA_AUTH, WPA2_AUTH_PSK, buf, |_| {})
+            .map_err(|e| ("wpa_auth", e))?;
+        self.ioctl_set_u32(WLC_SET_AUTH, 0, buf, |_| {})
+            .map_err(|e| ("auth", e))?; // open system (RSN does the rest)
+        self.ioctl(true, WLC_UP, &[], buf, |_| {})
+            .map_err(|e| ("up", e))?;
+        // Provide the RSN IE for the association request so it matches
+        // the one the supplicant repeats in EAPOL message 2 byte for
+        // byte (else the AP rejects with reason 17). Best effort: if
+        // the firmware rejects the iovar, it falls back to its own
+        // auto-generated IE and we log it.
+        match self.iovar_set("wpaie", &thyra_wpa::RSN_IE, buf, |_| {}) {
+            Ok(()) => {}
+            Err(e) => thyra_kernel::kprintln!("wifi: wpaie set: {e:?} (using fw default)"),
+        }
+
+        // Join: brcmf_join_params { ssid_le { len, ssid[32] },
+        // assoc { bssid[6] (broadcast = any), chanspec_num=0 } }.
+        let mut jp = [0u8; 4 + 32 + 6 + 4];
+        jp[0..4].copy_from_slice(&(ssid.len() as u32).to_le_bytes());
+        let n = ssid.len().min(32);
+        jp[4..4 + n].copy_from_slice(&ssid[..n]);
+        jp[36..42].fill(0xff); // bssid: any
+        self.ioctl(true, WLC_SET_SSID, &jp, buf, |_| {})
+            .map_err(|e| ("set_ssid", e))?;
+        Ok(())
+    }
+
+    /// Install a CCMP key. `index` is the key id (0 for the pairwise
+    /// key), `ea` the peer MAC for a pairwise key or all-zero for the
+    /// group key. Builds the 164-byte wl_wsec_key and issues SET_KEY.
+    pub fn set_key(
+        &mut self,
+        index: u32,
+        key: &[u8],
+        ea: &[u8; 6],
+        pairwise: bool,
+        buf: &mut [u8],
+    ) -> Result<(), WlanError> {
+        // wl_wsec_key_le: index(0) len(4) data[32](8) pad[72] algo(112)
+        // flags(116) pad[12] iv_init(132) pad[4] rxiv(140) pad[8]
+        // ea(156). Total 164.
+        let mut k = [0u8; 164];
+        k[0..4].copy_from_slice(&index.to_le_bytes());
+        k[4..8].copy_from_slice(&(key.len() as u32).to_le_bytes());
+        k[8..8 + key.len()].copy_from_slice(key);
+        k[112..116].copy_from_slice(&CRYPTO_ALGO_AES_CCM.to_le_bytes());
+        let flags: u32 = if pairwise { BRCMF_PRIMARY_KEY } else { 0 };
+        k[116..120].copy_from_slice(&flags.to_le_bytes());
+        k[156..162].copy_from_slice(ea);
+        self.ioctl(true, WLC_SET_KEY, &k, buf, |_| {})?;
+        Ok(())
+    }
+
+    /// Read our own station MAC ("cur_etheraddr").
+    pub fn mac(&mut self, buf: &mut [u8]) -> Result<[u8; 6], WlanError> {
+        let n = self.iovar_get("cur_etheraddr", 6, buf, |_| {})?;
+        if n < 6 {
+            return Err(WlanError::Frame);
+        }
+        let mut m = [0u8; 6];
+        m.copy_from_slice(&buf[..6]);
+        Ok(m)
+    }
+
+    /// Run the WPA2-PSK 4-way handshake as the host supplicant: wait
+    /// for the AP's EAPOL frames on the data path, drive the
+    /// [`thyra_wpa::Supplicant`], and install the resulting PTK and GTK.
+    /// `pmk` is derived from the passphrase and SSID by the caller;
+    /// `snonce` must be fresh random. `frames` and `tx` are scratch.
+    /// Returns Ok once keys are installed (link is then usable).
+    pub fn wpa2_handshake(
+        &mut self,
+        pmk: [u8; 32],
+        snonce: [u8; 32],
+        frames: &mut [u8],
+        tx: &mut [u8],
+    ) -> Result<(), WlanError> {
+        const ETH_EAPOL: [u8; 2] = [0x88, 0x8e];
+        let start = thyra_kernel::timer::ticks();
+        let mut sup: Option<thyra_wpa::Supplicant> = None;
+        let mut eth = [0u8; 256]; // outgoing 802.3 EAPOL frame
+        let mut key_scratch = [0u8; 200];
+
+        while thyra_kernel::timer::ticks().wrapping_sub(start) < HANDSHAKE_TIMEOUT_TICKS {
+            let n = match self.data_recv(frames, tx, |_| {})? {
+                Some(n) => n,
+                None => {
+                    thyra_kernel::sched::yield_now();
+                    continue;
+                }
+            };
+            // frames[..n] is an 802.3 frame: dst(6) src(6) type(2) body.
+            if n < 14 + thyra_wpa::HDR_LEN || frames[12..14] != ETH_EAPOL {
+                continue;
+            }
+            let mut aa = [0u8; 6]; // AP (source)
+            let mut spa = [0u8; 6]; // us (dest)
+            spa.copy_from_slice(&frames[0..6]);
+            aa.copy_from_slice(&frames[6..12]);
+            let s = sup.get_or_insert_with(|| thyra_wpa::Supplicant::new(pmk, aa, spa, snonce));
+
+            let mut reply = [0u8; 200];
+            let payload = &frames[14..n];
+            match s.on_frame(payload, &mut reply) {
+                thyra_wpa::Step::Ignore => continue,
+                thyra_wpa::Step::Reply(len) => {
+                    let r = self.send_eapol(&aa, &spa, &reply[..len], &mut eth);
+                    r?;
+                }
+                thyra_wpa::Step::Done { reply_len, ptk, gtk, gtk_id } => {
+                    self.send_eapol(&aa, &spa, &reply[..reply_len], &mut eth)?;
+                    // Pairwise key (the PTK's temporal key), then group.
+                    self.set_key(0, &ptk.tk, &aa, true, &mut key_scratch)?;
+                    if !gtk.is_empty() {
+                        self.set_key(gtk_id as u32, gtk, &[0u8; 6], false, &mut key_scratch)?;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Err(WlanError::Timeout)
+    }
+
+    /// Wrap an 802.1X payload in an ethernet header and send it on the
+    /// data channel.
+    fn send_eapol(&mut self, aa: &[u8; 6], spa: &[u8; 6], payload: &[u8], eth: &mut [u8]) -> Result<(), WlanError> {
+        eth[0..6].copy_from_slice(aa); // dst: the AP
+        eth[6..12].copy_from_slice(spa); // src: us
+        eth[12..14].copy_from_slice(&[0x88, 0x8e]);
+        eth[14..14 + payload.len()].copy_from_slice(payload);
+        let mut frame = [0u8; 256];
+        self.data_send(&eth[..14 + payload.len()], &mut frame)?;
+        Ok(())
+    }
+
+    /// Send one 802.3 frame on the data channel: prepend the BDC data
+    /// header, then push as an SDPCM channel-2 frame. `buf` is scratch
+    /// at least HDR + BDC_HDR + frame.len() long.
+    pub fn data_send(&mut self, frame: &[u8], buf: &mut [u8]) -> Result<bool, WlanError> {
+        let need = HDR + BDC_HDR + frame.len();
+        if need > buf.len() {
+            return Ok(false);
+        }
+        // BDC header. The flags byte MUST carry the BDC protocol
+        // version (2) in its high nibble; a zero version byte makes the
+        // firmware misparse the frame and it never reaches the AP
+        // (this was why our EAPOL M2 was silently lost). priority 0,
+        // flags2 (interface index) 0, data_offset 0.
+        buf[HDR..HDR + BDC_HDR].fill(0);
+        buf[HDR] = BDC_PROTO_VER << 4;
+        buf[HDR + BDC_HDR..need].copy_from_slice(frame);
+        self.send_frame(CH_DATA, buf, BDC_HDR + frame.len())?;
+        Ok(true)
+    }
+
+    /// Poll for one received 802.3 frame; copies it into `out` (past the
+    /// BDC header) and returns its length. Non-data frames (events,
+    /// control) are handed to `on_event`/dropped and produce `None`.
+    pub fn data_recv(
+        &mut self,
+        out: &mut [u8],
+        scratch: &mut [u8],
+        mut on_event: impl FnMut(&[u8]),
+    ) -> Result<Option<usize>, WlanError> {
+        let Some(f) = self.poll_frame(scratch)? else {
+            return Ok(None);
+        };
+        match f.channel {
+            CH_EVENT => {
+                on_event(&scratch[f.start..f.end]);
+                Ok(None)
+            }
+            CH_DATA => {
+                // The payload begins with a BDC header; data_offset
+                // counts extra 32-bit words of padding after it.
+                let p = f.start;
+                if f.end - p < BDC_HDR {
+                    return Err(WlanError::Frame);
+                }
+                let pad = scratch[p + 3] as usize * 4;
+                let start = p + BDC_HDR + pad;
+                if start > f.end {
+                    return Err(WlanError::Frame);
+                }
+                let n = (f.end - start).min(out.len());
+                out[..n].copy_from_slice(&scratch[start..start + n]);
+                Ok(Some(n))
+            }
+            _ => Ok(None),
+        }
     }
 }
 

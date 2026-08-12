@@ -9,3 +9,4 @@ authors.workspace = true
 thyra-hal = { path = "../hal" }
 thyra-kernel = { path = "../kernel" }
 thyra-net = { path = "../net" }
+thyra-wpa = { path = "../wpa" }

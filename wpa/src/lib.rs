@@ -27,6 +27,19 @@ pub struct Ptk {
     pub tk: [u8; 16],
 }
 
+/// The RSN information element a WPA2-PSK/CCMP station asserts. The
+/// association request and EAPOL message 2 must both carry EXACTLY
+/// these bytes, or the AP rejects the handshake (reason 17). The
+/// driver sets it as the assoc IE (`wpaie`) and the supplicant repeats
+/// it in M2, from this single source.
+pub const RSN_IE: [u8; 22] = [
+    0x30, 0x14, 0x01, 0x00, // elem id, len, version
+    0x00, 0x0f, 0xac, 0x04, // group cipher: CCMP
+    0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, // 1 pairwise: CCMP
+    0x01, 0x00, 0x00, 0x0f, 0xac, 0x02, // 1 akm: PSK
+    0x00, 0x00, // RSN capabilities
+];
+
 /// Passphrase + SSID to the 256-bit PMK (PBKDF2-HMAC-SHA1, 4096
 /// iterations, per IEEE 802.11i).
 pub fn pmk(passphrase: &[u8], ssid: &[u8]) -> [u8; 32] {
@@ -197,14 +210,6 @@ impl Supplicant {
     }
 
     fn build_m2(&self, m1: &[u8], tx: &mut [u8]) -> usize {
-        // RSN IE for WPA2-PSK/CCMP, the standard supplicant assertion.
-        const RSN_IE: [u8; 22] = [
-            0x30, 0x14, 0x01, 0x00, // elem id, len, version
-            0x00, 0x0f, 0xac, 0x04, // group cipher: CCMP
-            0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, // 1 pairwise: CCMP
-            0x01, 0x00, 0x00, 0x0f, 0xac, 0x02, // 1 akm: PSK
-            0x00, 0x00, // RSN capabilities
-        ];
         let data_len = RSN_IE.len();
         let total = DATA_OFF + data_len;
         tx[..total].fill(0);

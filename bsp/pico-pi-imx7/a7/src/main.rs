@@ -226,12 +226,23 @@ fn wifi_route_pads_and_clocks() {
     }
 }
 
-thyra_kernel::command!("wifi", "wifi [scan]: BCM4339 bring-up, then scanning", |args| {
+thyra_kernel::command!(
+    "wifi",
+    "wifi [scan | join <ssid> <pass> | poll]: BCM4339 WiFi",
+    |args| {
     use thyra_drivers::imx7::usdhc;
-    match args.trim() {
-        "" => {}
-        "scan" => return wifi_scan(),
-        _ => return thyra_kernel::kprintln!("usage: wifi [scan]"),
+    let args = args.trim();
+    if args == "scan" {
+        return wifi_scan();
+    }
+    if let Some(rest) = args.strip_prefix("join ") {
+        return wifi_join(rest.trim());
+    }
+    if args == "poll" {
+        return wifi_poll();
+    }
+    if !args.is_empty() {
+        return thyra_kernel::kprintln!("usage: wifi [scan | join <ssid> <pass> | poll]");
     }
     if unsafe { (*core::ptr::addr_of!(WLAN)).is_some() } {
         return thyra_kernel::kprintln!("wifi: already up (try 'wifi scan')");
@@ -465,6 +476,174 @@ fn wifi_scan() {
         }
     }
     thyra_kernel::kprintln!("wifi: scan timed out after {hits} networks");
+}
+
+/// Join a WPA2-PSK network: `wifi join <ssid> <passphrase>`. The SSID
+/// may not contain spaces here (the passphrase is everything after the
+/// first space). Waits for the firmware's LINK event to confirm.
+fn wifi_join(rest: &str) {
+    let Some((ssid, psk)) = rest.split_once(' ') else {
+        return thyra_kernel::kprintln!("usage: wifi join <ssid> <passphrase>");
+    };
+    let psk = psk.trim();
+    if psk.len() < 8 || psk.len() > 63 {
+        return thyra_kernel::kprintln!("wifi: passphrase must be 8..63 characters");
+    }
+    // SAFETY: single-threaded shell.
+    let wl = match unsafe { (*core::ptr::addr_of_mut!(WLAN)).as_mut() } {
+        Some(wl) => wl,
+        None => return thyra_kernel::kprintln!("wifi: not up yet, run 'wifi' first"),
+    };
+    let (scratch, _, frames) = unsafe { &mut *core::ptr::addr_of_mut!(WIFI_BUFS) };
+
+    // Passphrase + SSID to the PMK, on the host (the chip can't).
+    let pmk = thyra_wpa::pmk(psk.as_bytes(), ssid.as_bytes());
+    let snonce = wifi_snonce();
+
+    if let Err((step, e)) = wl.join_wpa2(ssid.as_bytes(), scratch) {
+        return thyra_kernel::kprintln!("wifi: join step '{step}' failed: {e:?}");
+    }
+    thyra_kernel::kprintln!("wifi: associating with '{ssid}', running host handshake...");
+    match wl.wpa2_handshake(pmk, snonce, frames, scratch) {
+        Ok(()) => thyra_kernel::kprintln!("wifi: link UP (4-way handshake complete, keys installed)"),
+        Err(e) => return thyra_kernel::kprintln!("wifi: handshake failed: {e:?}"),
+    }
+    // Link is keyed; get an IP.
+    wifi_ip_up();
+}
+
+// ---- the WiFi data path as an EthDevice, and the IP interface -------------
+// After the 4-way handshake the firmware does CCMP for us: we exchange
+// plaintext 802.3 frames on the data channel and it encrypts/decrypts
+// with the installed keys. `WlanEth` is a thin EthDevice over that,
+// reaching the live WLAN through the WLAN static (single-threaded shell).
+
+struct WlanEth;
+
+static mut WLAN_TXSCRATCH: [u8; 2048] = [0; 2048];
+static mut WLAN_RXSCRATCH: [u8; 2048] = [0; 2048];
+
+impl thyra_hal::EthDevice for WlanEth {
+    fn send(&mut self, frame: &[u8]) -> bool {
+        // SAFETY: the shell is single-threaded; WLAN and the scratch
+        // are touched only from here and the join path, never at once.
+        let wl = match unsafe { (*core::ptr::addr_of_mut!(WLAN)).as_mut() } {
+            Some(wl) => wl,
+            None => return false,
+        };
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(WLAN_TXSCRATCH) };
+        wl.data_send(frame, buf).unwrap_or(false)
+    }
+
+    fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
+        let wl = unsafe { (*core::ptr::addr_of_mut!(WLAN)).as_mut()? };
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(WLAN_RXSCRATCH) };
+        loop {
+            let n = wl.data_recv(out, scratch, |_| {}).ok().flatten()?;
+            // Skip EAPOL (0x888e) frames: those are handshake/rekey
+            // traffic, not IP. (Rekeying is not handled yet.)
+            if n >= 14 && out[12] == 0x88 && out[13] == 0x8e {
+                continue;
+            }
+            return Some(n);
+        }
+    }
+}
+
+static mut NET: Option<thyra_net::Netif<WlanEth>> = None;
+static mut NET_RX: [u8; thyra_net::RX_LEN] = [0; thyra_net::RX_LEN];
+static mut NET_TX: [u8; thyra_net::TX_LEN] = [0; thyra_net::TX_LEN];
+
+fn net_now_ms() -> u32 {
+    thyra_kernel::timer::ticks().wrapping_mul(10) // 100 Hz kernel tick
+}
+
+/// Bring up IP over the (already associated + keyed) WiFi link: DHCP,
+/// then report the address. Leaves the interface in [`NET`] so a poll
+/// task can service ARP/ICMP.
+fn wifi_ip_up() {
+    // SAFETY: single-threaded shell.
+    let wl = match unsafe { (*core::ptr::addr_of_mut!(WLAN)).as_mut() } {
+        Some(wl) => wl,
+        None => return thyra_kernel::kprintln!("wifi: not up"),
+    };
+    let (scratch, _, _) = unsafe { &mut *core::ptr::addr_of_mut!(WIFI_BUFS) };
+    let mac = match wl.mac(scratch) {
+        Ok(m) => m,
+        Err(e) => return thyra_kernel::kprintln!("wifi: cur_etheraddr failed: {e:?}"),
+    };
+    let rx = unsafe { &mut *core::ptr::addr_of_mut!(NET_RX) };
+    let tx = unsafe { &mut *core::ptr::addr_of_mut!(NET_TX) };
+    let mut net = thyra_net::Netif::new(WlanEth, mac, rx, tx, net_now_ms, thyra_kernel::sched::sleep_ms);
+    thyra_kernel::kprintln!("wifi: requesting DHCP lease...");
+    match net.dhcp_acquire() {
+        Ok(secs) => {
+            let ip = net.ip();
+            let gw = net.gw();
+            thyra_kernel::kprintln!(
+                "wifi: IP {}.{}.{}.{} gw {}.{}.{}.{} lease {}s",
+                ip[0], ip[1], ip[2], ip[3], gw[0], gw[1], gw[2], gw[3], secs
+            );
+        }
+        Err(e) => thyra_kernel::kprintln!("wifi: DHCP failed: {e}"),
+    }
+    // SAFETY: single-threaded shell.
+    unsafe { *core::ptr::addr_of_mut!(NET) = Some(net) };
+}
+
+/// Service the IP interface for ~15 s: answer ARP and ICMP echo so the
+/// board is pingable, and maintain the DHCP lease. Reports its address.
+fn wifi_poll() {
+    // SAFETY: single-threaded shell.
+    let net = match unsafe { (*core::ptr::addr_of_mut!(NET)).as_mut() } {
+        Some(n) => n,
+        None => return thyra_kernel::kprintln!("wifi: no IP yet (run 'wifi join' first)"),
+    };
+    let ip = net.ip();
+    thyra_kernel::kprintln!(
+        "wifi: {}.{}.{}.{}, answering ARP/ping for 15 s...",
+        ip[0], ip[1], ip[2], ip[3]
+    );
+    let deadline = thyra_kernel::timer::ticks().wrapping_add(1500);
+    while !thyra_kernel::timer::deadline_passed(deadline) {
+        // poll() handles ARP and ICMP echo internally.
+        let _ = net.poll();
+        net.dhcp_maintain();
+        thyra_kernel::sched::sleep(1);
+    }
+    thyra_kernel::kprintln!("wifi: poll window done");
+}
+
+/// A 32-byte SNonce for one association. NOT a cryptographic RNG yet
+/// (the i.MX7's CAAM RNG has no driver): mixes timer ticks sampled over
+/// a short spin with a boot-unique counter and hashes them. Unique and
+/// hard to predict in practice; replace with the hardware RNG when it
+/// lands. Uniqueness is what the 4-way handshake actually requires.
+fn wifi_snonce() -> [u8; 32] {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let mut seed = [0u8; 64];
+    let mut n = 0;
+    for _ in 0..8 {
+        let t = thyra_kernel::timer::ticks();
+        seed[n..n + 4].copy_from_slice(&t.to_le_bytes());
+        n += 4;
+        // A brief, variable spin so successive samples differ.
+        for _ in 0..(t & 0x3ff) {
+            core::hint::spin_loop();
+        }
+    }
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    seed[n..n + 4].copy_from_slice(&seq.to_le_bytes());
+    n += 4;
+    // Expand to 32 bytes via two SHA-1s.
+    let mut out = [0u8; 32];
+    let h1 = thyra_wpa::sha1::sha1(&seed[..n]);
+    out[..20].copy_from_slice(&h1);
+    seed[n] = 1;
+    let h2 = thyra_wpa::sha1::sha1(&seed[..n + 1]);
+    out[20..32].copy_from_slice(&h2[..12]);
+    out
 }
 
 fn irq_init() {
