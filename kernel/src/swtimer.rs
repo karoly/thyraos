@@ -40,7 +40,7 @@ static TIMERS: Table = Table(UnsafeCell::new([None; MAX]));
 pub struct TimerId(usize);
 
 fn arm(first_after: u32, period: u32, cb: fn()) -> Option<TimerId> {
-    sched::with_irqs_off(|| unsafe {
+    sched::with_irqs_off(|_| unsafe {
         let slots = &mut *TIMERS.0.get();
         let slot = slots.iter_mut().enumerate().find(|(_, s)| s.is_none())?;
         *slot.1 = Some(Slot {
@@ -66,7 +66,7 @@ pub fn every(period: u32, cb: fn()) -> Option<TimerId> {
 /// Cancel; false when the timer already fired (one-shot) or the id was
 /// never armed.
 pub fn cancel(id: TimerId) -> bool {
-    sched::with_irqs_off(|| unsafe {
+    sched::with_irqs_off(|_| unsafe {
         let slots = &mut *TIMERS.0.get();
         slots.get_mut(id.0).map(|s| s.take().is_some()).unwrap_or(false)
     })
@@ -76,7 +76,7 @@ fn service_main(_: usize) {
     loop {
         // Pop ONE due callback per critical section and run it outside,
         // so callbacks never execute with interrupts masked.
-        let due = sched::with_irqs_off(|| unsafe {
+        let due = sched::with_irqs_off(|_| unsafe {
             let now = timer::ticks();
             let slots = &mut *TIMERS.0.get();
             for s in slots.iter_mut() {

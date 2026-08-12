@@ -1787,7 +1787,7 @@ fn timing_tests() {
         const N: u32 = 2000;
         let c0 = cyc::now();
         for _ in 0..N {
-            sched::with_irqs_off(|| core::hint::black_box(0));
+            sched::with_irqs_off(|_| core::hint::black_box(0));
         }
         let per = cyc::now().wrapping_sub(c0) / N;
         check!(107, "timing-critical-section", true);

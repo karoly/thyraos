@@ -62,7 +62,7 @@ fn wake_local() {
     // its bit just after the swap, and sleep through its own wakeup
     // forever (review finding C2). Single-core images were safe by
     // masked IRQs alone; the lock makes it true everywhere.
-    crate::sched::with_irqs_off(|| unsafe {
+    crate::sched::with_irqs_off(|_| unsafe {
         EVENTS.fetch_add(1, Ordering::Release);
         let mask = WAITERS.swap(0, Ordering::AcqRel);
         for i in 0..crate::sched::MAX_THREADS {
@@ -94,7 +94,7 @@ fn event_snapshot() -> u32 {
 /// Block until an IPC event newer than `seen` occurs. May wake spuriously;
 /// callers loop re-checking their condition.
 fn wait_event(seen: u32) {
-    crate::sched::with_irqs_off(|| unsafe {
+    crate::sched::with_irqs_off(|_| unsafe {
         if EVENTS.load(Ordering::Acquire) != seen {
             return; // something already happened since the snapshot
         }

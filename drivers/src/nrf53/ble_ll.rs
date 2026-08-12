@@ -229,7 +229,7 @@ impl BleLl {
         self.radio.set_access(ble::ADV_AA, ble::ADV_CRC_INIT);
         for ch in [37u8, 38, 39] {
             self.radio.set_channel(ch, ble::ch_freq(ch));
-            let got = thyra_kernel::sched::with_irqs_off(|| self.adv_channel(adv, scan_rsp));
+            let got = thyra_kernel::sched::with_irqs_off(|_| self.adv_channel(adv, scan_rsp));
             if let Some((p, t_end)) = got {
                 return AdvOutcome::Connect(p, t_end);
             }
@@ -360,7 +360,7 @@ impl BleLl {
 
         let mut evrx = EventRx { n: 0, pdus: [(0, 0, [0; ble::LL_PAYLOAD_MAX]); MAX_EXCHANGES as usize] };
         let anchored =
-            thyra_kernel::sched::with_irqs_off(|| self.conn_exchanges(l, txq, &mut evrx));
+            thyra_kernel::sched::with_irqs_off(|_| self.conn_exchanges(l, txq, &mut evrx));
 
         l.evt = l.evt.wrapping_add(1);
         match anchored {

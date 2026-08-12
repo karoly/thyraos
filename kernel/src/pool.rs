@@ -35,7 +35,7 @@ impl<const BS: usize, const N: usize> Pool<BS, N> {
 
     /// A block, or `None` when the pool is exhausted. ISR-safe.
     pub fn try_alloc(&'static self) -> Option<Block<BS, N>> {
-        sched::with_irqs_off(|| {
+        sched::with_irqs_off(|_| {
             let free = self.free.get();
             if free == 0 {
                 return None;
@@ -49,7 +49,7 @@ impl<const BS: usize, const N: usize> Pool<BS, N> {
     /// A block, waiting for one to be freed if necessary.
     pub fn alloc(&'static self) -> Block<BS, N> {
         loop {
-            let got = sched::with_irqs_off(|| unsafe {
+            let got = sched::with_irqs_off(|_| unsafe {
                 let free = self.free.get();
                 if free != 0 {
                     let idx = free.trailing_zeros() as usize;
@@ -67,7 +67,7 @@ impl<const BS: usize, const N: usize> Pool<BS, N> {
     }
 
     pub fn free_count(&self) -> usize {
-        sched::with_irqs_off(|| self.free.get().count_ones() as usize)
+        sched::with_irqs_off(|_| self.free.get().count_ones() as usize)
     }
 }
 
@@ -95,10 +95,10 @@ impl<const BS: usize, const N: usize> DerefMut for Block<BS, N> {
 
 impl<const BS: usize, const N: usize> Drop for Block<BS, N> {
     fn drop(&mut self) {
-        sched::with_irqs_off(|| unsafe {
+        sched::with_irqs_off(|cs| unsafe {
             self.pool.free.set(self.pool.free.get() | 1 << self.idx);
             let mask = self.pool.waiters.get();
-            if let Some(next) = highest_prio_waiter(mask) {
+            if let Some(next) = highest_prio_waiter(cs, mask) {
                 self.pool.waiters.set(mask & !(1 << next));
                 sched::unblock(next);
             }

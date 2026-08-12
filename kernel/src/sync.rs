@@ -47,9 +47,9 @@ impl RawMutex {
 
 /// Boost `thread`'s effective priority to at least `prio`, following the
 /// blocked-on chain so nested waits propagate. Irq-off required.
-unsafe fn boost_chain(mut thread: usize, prio: u8) {
+unsafe fn boost_chain(cs: &mut sched::Cs, mut thread: usize, prio: u8) {
     loop {
-        let t = sched::tcb(thread);
+        let t = cs.tcb(thread);
         if t.prio <= prio {
             return; // already as urgent or more
         }
@@ -61,12 +61,12 @@ unsafe fn boost_chain(mut thread: usize, prio: u8) {
     }
 }
 
-pub(crate) unsafe fn highest_prio_waiter(mask: u32) -> Option<usize> {
+pub(crate) fn highest_prio_waiter(cs: &sched::Cs, mask: u32) -> Option<usize> {
     let mut best = None;
     let mut best_prio = u16::MAX;
     for i in 0..MAX_THREADS {
-        if mask & (1 << i) != 0 && (sched::tcb(i).prio as u16) < best_prio {
-            best_prio = sched::tcb(i).prio as u16;
+        if mask & (1 << i) != 0 && (cs.tcb_ref(i).prio as u16) < best_prio {
+            best_prio = cs.tcb_ref(i).prio as u16;
             best = Some(i);
         }
     }
@@ -91,7 +91,7 @@ impl<T> Mutex<T> {
 
     pub fn lock(&self) -> MutexGuard<'_, T> {
         loop {
-            let acquired = sched::with_irqs_off(|| unsafe {
+            let acquired = sched::with_irqs_off(|cs| unsafe {
                 let me = sched::current_idx();
                 // Re-entrant locking is a hard error in every build:
                 // the debug_assert it replaces let release builds
@@ -100,11 +100,11 @@ impl<T> Mutex<T> {
                 // loud panic beats silent aliasing or a quiet
                 // self-deadlock.
                 if self.raw.owner.get() == me + 1 {
-                    panic!("reentrant mutex lock by '{}'", sched::tcb(me).name);
+                    panic!("reentrant mutex lock by '{}'", cs.tcb_ref(me).name);
                 }
                 if self.raw.owner.get() == 0 {
                     self.raw.owner.set(me + 1);
-                    sched::tcb(me).held_locks += 1;
+                    cs.tcb(me).held_locks += 1;
                     return true;
                 }
                 // Contended: inherit our priority down the owner chain,
@@ -115,9 +115,10 @@ impl<T> Mutex<T> {
                 // unlocker clears it, keeping transitive boost chains
                 // intact even on deferred-switch arches (where the actual
                 // suspend happens after this closure returns).
-                boost_chain(self.raw.owner.get() - 1, sched::tcb(me).prio);
+                let my_prio = cs.tcb_ref(me).prio;
+                boost_chain(cs, self.raw.owner.get() - 1, my_prio);
                 self.raw.waiters.set(self.raw.waiters.get() | 1 << me);
-                sched::tcb(me).blocked_on = &self.raw;
+                cs.tcb(me).blocked_on = &self.raw;
                 sched::block_current();
                 false
             });
@@ -150,18 +151,19 @@ impl<T> DerefMut for MutexGuard<'_, T> {
 impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
         let raw = &self.mutex.raw;
-        sched::with_irqs_off(|| unsafe {
+        sched::with_irqs_off(|cs| unsafe {
             let me = sched::current_idx();
             debug_assert!(raw.owner.get() == me + 1, "unlock by non-owner");
-            sched::tcb(me).held_locks -= 1;
-            if sched::tcb(me).held_locks == 0 {
-                sched::tcb(me).prio = sched::tcb(me).base_prio;
+            cs.tcb(me).held_locks -= 1;
+            if cs.tcb(me).held_locks == 0 {
+                let base = cs.tcb_ref(me).base_prio;
+                cs.tcb(me).prio = base;
             }
             raw.owner.set(0);
             let mask = raw.waiters.get();
-            if let Some(next) = highest_prio_waiter(mask) {
+            if let Some(next) = highest_prio_waiter(cs, mask) {
                 raw.waiters.set(mask & !(1 << next));
-                sched::tcb(next).blocked_on = core::ptr::null();
+                cs.tcb(next).blocked_on = core::ptr::null();
                 // The woken waiter outranks (or ties) every other waiter,
                 // so it re-acquires before anyone it was protecting
                 // against; a same-priority barger is possible and benign.
@@ -190,7 +192,7 @@ impl Semaphore {
     }
 
     pub fn try_acquire(&self) -> bool {
-        sched::with_irqs_off(|| {
+        sched::with_irqs_off(|_| {
             let c = self.count.get();
             if c > 0 {
                 self.count.set(c - 1);
@@ -203,7 +205,7 @@ impl Semaphore {
 
     pub fn acquire(&self) {
         loop {
-            let got = sched::with_irqs_off(|| unsafe {
+            let got = sched::with_irqs_off(|_| unsafe {
                 let c = self.count.get();
                 if c > 0 {
                     self.count.set(c - 1);
@@ -240,9 +242,9 @@ impl Semaphore {
     }
 
     pub fn release(&self) {
-        sched::with_irqs_off(|| unsafe {
+        sched::with_irqs_off(|cs| unsafe {
             let mask = self.waiters.get();
-            match highest_prio_waiter(mask) {
+            match highest_prio_waiter(cs, mask) {
                 None => self.count.set(self.count.get() + 1),
                 Some(next) => {
                     self.waiters.set(mask & !(1 << next));
@@ -262,7 +264,7 @@ impl Semaphore {
     /// still alive get one wakeup out of it; blocking on a semaphore
     /// being destroyed remains an application bug.
     pub fn reset(&self) {
-        sched::with_irqs_off(|| unsafe {
+        sched::with_irqs_off(|_| unsafe {
             self.count.set(0);
             let mask = self.waiters.replace(0);
             for i in 0..MAX_THREADS {
@@ -296,7 +298,7 @@ impl EventFlags {
 
     /// OR bits in and wake the waiters. Callable from IRQ context.
     pub fn set(&self, bits: u32) {
-        sched::with_irqs_off(|| unsafe {
+        sched::with_irqs_off(|_| unsafe {
             self.bits.set(self.bits.get() | bits);
             let mask = self.waiters.replace(0);
             for i in 0..MAX_THREADS {
@@ -310,18 +312,18 @@ impl EventFlags {
     /// Clear bits (waiters are not re-evaluated; clearing cannot
     /// satisfy a wait).
     pub fn clear(&self, bits: u32) {
-        sched::with_irqs_off(|| self.bits.set(self.bits.get() & !bits));
+        sched::with_irqs_off(|_| self.bits.set(self.bits.get() & !bits));
     }
 
     pub fn get(&self) -> u32 {
-        sched::with_irqs_off(|| self.bits.get())
+        sched::with_irqs_off(|_| self.bits.get())
     }
 
     /// Block until `mask` is satisfied: all its bits (`all = true`) or
     /// any of them. Returns the matching bits; `clear` consumes them.
     pub fn wait(&self, mask: u32, all: bool, clear: bool) -> u32 {
         loop {
-            let hit = sched::with_irqs_off(|| unsafe {
+            let hit = sched::with_irqs_off(|_| unsafe {
                 match self.check(mask, all, clear) {
                     Some(got) => Some(got),
                     None => {
@@ -341,7 +343,7 @@ impl EventFlags {
     pub fn wait_timeout(&self, mask: u32, all: bool, clear: bool, ticks: u32) -> Option<u32> {
         let deadline = crate::timer::ticks().wrapping_add(ticks);
         loop {
-            if let Some(got) = sched::with_irqs_off(|| self.check(mask, all, clear)) {
+            if let Some(got) = sched::with_irqs_off(|_| self.check(mask, all, clear)) {
                 return Some(got);
             }
             if crate::timer::deadline_passed(deadline) {

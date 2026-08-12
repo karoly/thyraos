@@ -66,7 +66,7 @@ impl Write for Console {
 pub fn print(args: fmt::Arguments) {
     // Whole-line critical section: keeps thread and IRQ output from
     // interleaving mid-line. Cheap at this stage; becomes a real lock in M5.
-    crate::sched::with_irqs_off(|| {
+    crate::sched::with_irqs_off(|_| {
         let _ = Console.write_fmt(args);
     });
 }
@@ -77,7 +77,7 @@ pub fn emit_raw(bytes: &[u8]) {
     let Some(putc) = PUTC.get() else {
         return;
     };
-    crate::sched::with_irqs_off(|| {
+    crate::sched::with_irqs_off(|_| {
         for &b in bytes {
             putc(b);
         }

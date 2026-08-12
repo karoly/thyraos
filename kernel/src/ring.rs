@@ -46,7 +46,7 @@ impl<const N: usize> ByteRing<N> {
     /// counting them is the caller's business: an RX path that loses
     /// bytes should know). ISR-safe; wakes blocked readers.
     pub fn write(&self, data: &[u8]) -> usize {
-        sched::with_irqs_off(|| unsafe {
+        sched::with_irqs_off(|_| unsafe {
             let free = N - (self.w.get().wrapping_sub(self.r.get()) as usize);
             let n = data.len().min(free);
             let buf = &mut *self.buf.get();
@@ -70,7 +70,7 @@ impl<const N: usize> ByteRing<N> {
     /// `buf.len()`.
     pub fn read_blocking(&self, buf: &mut [u8]) -> usize {
         loop {
-            let n = sched::with_irqs_off(|| unsafe {
+            let n = sched::with_irqs_off(|_| unsafe {
                 let n = self.read_locked(buf);
                 if n == 0 {
                     self.waiters.set(self.waiters.get() | 1 << sched::current_idx());
@@ -88,7 +88,7 @@ impl<const N: usize> ByteRing<N> {
     pub fn read_timeout(&self, buf: &mut [u8], ticks: u32) -> usize {
         let deadline = crate::timer::ticks().wrapping_add(ticks);
         loop {
-            let n = sched::with_irqs_off(|| unsafe { self.read_locked(buf) });
+            let n = sched::with_irqs_off(|_| unsafe { self.read_locked(buf) });
             if n > 0 {
                 return n;
             }
@@ -114,10 +114,10 @@ impl<const N: usize> ByteRing<N> {
 
 impl<const N: usize> ByteSource for ByteRing<N> {
     fn available(&self) -> usize {
-        sched::with_irqs_off(|| self.w.get().wrapping_sub(self.r.get()) as usize)
+        sched::with_irqs_off(|_| self.w.get().wrapping_sub(self.r.get()) as usize)
     }
 
     fn read(&self, buf: &mut [u8]) -> usize {
-        sched::with_irqs_off(|| unsafe { self.read_locked(buf) })
+        sched::with_irqs_off(|_| unsafe { self.read_locked(buf) })
     }
 }

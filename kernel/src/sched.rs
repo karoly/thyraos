@@ -249,8 +249,8 @@ unsafe fn free_slot(i: usize) {
 /// optimization, and an optimization that can silently disagree with
 /// the thing it summarizes needs a way to be caught disagreeing.
 pub fn ready_mask_sane() -> bool {
-    with_irqs_off(|| unsafe {
-        let pool = &*POOL.0.get();
+    with_irqs_off(|cs| {
+        let pool = cs.pool_ref();
         let mut want = 0usize;
         for (i, t) in pool.iter().enumerate() {
             if matches!(t.state, State::Ready) {
@@ -520,10 +520,14 @@ pub fn core_count() -> usize {
 /// Run `f` as a kernel critical section: interrupts masked on this
 /// core AND the big kernel lock held, so the section is exclusive
 /// against every other core too. No-op wrapper before [`init`].
-pub fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R {
+pub fn with_irqs_off<R>(f: impl FnOnce(&mut Cs) -> R) -> R {
+    // The token stands for "this core holds the critical section"; the
+    // pool accessors borrow from it, so a reference into the thread table
+    // cannot outlive the section (see [`Cs`]).
+    let mut cs = Cs(());
     // Both set together in `init_smp`; before that, run bare.
     let (Some(save), Some(restore)) = (HOT_IRQ_SAVE.get(), HOT_IRQ_RESTORE.get()) else {
-        return f(); // before `init`
+        return f(&mut cs); // before `init`
     };
     let flags = save();
     // One flag test for the whole section. A single-core image takes
@@ -532,14 +536,52 @@ pub fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R {
     // the unchecked lock.
     if smp_live() {
         lock_acquire_raw(hot_core_id_raw());
-        let r = f();
+        let r = f(&mut cs);
         lock_release_raw();
         restore(flags);
         return r;
     }
-    let r = f();
+    let r = f(&mut cs);
     restore(flags);
     r
+}
+
+/// Proof that the caller is inside the kernel critical section: interrupts
+/// masked on this core, and on an SMP image the big kernel lock held.
+/// [`with_irqs_off`] mints one and lends it to the closure; the
+/// thread-table accessors below borrow from it, so a `&mut Tcb` cannot
+/// escape the section that makes touching the pool sound. The field is
+/// private, so only this module (inside `with_irqs_off`) can mint one.
+pub struct Cs(());
+
+impl Cs {
+    /// The whole thread table, mutably. The borrow ends with the token,
+    /// hence with the critical section.
+    #[inline]
+    pub(crate) fn pool(&mut self) -> &mut [Tcb; MAX_THREADS] {
+        // SAFETY: the token proves this core owns the pool for the
+        // section; the returned borrow cannot outlive `self`.
+        unsafe { &mut *POOL.0.get() }
+    }
+
+    /// The whole thread table, shared.
+    #[inline]
+    pub(crate) fn pool_ref(&self) -> &[Tcb; MAX_THREADS] {
+        // SAFETY: as [`Cs::pool`], read-only.
+        unsafe { &*POOL.0.get() }
+    }
+
+    /// One thread's control block, mutably.
+    #[inline]
+    pub(crate) fn tcb(&mut self, i: usize) -> &mut Tcb {
+        &mut self.pool()[i]
+    }
+
+    /// One thread's control block, shared.
+    #[inline]
+    pub(crate) fn tcb_ref(&self, i: usize) -> &Tcb {
+        &self.pool_ref()[i]
+    }
 }
 
 // ---- crate-internal access for sync primitives (irq-off contract) ----------
@@ -594,7 +636,7 @@ pub(crate) unsafe fn unblock(i: usize) {
 
 /// Name of the currently running thread (for fault reports).
 pub fn current_name() -> &'static str {
-    with_irqs_off(|| unsafe { tcb(current_idx()).name })
+    with_irqs_off(|cs| cs.tcb_ref(current_idx()).name)
 }
 
 /// True if the caller is the idle thread (which must never be killed).
@@ -604,7 +646,7 @@ pub fn current_is_idle() -> bool {
 
 /// Effective priority of the calling thread (shows inheritance boosts).
 pub fn current_prio() -> u8 {
-    with_irqs_off(|| unsafe { tcb(current_idx()).prio })
+    with_irqs_off(|cs| cs.tcb_ref(current_idx()).prio)
 }
 
 /// Create a thread; returns its id for [`join`]. `stack` must be
@@ -623,8 +665,8 @@ pub unsafe fn spawn_raw(
     affinity: u8,
 ) -> Result<ThreadId, SpawnError> {
     let api = arch().expect("sched::init before spawn");
-    with_irqs_off(|| {
-        let pool = &mut *POOL.0.get();
+    with_irqs_off(|cs| {
+        let pool = cs.pool();
         // Slots below `cores` are the per-core idle threads.
         let first = core_count();
         let slot = (first..MAX_THREADS)
@@ -666,7 +708,7 @@ pub(crate) fn slot_is_free(id: usize) -> bool {
     if id >= MAX_THREADS {
         return false; // corrupted handle: never treat as reusable
     }
-    with_irqs_off(|| unsafe { (*POOL.0.get())[id].state == State::Free })
+    with_irqs_off(|cs| cs.pool_ref()[id].state == State::Free)
 }
 
 /// Bytes at the base of every task stack covered by the hardware guard
@@ -680,8 +722,8 @@ pub const STACK_GUARD: usize = 256;
 /// Returns None for the idle thread (its boot stack isn't tracked) and
 /// respawned slots may over-report (stacks aren't re-zeroed on reuse).
 pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
-    let (base, len) = with_irqs_off(|| unsafe {
-        let t = &(*POOL.0.get())[id.0];
+    let (base, len) = with_irqs_off(|cs| {
+        let t = cs.tcb_ref(id.0);
         if t.state == State::Free || t.stack_base.is_null() {
             (core::ptr::null_mut(), 0)
         } else {
@@ -707,7 +749,7 @@ pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
 /// it Free. Held locks are NOT released; like any forced kill, use for
 /// runaway compute, not for threads deep in kernel objects.
 pub fn kill(id: ThreadId) -> Result<(), &'static str> {
-    with_irqs_off(|| unsafe {
+    with_irqs_off(|cs| {
         let i = id.0;
         if i < core_count() {
             return Err("cannot kill the idle thread");
@@ -715,7 +757,7 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
         if i == current_idx() {
             return Err("cannot kill the calling thread");
         }
-        let pool = &mut *POOL.0.get();
+        let pool = cs.pool();
         match pool[i].state {
             State::Free | State::Exited => Err("no such thread"),
             State::Blocked => Err("blocked on a resource; refusing"),
@@ -750,8 +792,8 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
 /// callback runs with IRQs masked: keep it short.
 pub fn threads(mut f: impl FnMut(ThreadId, &'static str, thyra_api::ThreadState, u8, u8)) {
     use thyra_api::ThreadState;
-    with_irqs_off(|| unsafe {
-        let pool = &*POOL.0.get();
+    with_irqs_off(|cs| {
+        let pool = cs.pool_ref();
         for (i, t) in pool.iter().enumerate() {
             let state = match t.state {
                 State::Free => continue,
@@ -770,12 +812,12 @@ pub fn threads(mut f: impl FnMut(ThreadId, &'static str, thyra_api::ThreadState,
 /// when a task's entry function returns. Exiting while holding a mutex is
 /// a bug (the boost chain would dangle); debug builds assert against it.
 pub fn exit() -> ! {
-    with_irqs_off(|| unsafe {
+    with_irqs_off(|cs| unsafe {
         let cur = current_idx();
         debug_assert!(cur >= core_count(), "an idle thread cannot exit");
-        debug_assert!(tcb(cur).held_locks == 0, "thread exited holding a mutex");
-        let joiners = tcb(cur).join_waiters;
-        tcb(cur).join_waiters = 0;
+        debug_assert!(cs.tcb(cur).held_locks == 0, "thread exited holding a mutex");
+        let joiners = cs.tcb(cur).join_waiters;
+        cs.tcb(cur).join_waiters = 0;
         for i in 0..MAX_THREADS {
             if joiners & (1 << i) != 0 {
                 set_state(i, State::Ready);
@@ -797,10 +839,10 @@ pub fn exit() -> ! {
 /// its registers are abandoned with it, joiners wake, and the slot is
 /// reapable. Never returns.
 pub fn fault_exit_current() -> ! {
-    with_irqs_off(|| unsafe {
+    with_irqs_off(|cs| unsafe {
         let cur = current_idx();
-        let joiners = tcb(cur).join_waiters;
-        tcb(cur).join_waiters = 0;
+        let joiners = cs.tcb(cur).join_waiters;
+        cs.tcb(cur).join_waiters = 0;
         for i in 0..MAX_THREADS {
             if joiners & (1 << i) != 0 {
                 set_state(i, State::Ready);
@@ -808,7 +850,7 @@ pub fn fault_exit_current() -> ! {
         }
         // A faulted thread may well have died holding a lock; the
         // system keeps running either way, which is the point.
-        tcb(cur).held_locks = 0;
+        cs.tcb(cur).held_locks = 0;
         set_state(cur, State::Exited);
         schedule_locked();
     });
@@ -829,15 +871,15 @@ pub fn join(id: ThreadId) {
     let id = id.0;
     assert!(id >= core_count() && id < MAX_THREADS);
     loop {
-        let done = with_irqs_off(|| unsafe {
-            match tcb(id).state {
+        let done = with_irqs_off(|cs| unsafe {
+            match cs.tcb(id).state {
                 State::Exited => {
                     free_slot(id);
                     true
                 }
                 State::Free => true, // already reaped (racing joiner)
                 _ => {
-                    tcb(id).join_waiters |= 1 << current_idx();
+                    cs.tcb(id).join_waiters |= 1 << current_idx();
                     block_current();
                     false
                 }
@@ -863,8 +905,8 @@ pub fn unprotect_range(addr: usize, len: usize) {
 }
 
 pub fn try_reap(id: ThreadId) -> bool {
-    with_irqs_off(|| unsafe {
-        match tcb(id.0).state {
+    with_irqs_off(|cs| unsafe {
+        match cs.tcb_ref(id.0).state {
             State::Exited => {
                 (arch().unwrap().unprotect_stack)(id.0);
                 free_slot(id.0);
@@ -879,8 +921,8 @@ pub fn try_reap(id: ThreadId) -> bool {
 /// Ticks thread `id` has been observed running (see `on_tick`'s
 /// sampling); 0 for free slots. Consumers diff successive readings.
 pub fn thread_cpu_ticks(id: ThreadId) -> u32 {
-    with_irqs_off(|| unsafe {
-        let t = tcb(id.0);
+    with_irqs_off(|cs| {
+        let t = cs.tcb_ref(id.0);
         if matches!(t.state, State::Free) { 0 } else { t.run_ticks }
     })
 }
@@ -890,10 +932,13 @@ pub fn thread_cpu_ticks(id: ThreadId) -> u32 {
 /// its slot was recycled by an unrelated thread. Judged by stack
 /// ownership, not slot index, so tid reuse cannot confuse it.
 pub fn app_thread_gone(id: ThreadId, base: usize, len: usize) -> bool {
-    with_irqs_off(|| unsafe {
-        let t = tcb(id.0);
-        let inside = (t.stack_base as usize) >= base && (t.stack_base as usize) < base + len;
-        match t.state {
+    with_irqs_off(|cs| unsafe {
+        let (state, stack_base) = {
+            let t = cs.tcb_ref(id.0);
+            (t.state, t.stack_base)
+        };
+        let inside = (stack_base as usize) >= base && (stack_base as usize) < base + len;
+        match state {
             State::Free => true,
             State::Exited if inside => {
                 (arch().unwrap().unprotect_stack)(id.0);
@@ -910,10 +955,10 @@ pub fn sleep(nticks: u32) {
     if nticks == 0 {
         return yield_now();
     }
-    with_irqs_off(|| unsafe {
+    with_irqs_off(|cs| unsafe {
         let cur = current_idx();
         set_state(cur, State::Sleeping);
-        tcb(cur).wake_at = timer::ticks().wrapping_add(nticks);
+        cs.tcb(cur).wake_at = timer::ticks().wrapping_add(nticks);
         schedule_locked();
     });
 }
@@ -922,13 +967,13 @@ pub fn sleep(nticks: u32) {
 /// returns immediately if it already passed. The primitive that makes
 /// drift-free periodic scheduling possible; see [`timer::Periodic`].
 pub fn sleep_until(deadline: u32) {
-    with_irqs_off(|| unsafe {
+    with_irqs_off(|cs| unsafe {
         if timer::deadline_passed(deadline) {
             return; // already due
         }
         let cur = current_idx();
         set_state(cur, State::Sleeping);
-        tcb(cur).wake_at = deadline;
+        cs.tcb(cur).wake_at = deadline;
         schedule_locked();
     });
 }
@@ -946,15 +991,15 @@ pub fn sleep_for(d: core::time::Duration) {
 
 /// The calling thread's id (usable with [`notify`], [`join`], `kill`).
 pub fn current() -> ThreadId {
-    ThreadId::from_index(with_irqs_off(current_idx))
+    ThreadId::from_index(with_irqs_off(|_| current_idx()))
 }
 
 /// OR `bits` into `id`'s notification word and wake it if it is
 /// blocked in [`wait_notify`]. ISR-safe (the signal-from-interrupt
 /// idiom, without even a semaphore object).
 pub fn notify(id: ThreadId, bits: u32) {
-    with_irqs_off(|| unsafe {
-        let t = tcb(id.index());
+    with_irqs_off(|cs| unsafe {
+        let t = cs.tcb(id.index());
         if matches!(t.state, State::Free) {
             return;
         }
@@ -970,8 +1015,8 @@ pub fn notify(id: ThreadId, bits: u32) {
 /// and clear it (clear-all-on-exit semantics).
 pub fn wait_notify() -> u32 {
     loop {
-        let taken = with_irqs_off(|| unsafe {
-            let t = tcb(current_idx());
+        let taken = with_irqs_off(|cs| unsafe {
+            let t = cs.tcb(current_idx());
             if t.notify_bits != 0 {
                 let bits = t.notify_bits;
                 t.notify_bits = 0;
@@ -989,8 +1034,8 @@ pub fn wait_notify() -> u32 {
 
 /// Non-blocking: take and clear the notification word (0 = nothing).
 pub fn try_take_notify() -> u32 {
-    with_irqs_off(|| unsafe {
-        let t = tcb(current_idx());
+    with_irqs_off(|cs| {
+        let t = cs.tcb(current_idx());
         let bits = t.notify_bits;
         t.notify_bits = 0;
         bits
@@ -1014,7 +1059,7 @@ pub fn wait_notify_timeout(ticks: u32) -> Option<u32> {
 
 /// Offer the CPU to an equal-or-higher-priority ready thread.
 pub fn yield_now() {
-    with_irqs_off(|| unsafe { schedule_locked() });
+    with_irqs_off(|_| unsafe { schedule_locked() });
 }
 
 /// Every thread starts here. A fresh thread inherits the kernel
@@ -1039,8 +1084,8 @@ extern "C" fn thread_trampoline(slot: usize) {
 /// Which core thread `id` is running on, or `None` when it is not
 /// running right now. Evidence for `ps` on SMP images.
 pub fn thread_core(id: ThreadId) -> Option<usize> {
-    with_irqs_off(|| unsafe {
-        let t = tcb(id.0);
+    with_irqs_off(|cs| {
+        let t = cs.tcb_ref(id.0);
         (t.state == State::Running && t.on_core != NO_CORE).then_some(t.on_core as usize)
     })
 }
@@ -1051,7 +1096,7 @@ pub fn thread_core(id: ThreadId) -> Option<usize> {
 /// runnable anywhere. This after-the-fact form is for a running thread
 /// re-pinning itself.
 pub fn set_affinity(id: ThreadId, mask: u8) {
-    with_irqs_off(|| unsafe { tcb(id.0).affinity = mask });
+    with_irqs_off(|cs| cs.tcb(id.0).affinity = mask);
 }
 
 /// A secondary core joins the scheduler: it adopts its own idle thread
