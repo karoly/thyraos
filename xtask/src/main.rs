@@ -545,11 +545,18 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
     };
 
     match ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud, p.soft_reboot) {
-        Ok(()) => {
+        Ok(mut port) => {
             println!("+ transferred; starting at {load_addr}");
-            let mut tail = Command::new("sh");
-            tail.args(["-c", &format!("timeout 10 cat {tty} || true")]);
-            exec(&mut tail);
+            // Tail the boot on the fd ymodem already holds: opening the
+            // tty again (or shelling out to `cat`) races macOS reverting
+            // termios when the last fd closes, and `timeout` does not
+            // exist there at all.
+            use std::io::Write;
+            for _ in 0..12 {
+                let chunk = read_for(&mut port, 1);
+                print!("{chunk}");
+                let _ = std::io::stdout().flush();
+            }
         }
         Err(e) => {
             eprintln!("serial load failed: {e}");
@@ -681,7 +688,7 @@ fn ymodem_to_uboot(
     pre_go: &[&str],
     baud: u32,
     soft_reboot: bool,
-) -> Result<(), String> {
+) -> Result<std::fs::File, String> {
     use std::io::Write;
 
     let mut port = std::fs::OpenOptions::new()
@@ -804,7 +811,7 @@ fn ymodem_to_uboot(
     }
     port.write_all(format!("go {load_addr}\n").as_bytes())
         .map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(port)
 }
 
 fn crc16(data: &[u8]) -> u16 {
