@@ -113,6 +113,31 @@ pub enum BusError {
     Timeout,
 }
 
+/// A driver's own storage error, classified for the [`BusError`]
+/// vocabulary. The one distinction a block device must preserve is
+/// "never completed" from "completed with an error": a data-CRC failure
+/// (the signal-integrity class that once cost this project hours) must
+/// surface as [`BusError::Bus`], never masquerade as a [`BusError::Timeout`].
+/// Drivers keep their own rich error enum (host status snapshots and all)
+/// and implement this one bit; [`to_bus_error`] then applies the mapping
+/// rule in a single place, so a new storage driver cannot get it subtly
+/// wrong.
+pub trait BlockError {
+    /// True only when the operation never completed (no response, a dead
+    /// clock, an absent device). Every completed-but-failed case is false.
+    fn is_timeout(&self) -> bool;
+}
+
+/// The one storage error-to-[`BusError`] mapping, shared by every block
+/// device (see [`BlockError`]).
+pub fn to_bus_error<E: BlockError>(e: E) -> BusError {
+    if e.is_timeout() {
+        BusError::Timeout
+    } else {
+        BusError::Bus
+    }
+}
+
 /// An SPI bus in master mode (mode 0 unless the driver states otherwise).
 ///
 /// Chip select is deliberately NOT part of this trait: the device

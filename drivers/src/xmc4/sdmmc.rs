@@ -283,22 +283,20 @@ fn wait_norm(mask: u16) -> Result<(), Error> {
     Err(Error::Timeout)
 }
 
-/// Timeout = the card never answered; everything the controller
-/// latched as an error status is Bus, so CRC-class failures keep
-/// their identity across the trait boundary.
-fn bus_err(e: Error) -> thyra_hal::BusError {
-    match e {
-        Error::Timeout => thyra_hal::BusError::Timeout,
-        _ => thyra_hal::BusError::Bus,
+/// Only [`Error::Timeout`] is "never answered"; the host/data error
+/// statuses all completed-and-failed, so they keep their Bus identity.
+impl thyra_hal::BlockError for Error {
+    fn is_timeout(&self) -> bool {
+        matches!(self, Error::Timeout)
     }
 }
 
 impl thyra_hal::BlockDevice for SdCard {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
-        SdCard::read_block(self, lba, buf).map_err(bus_err)
+        SdCard::read_block(self, lba, buf).map_err(thyra_hal::to_bus_error)
     }
 
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
-        SdCard::write_block(self, lba, buf).map_err(bus_err)
+        SdCard::write_block(self, lba, buf).map_err(thyra_hal::to_bus_error)
     }
 }

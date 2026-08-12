@@ -328,23 +328,21 @@ unsafe fn write_unaligned_word(base: *mut u32, index: usize, value: u32) {
     (base as *mut u8).add(index * 4).cast::<u32>().write_unaligned(value)
 }
 
-/// The hal vocabulary: Timeout = never completed, Bus = completed
-/// with an error (CRC and friends: the signal-integrity class this
-/// board once cost hours to, which must not surface as "timeout").
-fn bus_err(e: Error) -> thyra_hal::BusError {
-    match e {
-        Error::Timeout => thyra_hal::BusError::Timeout,
-        _ => thyra_hal::BusError::Bus,
+/// Only [`Error::Timeout`] is "never completed"; the CRC/data/stalled
+/// cases all happened and failed, so they must not read as a timeout.
+impl thyra_hal::BlockError for Error {
+    fn is_timeout(&self) -> bool {
+        matches!(self, Error::Timeout)
     }
 }
 
 impl thyra_hal::BlockDevice for Emmc {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
-        Emmc::read_block(self, lba, buf).map_err(bus_err)
+        Emmc::read_block(self, lba, buf).map_err(thyra_hal::to_bus_error)
     }
 
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
-        Emmc::write_block(self, lba, buf).map_err(bus_err)
+        Emmc::write_block(self, lba, buf).map_err(thyra_hal::to_bus_error)
     }
 }
 
