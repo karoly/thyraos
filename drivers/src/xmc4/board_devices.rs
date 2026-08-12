@@ -3,35 +3,20 @@
 //! request unit, XMC's EXTI equivalent) upgrade comes with the driver
 //! wave.
 
-use thyra_hal::dt::{ButtonNode, LedNode};
-use thyra_hal::{InputPin, OutputPin};
+use thyra_hal::dt::ButtonNode;
+use thyra_hal::InputPin;
 
 use super::gpio::{Input, Output, Pin};
 
-pub struct Led {
-    out: Output,
-    active_high: bool,
+impl thyra_hal::OutputFromPin for Output {
+    fn output_from(pin: thyra_hal::dt::PinRef) -> Output {
+        Pin::from_ref(pin).into_output()
+    }
 }
 
-impl Led {
-    pub fn bind(node: LedNode) -> Led {
-        let mut led = Led {
-            out: Pin::from_ref(node.pin).into_output(),
-            active_high: node.active_high,
-        };
-        led.off();
-        led
-    }
-    pub fn on(&mut self) {
-        self.out.set_state(self.active_high);
-    }
-    pub fn off(&mut self) {
-        self.out.set_state(!self.active_high);
-    }
-    pub fn toggle(&mut self) {
-        self.out.toggle();
-    }
-}
+/// The board's LED: the generic [`thyra_hal::Led`] over this vendor's
+/// output pin (on/off honor the tree's `active_high`).
+pub type Led = thyra_hal::Led<Output>;
 
 pub struct Button {
     input: Input,

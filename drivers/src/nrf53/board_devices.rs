@@ -1,39 +1,20 @@
 //! Behavioral device types constructed from device-tree nodes, the
 //! nRF53 flavor of the board contract (`take_led`/`take_button`).
 
-use thyra_hal::dt::{ButtonNode, LedNode};
-use thyra_hal::{InputPin, OutputPin};
+use thyra_hal::dt::ButtonNode;
+use thyra_hal::InputPin;
 
 use super::gpio::{Input, Output, Pin, Pull};
 
-/// An LED that knows its own polarity.
-pub struct Led {
-    out: Output,
-    active_high: bool,
-}
-
-impl Led {
-    pub fn bind(node: LedNode) -> Led {
-        let mut led = Led {
-            out: Pin::from_ref(node.pin).into_output(),
-            active_high: node.active_high,
-        };
-        led.off();
-        led
-    }
-
-    pub fn on(&mut self) {
-        self.out.set_state(self.active_high);
-    }
-
-    pub fn off(&mut self) {
-        self.out.set_state(!self.active_high);
-    }
-
-    pub fn toggle(&mut self) {
-        self.out.toggle();
+impl thyra_hal::OutputFromPin for Output {
+    fn output_from(pin: thyra_hal::dt::PinRef) -> Output {
+        Pin::from_ref(pin).into_output()
     }
 }
+
+/// The board's LED: the generic [`thyra_hal::Led`] over this vendor's
+/// output pin (on/off honor the tree's `active_high`).
+pub type Led = thyra_hal::Led<Output>;
 
 /// A button read by polling; no wakeup wiring yet (GPIOTE later).
 pub struct Button {

@@ -33,6 +33,55 @@ pub trait InputPin {
     }
 }
 
+/// Configure `pin` as a push-pull output. Implemented per vendor so the
+/// generic [`Led`] can build its pin from a device-tree node without
+/// knowing the vendor's `Pin` type. The seam is deliberately this small:
+/// only boards whose LED sits on an owned [`OutputPin`] use it (a
+/// controller with a single shared GPIO block keeps its own `Led`).
+pub trait OutputFromPin {
+    fn output_from(pin: dt::PinRef) -> Self;
+}
+
+/// An LED that owns its output and its silkscreen polarity, so `on`/`off`
+/// mean the lit/dark the board's label promises regardless of whether the
+/// pin is active-high or active-low. Every owned-pin vendor's `Led` is
+/// this over its own [`OutputPin`]; the board's generated `take_led`
+/// calls [`Led::bind`].
+pub struct Led<O: OutputPin> {
+    out: O,
+    active_high: bool,
+}
+
+impl<O: OutputPin> Led<O> {
+    /// Wrap an already-configured output; drives it off at once, so a
+    /// freshly-claimed LED starts dark whatever its polarity.
+    pub fn new(out: O, active_high: bool) -> Self {
+        let mut led = Led { out, active_high };
+        led.off();
+        led
+    }
+
+    pub fn on(&mut self) {
+        self.out.set_state(self.active_high);
+    }
+
+    pub fn off(&mut self) {
+        self.out.set_state(!self.active_high);
+    }
+
+    pub fn toggle(&mut self) {
+        self.out.toggle();
+    }
+}
+
+impl<O: OutputPin + OutputFromPin> Led<O> {
+    /// Build from a device-tree LED node (the board contract's entry
+    /// point): configure the pin, adopt its polarity.
+    pub fn bind(node: dt::LedNode) -> Self {
+        Self::new(O::output_from(node.pin), node.active_high)
+    }
+}
+
 /// Byte-stream transmit (UART-style).
 pub trait SerialTx {
     fn write_byte(&mut self, b: u8);
