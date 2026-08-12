@@ -10,6 +10,7 @@ members = [
     "dtc",
     "gui",
     "net",
+    "wpa",
     "api",
     "examples/hello-app",
     "examples/top-app",

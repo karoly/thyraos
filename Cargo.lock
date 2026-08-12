@@ -270,6 +270,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "thyra-wpa"
+version = "0.1.0"
+
+[[package]]
 name = "top-app"
 version = "0.1.0"
 dependencies = [
