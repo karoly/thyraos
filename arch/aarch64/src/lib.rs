@@ -25,7 +25,12 @@ mod stub {
     pub fn sgi_self(_intid: u32) {}
     pub fn sgi_to(_target: usize, _intid: u32) {}
     pub fn init_ipi() {}
-    pub fn psci_cpu_on(_target_mpidr: u64, _core: u64) -> i64 {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum PsciConduit {
+        Smc,
+        Hvc,
+    }
+    pub fn psci_cpu_on(_target_mpidr: u64, _core: u64, _conduit: PsciConduit) -> i64 {
         unimplemented!("aarch64 only")
     }
     pub fn online_mask() -> usize {

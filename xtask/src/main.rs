@@ -77,7 +77,7 @@ const PLATFORMS: &[Platform] = &[
         target: "aarch64-unknown-none",
         run: Run::Qemu {
             qemu: "qemu-system-aarch64",
-            args: &["-machine", "virt", "-cpu", "cortex-a53", "-smp", "1", "-m", "512M"],
+            args: &["-machine", "virt", "-cpu", "cortex-a53", "-smp", "4", "-m", "512M"],
             raw: true,
         },
         console_baud: 115200,

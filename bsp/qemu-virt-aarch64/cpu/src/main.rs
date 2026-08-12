@@ -57,7 +57,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         ipc_notify: no_notify,
         app_tasks: spawn_all,
         platform_tasks,
-        cores: 1,
+        cores: 4,
         sched_api: thyra_arch_aarch64::SCHED_API,
     })
 }
@@ -75,7 +75,38 @@ fn input_pump() {
     }
 }
 
+/// SMP bring-up, same shape as the T3's: PSCI CPU_ON per secondary,
+/// from a task so the GIC and timer are live when they report in. QEMU
+/// virt numbers its cores MPIDR 0..3 at affinity 0 and serves PSCI over
+/// `hvc` (the kernel boots at EL1 with no EL3). Launched with fewer
+/// CPUs than the tree declares, the missing ones are refused by PSCI
+/// and reported, exactly like a firmware-held core on silicon.
+static SMP_UP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+fn smp_bring_up() {
+    use thyra_arch_aarch64::{online_mask, psci_cpu_on, PsciConduit};
+    for n in 1..thyra_kernel::sched::core_count() as u64 {
+        match psci_cpu_on(n, n, PsciConduit::Hvc) {
+            0 | -4 => {
+                for _ in 0..20 {
+                    if online_mask() & (1 << n) != 0 {
+                        break;
+                    }
+                    thyra_kernel::sched::sleep_ms(5);
+                }
+            }
+            e => thyra_kernel::kprintln!("smp: core {n} refused ({e})"),
+        }
+    }
+    let mask = online_mask();
+    let online = (0..thyra_kernel::sched::core_count())
+        .filter(|c| mask & (1 << c) != 0)
+        .count();
+    thyra_kernel::kprintln!("smp: {online} of {} cores scheduling", thyra_kernel::sched::core_count());
+}
+
 fn platform_tasks() {
+    SMP_UP.spawn("smp-up", 1, smp_bring_up).unwrap();
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
 }
 

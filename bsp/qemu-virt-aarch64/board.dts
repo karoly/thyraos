@@ -11,6 +11,9 @@
         cluster-0 {
             label = "CPU";
             core-0 { label = "CPU_0"; arch = "armv8-a"; };
+            core-1 { label = "CPU_1"; arch = "armv8-a"; };
+            core-2 { label = "CPU_2"; arch = "armv8-a"; };
+            core-3 { label = "CPU_3"; arch = "armv8-a"; };
         };
     };
 

@@ -76,7 +76,7 @@ thyra_kernel::command!("core", "core [start N|status]: secondary A55 bring-up", 
             if n == 0 || n as usize >= board::CPUS.len() {
                 return thyra_kernel::kprintln!("core {n}: not a secondary on this SoC");
             }
-            match thyra_arch_aarch64::psci_cpu_on(mpidr_of(n), n) {
+            match thyra_arch_aarch64::psci_cpu_on(mpidr_of(n), n, thyra_arch_aarch64::PsciConduit::Smc) {
                 0 => {
                     thyra_kernel::sched::sleep_ms(50);
                     let mask = thyra_arch_aarch64::online_mask();
@@ -174,7 +174,7 @@ static SMP_UP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
 
 fn smp_bring_up() {
     for n in 1..thyra_kernel::sched::core_count() as u64 {
-        match thyra_arch_aarch64::psci_cpu_on(mpidr_of(n), n) {
+        match thyra_arch_aarch64::psci_cpu_on(mpidr_of(n), n, thyra_arch_aarch64::PsciConduit::Smc) {
             0 | -4 => {
                 for _ in 0..20 {
                     if thyra_arch_aarch64::online_mask() & (1 << n) != 0 {

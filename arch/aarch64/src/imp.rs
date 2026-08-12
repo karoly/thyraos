@@ -128,11 +128,21 @@ pub fn online_mask() -> usize {
     ONLINE.load(Ordering::Acquire)
 }
 
+/// How PSCI calls reach the firmware: `smc` where an EL3 secure monitor
+/// serves them (real SoCs), `hvc` where the layer above is a hypervisor
+/// (QEMU virt boots the kernel at EL1 with no EL3 and serves PSCI at
+/// its built-in EL2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PsciConduit {
+    Smc,
+    Hvc,
+}
+
 /// PSCI CPU_ON (SMC64 0xC400_0003): ask firmware to start `target_mpidr`
 /// at our secondary entry, passing `core` as the context id (the entry
 /// receives it in x0). Returns the PSCI status: 0 = success,
 /// -4 = already on.
-pub fn psci_cpu_on(target_mpidr: u64, core: u64) -> i64 {
+pub fn psci_cpu_on(target_mpidr: u64, core: u64, conduit: PsciConduit) -> i64 {
     extern "C" {
         fn _thyra_secondary_start();
     }
@@ -153,14 +163,24 @@ pub fn psci_cpu_on(target_mpidr: u64, core: u64) -> i64 {
     let entry = _thyra_secondary_start as usize as u64;
     let ret: i64;
     unsafe {
-        asm!(
-            "smc #0",
-            inlateout("x0") 0xC400_0003u64 => ret,
-            in("x1") target_mpidr,
-            in("x2") entry,
-            in("x3") core,
-            options(nostack),
-        );
+        match conduit {
+            PsciConduit::Smc => asm!(
+                "smc #0",
+                inlateout("x0") 0xC400_0003u64 => ret,
+                in("x1") target_mpidr,
+                in("x2") entry,
+                in("x3") core,
+                options(nostack),
+            ),
+            PsciConduit::Hvc => asm!(
+                "hvc #0",
+                inlateout("x0") 0xC400_0003u64 => ret,
+                in("x1") target_mpidr,
+                in("x2") entry,
+                in("x3") core,
+                options(nostack),
+            ),
+        }
     }
     ret
 }
@@ -242,6 +262,11 @@ extern "C" fn _thyra_secondary_main(_x0: u64) -> ! {
     if GIC_GEN.load(Ordering::Relaxed) == 3 {
         gicv3().private_to_group1();
         gicv3_cpu_interface_on();
+    } else {
+        // GICv2: the CPU interface (PMR/CTLR) is banked per core, so
+        // this core must open its own; the distributor write repeats
+        // core 0's and is harmless.
+        gic().init();
     }
     ONLINE.fetch_or(1 << core, Ordering::AcqRel);
 
@@ -253,6 +278,10 @@ extern "C" fn _thyra_secondary_main(_x0: u64) -> ! {
     if GIC_GEN.load(Ordering::Relaxed) == 3 {
         gicv3().enable(timer_intid());
         gicv3().enable(RESCHED_SGI); // this core's reschedule IPI
+    } else {
+        // ISENABLER0 (intids below 32) is banked per core too.
+        gic().enable(timer_intid());
+        gic().enable(RESCHED_SGI);
     }
     timer_rearm();
     unsafe {
