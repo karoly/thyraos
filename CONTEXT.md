@@ -61,6 +61,14 @@ A mounted FAT filesystem, reachable under `/mnt/<name>` where the name
 is the block device's registry name.
 _Avoid_: partition, drive, disk (that is the device under it)
 
+### Networking
+
+**Link**:
+Whatever carries Ethernet frames for the IP stack on a board: a wired
+MAC behind a PHY, or the WiFi module once it has joined. The stack sees
+one Ethernet device either way.
+_Avoid_: interface (that is the IP layer above it), NIC
+
 ### Devices
 
 **Board tree**:

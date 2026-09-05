@@ -27,3 +27,5 @@ board-current = { path = "../bsp/current", optional = true }
 # generic net/ntp/http/speedtest commands + netd. Selected per board.
 eth-stm32h7 = ["dep:thyra-net", "dep:thyra-drivers", "dep:board-current"]
 eth-xmc4 = ["dep:thyra-net", "dep:thyra-drivers", "dep:board-current"]
+# The IP stack over a BCM43xx WiFi module the image attaches at boot.
+wifi-bcm43xx = ["dep:thyra-net", "dep:thyra-drivers"]

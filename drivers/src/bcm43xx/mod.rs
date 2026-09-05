@@ -12,7 +12,11 @@
 //! Today this is written against the one SDIO host in the tree (the
 //! i.MX7's uSDHC); a host trait can grow when a second host exists.
 
+pub mod wifi;
 pub mod wlan;
+
+#[cfg(test)]
+mod tests;
 
 use core::cell::Cell;
 

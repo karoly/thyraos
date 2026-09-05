@@ -86,7 +86,7 @@ dependencies = [
  "thyra-examples",
  "thyra-hal",
  "thyra-kernel",
- "thyra-net",
+ "thyra-platform",
  "thyra-wpa",
 ]
 

@@ -200,6 +200,21 @@ impl<'a> Wlan<'a> {
     /// Only a frame indication triggers an F2 read: pulling the F2
     /// FIFO with nothing queued desynchronizes it. Mailbox interrupts
     /// are consumed and acknowledged here instead.
+    /// Discard whatever the firmware has queued for us: an abandoned
+    /// exchange (a handshake that timed out) leaves frames pending, and
+    /// the next control command would take one of them for its reply.
+    /// Bounded, so a firmware that never stops talking cannot hold us.
+    pub fn drain(&mut self, buf: &mut [u8]) -> usize {
+        let mut n = 0;
+        while n < 64 {
+            match self.poll_frame(buf) {
+                Ok(Some(_)) => n += 1,
+                _ => break,
+            }
+        }
+        n
+    }
+
     pub fn poll_frame(&mut self, buf: &mut [u8]) -> Result<Option<Frame>, WlanError> {
         let ints = self.bp.read32(self.sdiod + SD_INTSTATUS)?;
         if ints & I_HMB_HOST_INT != 0 {

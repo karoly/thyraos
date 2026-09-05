@@ -16,7 +16,7 @@ thyra-examples = { path = "../../../examples", optional = true }
 board-current = { path = "../../current", features = ["pico-pi-imx7"] }
 thyra-drivers = { path = "../../../drivers" }
 thyra-wpa = { path = "../../../wpa" }
-thyra-net = { path = "../../../net" }
+thyra-platform = { path = "../../../platform", features = ["wifi-bcm43xx"] }
 thyra-hal = { path = "../../../hal" }
 thyra-arch-armv7a = { path = "../../../arch/armv7a" }
 application = { path = "../../../application", optional = true }

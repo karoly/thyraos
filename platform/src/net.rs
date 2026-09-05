@@ -1,10 +1,12 @@
-//! Board glue for the [`thyra_net`] IPv4 stack: PHY bring-up, the
-//! frame scratch, the shell commands (`net`, `ntp`, `http`,
-//! `speedtest`) and the `netd` background task that keeps the board
-//! answering ARP and ping between commands and renews the DHCP lease
-//! at half-life. Everything except the [`glue`] module is
-//! board-independent; the DISCO (EQOS MAC, MII) and the XMC4700
-//! Relax Kit (the older Synopsys MAC, RMII) both plug in there.
+//! The [`thyra_net`] IPv4 stack on whatever link a board has: the
+//! shell commands (`net`, `ntp`, `http`, `speedtest`) and the `netd`
+//! background task that keeps the board answering ARP and ping between
+//! commands and renews the DHCP lease at half-life. Everything except
+//! the [`link`] adapter is board-independent. Three adapters exist:
+//! the DISCO (EQOS MAC, MII) and the XMC4700 Relax Kit (the older
+//! Synopsys MAC, RMII) share the wired one, which negotiates a PHY
+//! over MDIO through per-board [`glue`]; the Pico-Pi's BCM43xx WiFi
+//! module is the third, attached by the image once it is joined.
 //!
 //! Ownership: `NET` is one mutex over the whole interface. Commands
 //! hold it for their entire exchange; `netd` takes it in short sips.
@@ -20,8 +22,6 @@
 use thyra_kernel::prelude::*;
 use thyra_kernel::sync::Mutex;
 
-use board_current as board;
-use thyra_drivers::phy;
 use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpEnd};
 
 /// What differs per board: pad routing, the MDIO bus and MAC device
@@ -123,85 +123,182 @@ mod glue {
     }
 }
 
-/// Layout within the board tree's ETH_SRAM region: the driver claims
-/// its first bytes (`RAM_CLAIM`, 32 KiB on both MACs) for DMA rings
-/// and buffers, the platform takes the rest. Nothing here may live in
-/// .bss: on the H745 the M7's DTCM is nearly full and its last bytes
-/// are the boot/interrupt stack; 2.3 KiB of new statics once left it
-/// 512 bytes and the board fault-looped at the first tick (the linker
-/// now asserts 2 KiB headroom).
-///
-///   +0x8000  RX frame scratch (1600 B)
-///   +0x8700  TX frame scratch (1600 B)
-///   +0xA000  netd task stack  (8 KiB)
-///
-/// The scratch refs are created exactly once, in `link_up`.
-const RX_SCRATCH: usize = board::ETH_SRAM.base + 0x8000;
-const TX_SCRATCH: usize = board::ETH_SRAM.base + 0x8700;
-const NETD_STACK_OFF: usize = 0xA000;
+/// The layer below the IP stack, whatever carries frames on this
+/// board. An adapter says how its link comes up, where the frame
+/// scratch and netd's stack live, and what it cannot do.
+#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4"))]
+mod link {
+    use super::glue;
+    use board_current as board;
+    use thyra_drivers::phy;
+    use thyra_kernel::sched;
 
-// The platform carve-out starts where the driver's claim ends: if a
-// future RX_COUNT/BUF_LEN bump grows the driver's DMA region past
-// 0x8000, these scratch buffers would silently overlap live DMA
-// memory. Pin it at compile time instead of by comment agreement.
-const _: () = assert!(
-    RX_SCRATCH - board::ETH_SRAM.base >= glue::RAM_CLAIM,
-    "ETH_SRAM: platform scratch overlaps the driver's DMA claim"
-);
-const _: () = assert!(
-    board::ETH_SRAM.base + NETD_STACK_OFF + NETD_STACK_LEN
-        <= board::ETH_SRAM.base + board::ETH_SRAM.len,
-    "ETH_SRAM: netd stack runs past the region"
-);
+    pub type Dev = glue::Dev;
+    pub use glue::rtc_set;
 
-static NET: Mutex<Option<Netif<glue::Dev>>> = Mutex::new(None);
+    /// Layout within the board tree's ETH_SRAM region: the driver
+    /// claims its first bytes (`RAM_CLAIM`, 32 KiB on both MACs) for
+    /// DMA rings and buffers, the platform takes the rest. Nothing
+    /// here may live in .bss: on the H745 the M7's DTCM is nearly full
+    /// and its last bytes are the boot/interrupt stack; 2.3 KiB of new
+    /// statics once left it 512 bytes and the board fault-looped at
+    /// the first tick (the linker now asserts 2 KiB headroom).
+    ///
+    ///   +0x8000  RX frame scratch (1600 B)
+    ///   +0x8700  TX frame scratch (1600 B)
+    ///   +0xA000  netd task stack  (8 KiB)
+    const RX_SCRATCH: usize = board::ETH_SRAM.base + 0x8000;
+    const TX_SCRATCH: usize = board::ETH_SRAM.base + 0x8700;
+    const NETD_STACK_OFF: usize = 0xA000;
+    const NETD_STACK_LEN: usize = 8192;
+
+    // The platform carve-out starts where the driver's claim ends: if
+    // a future RX_COUNT/BUF_LEN bump grows the driver's DMA region
+    // past 0x8000, these scratch buffers would silently overlap live
+    // DMA memory. Pin it at compile time instead of by comment agreement.
+    const _: () = assert!(
+        RX_SCRATCH - board::ETH_SRAM.base >= glue::RAM_CLAIM,
+        "ETH_SRAM: platform scratch overlaps the driver's DMA claim"
+    );
+    const _: () = assert!(
+        board::ETH_SRAM.base + NETD_STACK_OFF + NETD_STACK_LEN
+            <= board::ETH_SRAM.base + board::ETH_SRAM.len,
+        "ETH_SRAM: netd stack runs past the region"
+    );
+
+    /// PHY link negotiated, MAC and DMA up. Returns the device and its
+    /// station address, or the error text for the shell.
+    pub fn up() -> Result<(Dev, [u8; 6]), &'static str> {
+        let mut mdio = glue::mdio_up();
+        let addr = phy::find(&mut mdio, board::ETH_PHY_ADDR).ok_or("no PHY on MDIO")?;
+        let mut bmsr = 0;
+        for _ in 0..40 {
+            bmsr = phy::bmsr(&mut mdio, addr);
+            if bmsr & phy::BMSR_ANEG_DONE != 0 && bmsr & phy::BMSR_LINK != 0 {
+                break;
+            }
+            sched::sleep_ms(100);
+        }
+        if bmsr & phy::BMSR_LINK == 0 {
+            return Err("no link (cable?)");
+        }
+        let (speed100, full_duplex) = phy::negotiated(&mut mdio, addr);
+        let mac = glue::board_mac();
+        let dev = glue::dev_up(&mac, speed100, full_duplex).ok_or("MAC DMA reset stuck")?;
+        Ok((dev, mac))
+    }
+
+    /// The frame scratch, taken exactly once (the caller holds `NET`
+    /// and only asks while it is empty).
+    pub fn scratch() -> (&'static mut [u8; thyra_net::RX_LEN], &'static mut [u8; thyra_net::TX_LEN]) {
+        // SAFETY: fixed addresses nothing else references.
+        unsafe {
+            (
+                &mut *(RX_SCRATCH as *mut [u8; thyra_net::RX_LEN]),
+                &mut *(TX_SCRATCH as *mut [u8; thyra_net::TX_LEN]),
+            )
+        }
+    }
+
+    /// netd's stack, also inside ETH_SRAM: DTCM has no 8 KiB to spare.
+    pub fn netd_stack() -> (*mut u8, usize) {
+        ((board::ETH_SRAM.base + NETD_STACK_OFF) as *mut u8, NETD_STACK_LEN)
+    }
+
+    /// Wired MACs can listen to everything; true when it took effect.
+    pub fn promiscuous(dev: &mut Dev, on: bool) -> bool {
+        dev.set_promiscuous(on);
+        true
+    }
+}
+
+#[cfg(feature = "wifi-bcm43xx")]
+mod link {
+    use core::cell::UnsafeCell;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use thyra_drivers::bcm43xx::wifi::{Wifi, WifiEth};
+
+    pub type Dev = WifiEth;
+
+    /// The image's WiFi module, once attached. A plain address: the
+    /// module is a static, and `fn` hooks cannot carry a reference.
+    static WIFI: AtomicUsize = AtomicUsize::new(0);
+
+    /// Hand the IP stack the board's WiFi module. Called once at boot;
+    /// `net` then runs on it after `wifi join`.
+    pub fn attach(w: &'static Wifi) {
+        WIFI.store(w as *const Wifi as usize, Ordering::Release);
+    }
+
+    fn attached() -> Option<&'static Wifi> {
+        match WIFI.load(Ordering::Acquire) {
+            0 => None,
+            // SAFETY: stored by `attach` from a `&'static Wifi`.
+            p => Some(unsafe { &*(p as *const Wifi) }),
+        }
+    }
+
+    /// The link is up once the module has joined and holds keys.
+    pub fn up() -> Result<(Dev, [u8; 6]), &'static str> {
+        let w = attached().ok_or("no WiFi module attached to this image")?;
+        let s = w.status();
+        if !s.joined {
+            return Err("WiFi not joined (run `wifi join <ssid> <passphrase>`)");
+        }
+        Ok((w.eth(), s.mac))
+    }
+
+    struct Scratch<T>(UnsafeCell<T>);
+    // SAFETY: handed out exactly once, under the `NET` lock.
+    unsafe impl<T> Sync for Scratch<T> {}
+
+    static RX: Scratch<[u8; thyra_net::RX_LEN]> = Scratch(UnsafeCell::new([0; thyra_net::RX_LEN]));
+    static TX: Scratch<[u8; thyra_net::TX_LEN]> = Scratch(UnsafeCell::new([0; thyra_net::TX_LEN]));
+    static STACK: Scratch<[u8; 8192]> = Scratch(UnsafeCell::new([0; 8192]));
+
+    pub fn scratch() -> (&'static mut [u8; thyra_net::RX_LEN], &'static mut [u8; thyra_net::TX_LEN]) {
+        // SAFETY: see `Scratch`; a board with DDR keeps these in .bss.
+        unsafe { (&mut *RX.0.get(), &mut *TX.0.get()) }
+    }
+
+    pub fn netd_stack() -> (*mut u8, usize) {
+        (STACK.0.get() as *mut u8, 8192)
+    }
+
+    /// A WiFi station cannot listen to other stations' traffic.
+    pub fn promiscuous(_dev: &mut Dev, _on: bool) -> bool {
+        false
+    }
+
+    /// No settable RTC on this board.
+    pub fn rtc_set(_y: u16, _mo: u8, _d: u8, _h: u8, _mi: u8, _s: u8) -> Option<bool> {
+        None
+    }
+}
+
+#[cfg(feature = "wifi-bcm43xx")]
+pub use link::attach as attach_wifi;
+
+static NET: Mutex<Option<Netif<link::Dev>>> = Mutex::new(None);
 
 fn now_ms() -> u32 {
     timer::ticks().wrapping_mul(10) // 100 Hz kernel tick
 }
 
-/// PHY link + MAC/DMA up, no addresses yet. Returns the error text for
-/// the shell on failure.
+/// Link up and the interface built, no addresses yet. Returns the
+/// error text for the shell on failure.
 fn link_up() -> Result<(), &'static str> {
     let mut net = NET.lock();
     if net.is_some() {
         return Ok(());
     }
-    let mut mdio = glue::mdio_up();
-    let addr = phy::find(&mut mdio, board::ETH_PHY_ADDR).ok_or("no PHY on MDIO")?;
-    let mut bmsr = 0;
-    for _ in 0..40 {
-        bmsr = phy::bmsr(&mut mdio, addr);
-        if bmsr & phy::BMSR_ANEG_DONE != 0 && bmsr & phy::BMSR_LINK != 0 {
-            break;
-        }
-        sched::sleep_ms(100);
-    }
-    if bmsr & phy::BMSR_LINK == 0 {
-        return Err("no link (cable?)");
-    }
-    let (speed100, full_duplex) = phy::negotiated(&mut mdio, addr);
-    let mac = glue::board_mac();
-    let dev = glue::dev_up(&mac, speed100, full_duplex).ok_or("MAC DMA reset stuck")?;
-    // SAFETY: fixed scratch addresses nothing else references; taken
-    // exactly once (guarded by `net.is_some()` above under the lock).
-    let (rx, tx) = unsafe {
-        (
-            &mut *(RX_SCRATCH as *mut [u8; thyra_net::RX_LEN]),
-            &mut *(TX_SCRATCH as *mut [u8; thyra_net::TX_LEN]),
-        )
-    };
+    let (dev, mac) = link::up()?;
+    let (rx, tx) = link::scratch();
     *net = Some(Netif::new(dev, mac, rx, tx, now_ms, sched::sleep_ms));
     drop(net); // netd polls under the same lock
     spawn_netd();
     Ok(())
 }
-
-/// netd's stack, also inside ETH_SRAM: DTCM has no 8 KiB to spare (a
-/// `Task<8192>` static was the difference between linking and
-/// "section '.bss' will not fit in region 'DTCM'").
-const NETD_STACK: usize = board::ETH_SRAM.base + NETD_STACK_OFF;
-const NETD_STACK_LEN: usize = 8192;
 
 /// Spawn the attendant on first bring-up; before `net` runs there is
 /// no address to answer for and no lease to renew.
@@ -211,11 +308,10 @@ fn spawn_netd() {
     if SPAWNED.swap(true, Ordering::AcqRel) {
         return;
     }
-    // SAFETY: the stack region is reserved in the carve-out map above,
-    // referenced nowhere else, and lives forever.
-    let r = unsafe {
-        thyra_kernel::sched::spawn_raw("netd", netd_main, 0, NETD_STACK as *mut u8, NETD_STACK_LEN, 3, 0)
-    };
+    let (stack, len) = link::netd_stack();
+    // SAFETY: the adapter's stack region is referenced nowhere else and
+    // lives forever.
+    let r = unsafe { thyra_kernel::sched::spawn_raw("netd", netd_main, 0, stack, len, 3, 0) };
     if r.is_err() {
         kprintln!("netd: spawn failed (no thread slot)");
     }
@@ -284,12 +380,14 @@ thyra_kernel::command!("net", "net [sniff|renew]: DHCP bring-up, status, sniffer
             }
             let mut guard = NET.lock();
             let n = guard.as_mut().unwrap();
-            n.device().set_promiscuous(true);
+            if !link::promiscuous(n.device(), true) {
+                return kprintln!("net: sniff needs a wired MAC (this link cannot listen)");
+            }
             let (mut frames, mut shown) = (0u32, 0u32);
             let mut buf = [0u8; 1600]; // one frame, top-of-command depth only
             let deadline = now_ms().wrapping_add(5000);
             while (now_ms().wrapping_sub(deadline) as i32) < 0 {
-                match n.device().recv(&mut buf) {
+                match thyra_hal::EthDevice::recv(n.device(), &mut buf) {
                     None => sched::sleep_ms(2),
                     Some(len) => {
                         frames += 1;
@@ -305,7 +403,7 @@ thyra_kernel::command!("net", "net [sniff|renew]: DHCP bring-up, status, sniffer
                     }
                 }
             }
-            n.device().set_promiscuous(false);
+            link::promiscuous(n.device(), false);
             kprintln!("sniffed 5 s: {frames} frame(s): {}", if frames > 0 { "PASS" } else { "FAIL" });
         }
         "renew" => {
@@ -319,41 +417,51 @@ thyra_kernel::command!("net", "net [sniff|renew]: DHCP bring-up, status, sniffer
             }
         }
         "" => {
-            if let Err(e) = link_up() {
-                return kprintln!("net: {e}");
-            }
-            let mut guard = NET.lock();
-            let n = guard.as_mut().unwrap();
-            let mac = n.mac();
-            kprintln!(
-                "mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-            );
-            if !n.bound() {
-                let t0 = now_ms();
-                match n.dhcp_acquire() {
-                    Err(e) => return kprintln!("dhcp: {e}: FAIL"),
-                    Ok(lease) => {
-                        let ms = now_ms().wrapping_sub(t0);
-                        kprintln!("dhcp: leased {lease} s in {ms} ms");
-                    }
-                }
-            }
-            kprintln!(
-                "ip {} mask {} gw {} dns {}{}",
-                fmt_ip(n.ip()),
-                fmt_ip(n.mask()),
-                fmt_ip(n.gw()),
-                fmt_ip(n.dns()),
-                if n.bound() { ": PASS" } else { "" },
-            );
-            if let Some(left) = n.lease_left_s() {
-                kprintln!("lease: {left} s left (netd renews at half-life)");
+            if let Err(e) = net_up() {
+                kprintln!("net: {e}");
             }
         }
         _ => kprintln!("usage: net [sniff|renew]"),
     }
 });
+
+/// Link up, DHCP if not yet bound, status printed: what a bare `net`
+/// does, callable by whatever brought the link up (a WiFi join).
+pub fn net_up() -> Result<(), &'static str> {
+    link_up()?;
+    let mut guard = NET.lock();
+    let n = guard.as_mut().expect("link_up filled it");
+    let mac = n.mac();
+    kprintln!(
+        "mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+    );
+    if !n.bound() {
+        let t0 = now_ms();
+        match n.dhcp_acquire() {
+            Err(e) => {
+                kprintln!("dhcp: {e}: FAIL");
+                return Err(e);
+            }
+            Ok(lease) => {
+                let ms = now_ms().wrapping_sub(t0);
+                kprintln!("dhcp: leased {lease} s in {ms} ms");
+            }
+        }
+    }
+    kprintln!(
+        "ip {} mask {} gw {} dns {}{}",
+        fmt_ip(n.ip()),
+        fmt_ip(n.mask()),
+        fmt_ip(n.gw()),
+        fmt_ip(n.dns()),
+        if n.bound() { ": PASS" } else { "" },
+    );
+    if let Some(left) = n.lease_left_s() {
+        kprintln!("lease: {left} s left (netd renews at half-life)");
+    }
+    Ok(())
+}
 
 thyra_kernel::command!("ntp", "ntp [server]: SNTP time, sets the RTC (UTC)", |args| {
     let host = if args.trim().is_empty() { "pool.ntp.org" } else { args.trim() };
@@ -371,7 +479,7 @@ thyra_kernel::command!("ntp", "ntp [server]: SNTP time, sets the RTC (UTC)", |ar
         Ok(unix) => {
             let (y, mo, d, h, mi, s) = civil(unix);
             kprintln!("unix {unix}: {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC: PASS");
-            match glue::rtc_set(y, mo, d, h, mi, s) {
+            match link::rtc_set(y, mo, d, h, mi, s) {
                 None => {} // no RTC wired on this board
                 Some(ok) => kprintln!(
                     "rtc {}: {}",
@@ -481,7 +589,7 @@ fn take_u32(b: &[u8]) -> (u32, &[u8]) {
 /// One control request to the peer; returns up to 63 payload bytes of
 /// the first reply starting with `want`.
 fn speed_ctl(
-    n: &mut Netif<glue::Dev>,
+    n: &mut Netif<link::Dev>,
     peer: thyra_net::Ip,
     msg: &[u8],
     want: &[u8],
@@ -633,7 +741,7 @@ thyra_kernel::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/s
 
 /// The console drops bytes under sustained load: print in paced
 /// chunks, cap the dump, keep counting.
-fn print_paced(n: &Netif<glue::Dev>, p: &Pkt, printed: &mut usize) {
+fn print_paced(n: &Netif<link::Dev>, p: &Pkt, printed: &mut usize) {
     const CAP: usize = 4096;
     let data = n.payload(p);
     let show = data.len().min(CAP.saturating_sub(*printed));

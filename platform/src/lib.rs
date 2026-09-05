@@ -32,8 +32,12 @@ mod tests;
 /// image with a shell references this to anchor the crate.
 pub fn anchor() {}
 
-#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4"))]
+#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4", feature = "wifi-bcm43xx"))]
 mod net;
+#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4", feature = "wifi-bcm43xx"))]
+pub use net::net_up;
+#[cfg(feature = "wifi-bcm43xx")]
+pub use net::attach_wifi;
 
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
