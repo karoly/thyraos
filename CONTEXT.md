@@ -40,6 +40,14 @@ The context-switch model where scheduling only pends the swap and it runs
 when the pending exception fires, after interrupts re-enable.
 _Avoid_: PendSV model, lazy switch
 
+### Testing
+
+**Suite transcript**:
+The machine-readable lines the validation suite prints on a board and
+the harness reads back: one verdict per test, a summary, and the
+failing ids as one compact mask.
+_Avoid_: test log, console output (that is everything else on the wire)
+
 ### Namespace
 
 **Namespace**:

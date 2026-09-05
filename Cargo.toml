@@ -12,6 +12,7 @@ members = [
     "net",
     "wpa",
     "api",
+    "suite-report",
     "examples/hello-app",
     "examples/top-app",
     "bsp/xpressreal-t3/a55",

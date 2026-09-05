@@ -1,0 +1,14 @@
+[package]
+name = "thyra-suite-report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The validation suite's transcript grammar: the lines the suite prints
+# on a board and the harness reads back over a lossy console. One
+# definition, compiled into both sides. No dependencies, no_std.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

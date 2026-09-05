@@ -33,12 +33,11 @@ static FAILED_MASK: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 fn report(id: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
     if ok {
         PASS.fetch_add(1, Ordering::Relaxed);
-        kprintln!("TEST {id:03} {name} PASS");
     } else {
         FAIL.fetch_add(1, Ordering::Relaxed);
         FAILED_MASK[(id as usize / 32) % 4].fetch_or(1 << (id % 32), Ordering::Relaxed);
-        kprintln!("TEST {id:03} {name} FAIL {detail}");
     }
+    kprintln!("{}", thyra_suite_report::verdict(id, name, ok, detail));
 }
 
 macro_rules! check {
@@ -2061,17 +2060,12 @@ fn run_all() {
     timing_tests();
     soak_tests();
 
-    let (p, f) = (PASS.load(Ordering::Relaxed), FAIL.load(Ordering::Relaxed));
-    kprintln!("SUITE END pass={p} fail={f} total={}", p + f);
+    let (pass, fail) = (PASS.load(Ordering::Relaxed), FAIL.load(Ordering::Relaxed));
+    kprintln!("{}", thyra_suite_report::Summary { pass, fail });
     // A short repeat of the verdicts: one compact line survives a lossy
     // console far better than fifty long ones.
-    kprintln!(
-        "SUITE FAILS {:08x}.{:08x}.{:08x}.{:08x}",
-        FAILED_MASK[3].load(Ordering::Relaxed),
-        FAILED_MASK[2].load(Ordering::Relaxed),
-        FAILED_MASK[1].load(Ordering::Relaxed),
-        FAILED_MASK[0].load(Ordering::Relaxed)
-    );
+    let words = [0, 1, 2, 3].map(|i| FAILED_MASK[i].load(Ordering::Relaxed));
+    kprintln!("{}", thyra_suite_report::FailMask::from_words(words));
     RUNNING.store(0, Ordering::Release);
 }
 

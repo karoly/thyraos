@@ -1127,7 +1127,7 @@ fn qemu_suite(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool)
             Ok(0) => break,
             Ok(n) => {
                 text.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if text.contains("SUITE FAILS ") && text.rfind('\n') > text.rfind("SUITE FAILS ") {
+                if thyra_suite_report::finished(&text) {
                     break;
                 }
             }
@@ -1172,8 +1172,7 @@ fn serial_suite(baud: u32, rounds: u32) -> String {
                 Ok(n) if n > 0 => {
                     boot.push_str(&String::from_utf8_lossy(&buf[..n]));
                     last = std::time::Instant::now();
-                    if boot.contains("SUITE FAILS ")
-                        && boot.rfind('\n') > boot.rfind("SUITE FAILS ")
+                    if thyra_suite_report::finished(&boot)
                     {
                         break;
                     }
@@ -1225,7 +1224,7 @@ fn serial_suite(baud: u32, rounds: u32) -> String {
             if let Ok(n) = port.read(&mut buf) {
                 if n > 0 {
                     text.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if text.contains("SUITE FAILS ") && text.rfind('\n') > text.rfind("SUITE FAILS ") {
+                    if thyra_suite_report::finished(&text) {
                         break;
                     }
                 }
@@ -1305,44 +1304,12 @@ fn probe_console(baud: u32) -> Option<String> {
     None
 }
 
-/// Extract a verdict from suite output: needs a clean END banner, and
-/// trusts a clean FAILS mask for the failing ids.
+/// The verdict a transcript carries, in the grammar's own words (see
+/// the `thyra-suite-report` crate, which the suite prints through).
 fn parse_suite(text: &str) -> Option<String> {
-    let end = text.rfind("SUITE END pass=")?;
-    let tail = &text[end + 15..];
-    let (pass, tail) = num(tail)?;
-    let tail = tail.strip_prefix(" fail=")?;
-    let (fail, tail) = num(tail)?;
-    let tail = tail.strip_prefix(" total=")?;
-    let (total, _) = num(tail)?;
-    if fail == 0 {
-        return Some(format!("PASS {pass}/{total}"));
-    }
-    // Failing ids from the compact mask, if one survived.
-    let ids = text.rfind("SUITE FAILS ").and_then(|i| {
-        let m = text[i + 12..].lines().next()?.trim();
-        let words: Vec<u32> = m.split('.').filter_map(|w| u32::from_str_radix(w, 16).ok()).collect();
-        (words.len() == 4).then(|| {
-            let mut ids = Vec::new();
-            for bit in 0..128u32 {
-                if words[3 - (bit / 32) as usize] >> (bit % 32) & 1 != 0 {
-                    ids.push(bit.to_string());
-                }
-            }
-            ids.join(",")
-        })
-    });
-    match ids {
-        Some(ids) if !ids.is_empty() => Some(format!("FAIL {fail} of {total} (ids {ids})")),
-        _ => Some(format!("FAIL {fail} of {total}")),
-    }
+    thyra_suite_report::parse(text).map(|o| o.to_string())
 }
 
-fn num(s: &str) -> Option<(u32, &str)> {
-    let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    (end > 0).then(|| (s[..end].parse().ok(), &s[end..]))
-        .and_then(|(n, rest)| n.map(|n| (n, rest)))
-}
 
 fn disco_console_port() -> Option<String> {
     if let Ok(t) = std::env::var("THYRA_DISCO_TTY") {

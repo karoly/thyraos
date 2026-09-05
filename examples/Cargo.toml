@@ -15,6 +15,7 @@ thyra-platform = { path = "../platform" }
 thyra-fs = { path = "../fs" }
 thyra-fdt = { path = "../fdt" }
 thyra-api = { path = "../api" }
+thyra-suite-report = { path = "../suite-report" }
 
 board-current = { path = "../bsp/current" }
 

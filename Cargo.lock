@@ -217,6 +217,7 @@ dependencies = [
  "thyra-kernel",
  "thyra-net",
  "thyra-platform",
+ "thyra-suite-report",
 ]
 
 [[package]]
@@ -273,6 +274,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "thyra-suite-report"
+version = "0.1.0"
+
+[[package]]
 name = "thyra-wpa"
 version = "0.1.0"
 
@@ -313,4 +318,5 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "thyra-api",
+ "thyra-suite-report",
 ]

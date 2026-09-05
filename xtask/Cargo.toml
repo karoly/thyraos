@@ -8,3 +8,4 @@ authors.workspace = true
 [dependencies]
 # The app ABI version, stamped into every built app image as its minimum.
 thyra-api = { path = "../api" }
+thyra-suite-report = { path = "../suite-report" }
