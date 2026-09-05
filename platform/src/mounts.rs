@@ -1,11 +1,13 @@
-//! The mounted volumes: `/mnt/<name>` for every block device a
+//! The mounted volumes: `/mnt/<name>` for every storage device a
 //! `mount` brought in. One table, behind one lock, with the path split
 //! and the borrowing rules in one place, so a command asks for "the
 //! volume this path is on" (or the two a copy spans) and never learns
-//! how the table is shaped.
+//! how the table is shaped, nor which on-disk format answers: [`Vol`]
+//! is the one volume type the commands see, over a FAT family volume
+//! on a block device or a littlefs volume on a flash device.
 
-use thyra_fs::{FsError, Volume};
-use thyra_kernel::dev::{self, Block};
+use thyra_fs::{FsError, Kind};
+use thyra_kernel::dev::{self, Block, Flash};
 use thyra_kernel::sync::{Mutex, MutexGuard};
 
 /// A registry block device as a `thyra-fs` disk.
@@ -24,7 +26,165 @@ impl thyra_hal::BlockDevice for RegistryDisk {
     }
 }
 
-pub type Vol = Volume<RegistryDisk>;
+/// A registry flash device as a `thyra-lfs` flash.
+#[derive(Clone, Copy)]
+pub struct RegistryFlash(pub &'static dyn Flash);
+
+impl thyra_hal::Flash for RegistryFlash {
+    fn block_size(&self) -> u32 {
+        self.0.block_size()
+    }
+    fn block_count(&self) -> u32 {
+        self.0.block_count()
+    }
+    fn read(&mut self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), thyra_hal::BusError> {
+        self.0.read(block, off, buf)
+    }
+    fn program(&mut self, block: u32, off: u32, data: &[u8]) -> Result<(), thyra_hal::BusError> {
+        self.0.program(block, off, data)
+    }
+    fn erase(&mut self, block: u32) -> Result<(), thyra_hal::BusError> {
+        self.0.erase(block)
+    }
+}
+
+/// One mounted volume, whichever format is under it. The operations
+/// are the file commands' whole vocabulary; the FAT names for the
+/// allocation unit (`cluster`) stand for a littlefs block as well.
+pub enum Vol {
+    Block(thyra_fs::Volume<RegistryDisk>),
+    Flash(thyra_lfs::Volume<RegistryFlash>),
+}
+
+/// A file being written on a [`Vol`].
+pub enum Writer {
+    Block(thyra_fs::FileWriter),
+    Flash(thyra_lfs::FileWriter),
+}
+
+impl Writer {
+    pub fn write(&mut self, vol: &mut Vol, data: &[u8]) -> Result<(), FsError> {
+        match (self, vol) {
+            (Writer::Block(w), Vol::Block(v)) => w.write(v, data),
+            (Writer::Flash(w), Vol::Flash(v)) => w.write(v, data),
+            _ => Err(FsError::Corrupt),
+        }
+    }
+
+    pub fn finish(self, vol: &mut Vol) -> Result<u32, FsError> {
+        match (self, vol) {
+            (Writer::Block(w), Vol::Block(v)) => w.finish(v),
+            (Writer::Flash(w), Vol::Flash(v)) => w.finish(v),
+            _ => Err(FsError::Corrupt),
+        }
+    }
+}
+
+macro_rules! either {
+    ($self:expr, $v:ident => $e:expr) => {
+        match $self {
+            Vol::Block($v) => $e,
+            Vol::Flash($v) => $e,
+        }
+    };
+}
+
+impl Vol {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Vol::Block(v) => v.kind(),
+            Vol::Flash(_) => Kind::LittleFs,
+        }
+    }
+
+    /// The volume label; littlefs has none.
+    pub fn label(&self) -> &str {
+        match self {
+            Vol::Block(v) => v.label(),
+            Vol::Flash(_) => "",
+        }
+    }
+
+    /// Bytes per allocation unit: a FAT cluster or a flash block.
+    pub fn cluster_bytes(&self) -> u32 {
+        match self {
+            Vol::Block(v) => v.cluster_bytes(),
+            Vol::Flash(v) => v.block_size(),
+        }
+    }
+
+    pub fn total_data_clusters(&self) -> u32 {
+        match self {
+            Vol::Block(v) => v.total_data_clusters(),
+            Vol::Flash(v) => v.block_count(),
+        }
+    }
+
+    pub fn free_clusters(&mut self) -> Result<u32, FsError> {
+        match self {
+            Vol::Block(v) => v.free_clusters(),
+            Vol::Flash(v) => Ok(v.free_blocks()),
+        }
+    }
+
+    pub fn list(&mut self, path: &str, f: impl FnMut(&thyra_fs::Entry)) -> Result<(), FsError> {
+        either!(self, v => v.list(path, f))
+    }
+
+    pub fn read_with(&mut self, path: &str, f: impl FnMut(&[u8]) -> bool) -> Result<u32, FsError> {
+        either!(self, v => v.read_with(path, f))
+    }
+
+    pub fn create(&mut self, path: &str) -> Result<Writer, FsError> {
+        match self {
+            Vol::Block(v) => v.create(path).map(Writer::Block),
+            Vol::Flash(v) => v.create(path).map(Writer::Flash),
+        }
+    }
+
+    pub fn write_all(&mut self, path: &str, data: &[u8]) -> Result<u32, FsError> {
+        either!(self, v => v.write_all(path, data))
+    }
+
+    pub fn remove(&mut self, path: &str) -> Result<(), FsError> {
+        either!(self, v => v.remove(path))
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        either!(self, v => v.rename(from, to))
+    }
+
+    pub fn mkdir(&mut self, path: &str) -> Result<(), FsError> {
+        either!(self, v => v.mkdir(path))
+    }
+
+    pub fn rmdir(&mut self, path: &str) -> Result<(), FsError> {
+        either!(self, v => v.rmdir(path))
+    }
+
+    /// Copy within this volume.
+    pub fn copy(&mut self, from: &str, to: &str) -> Result<u32, FsError> {
+        either!(self, v => v.copy(from, to))
+    }
+
+    /// Copy `from` on `src` to `to` here, streaming, whatever the two
+    /// formats are.
+    pub fn copy_from(&mut self, src: &mut Vol, from: &str, to: &str) -> Result<u32, FsError> {
+        let mut w = self.create(to)?;
+        let mut failed = None;
+        src.read_with(from, |chunk| match w.write(self, chunk) {
+            Ok(()) => true,
+            Err(e) => {
+                failed = Some(e);
+                false
+            }
+        })?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        w.finish(self)
+    }
+}
 
 const SLOTS: usize = 2;
 const NAME_MAX: usize = 12;
@@ -47,6 +207,16 @@ pub struct Mounts {
 
 static MOUNTS: Mutex<Mounts> = Mutex::new(Mounts { slots: [None, None] });
 
+/// The littlefs buffers, one set per slot: a mount in slot `i` uses
+/// `LFS_BUFFERS[i]`, and the formatter, which runs with nothing
+/// mounted, uses the first.
+static LFS_BUFFERS: [thyra_lfs::Buffers; SLOTS] = [thyra_lfs::Buffers::new(), thyra_lfs::Buffers::new()];
+
+/// Buffers for a littlefs format; call with nothing mounted.
+pub fn format_buffers() -> &'static thyra_lfs::Buffers {
+    &LFS_BUFFERS[0]
+}
+
 /// The table, locked. Do not call anything that locks it again from
 /// inside a closure handed to it.
 pub fn mounts() -> MutexGuard<'static, Mounts> {
@@ -64,19 +234,34 @@ pub enum MountError {
 
 impl Mounts {
     /// Mount `dev` at `/mnt/<dev.name>`; the volume is handed back so the
-    /// caller can describe what it found.
+    /// caller can describe what it found. A flash device is tried as
+    /// littlefs first and falls back to its block view (a NOR someone
+    /// formatted FAT still mounts).
     pub fn mount(&mut self, dev: &'static dev::Device) -> Result<&mut Vol, MountError> {
-        let block = dev.block.ok_or(MountError::NotABlockDevice)?;
+        if dev.block.is_none() && dev.flash.is_none() {
+            return Err(MountError::NotABlockDevice);
+        }
         if dev.name.len() > NAME_MAX {
             return Err(MountError::NameTooLong);
         }
         if self.slots.iter().flatten().any(|e| e.name() == dev.name) {
             return Err(MountError::AlreadyMounted);
         }
-        let slot = self.slots.iter_mut().find(|s| s.is_none()).ok_or(MountError::TableFull)?;
-        let vol = Volume::mount(RegistryDisk(block)).map_err(MountError::Fs)?;
+        let i = self.slots.iter().position(|s| s.is_none()).ok_or(MountError::TableFull)?;
+        let vol = match (dev.flash, dev.block) {
+            (Some(flash), block) => match thyra_lfs::Volume::mount(RegistryFlash(flash), &LFS_BUFFERS[i]) {
+                Ok(v) => Vol::Flash(v),
+                Err(FsError::NoFilesystem) if block.is_some() => {
+                    Vol::Block(thyra_fs::Volume::mount(RegistryDisk(block.expect("checked"))).map_err(MountError::Fs)?)
+                }
+                Err(e) => return Err(MountError::Fs(e)),
+            },
+            (None, Some(block)) => Vol::Block(thyra_fs::Volume::mount(RegistryDisk(block)).map_err(MountError::Fs)?),
+            (None, None) => return Err(MountError::NotABlockDevice),
+        };
         let mut name = [0u8; NAME_MAX];
         name[..dev.name.len()].copy_from_slice(dev.name.as_bytes());
+        let slot = &mut self.slots[i];
         *slot = Some(Entry { name, len: dev.name.len(), vol });
         Ok(&mut slot.as_mut().expect("just filled").vol)
     }

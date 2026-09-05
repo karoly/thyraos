@@ -16,6 +16,7 @@ path = "src/lib.rs"
 thyra-kernel = { path = "../kernel", features = ["shell"] }
 thyra-hal = { path = "../hal" }
 thyra-fs = { path = "../fs" }
+thyra-lfs = { path = "../lfs" }
 thyra-fdt = { path = "../fdt" }
 thyra-api = { path = "../api" }
 thyra-net = { path = "../net", optional = true }

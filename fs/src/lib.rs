@@ -46,6 +46,9 @@ pub enum Kind {
     Fat16,
     Fat32,
     ExFat,
+    /// The flash-native log format the `thyra-lfs` crate speaks; named
+    /// here so formatters and mount tables have one vocabulary.
+    LittleFs,
 }
 
 impl Kind {
@@ -54,6 +57,7 @@ impl Kind {
             Kind::Fat16 => "FAT16",
             Kind::Fat32 => "FAT32",
             Kind::ExFat => "exFAT",
+            Kind::LittleFs => "littlefs",
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Host tests for the mounted-volume namespace: RAM-backed registry
 //! devices, formatted through the same `RegistryDisk` the boards use.
 
-use crate::mounts::{mounts, MountError, Mounts};
+use crate::mounts::{mounts, MountError, Mounts, RegistryFlash, Vol};
 use crate::RegistryDisk;
 use core::cell::UnsafeCell;
 use std::sync::{Mutex, MutexGuard, Once};
@@ -55,13 +55,86 @@ static DISK1: LazyBlock<RamDev, NoDevice> = LazyBlock::new(up1);
 static ABSENT: LazyBlock<RamDev, NoDevice> = LazyBlock::new(up_none);
 
 static DEV0: dev::Device =
-    dev::Device { name: "ram0", class: dev::Class::Block, info: "RAM disk 0", block: Some(&DISK0) };
+    dev::Device { name: "ram0", class: dev::Class::Block, info: "RAM disk 0", block: Some(&DISK0), flash: None };
 static DEV1: dev::Device =
-    dev::Device { name: "ram1", class: dev::Class::Block, info: "RAM disk 1", block: Some(&DISK1) };
+    dev::Device { name: "ram1", class: dev::Class::Block, info: "RAM disk 1", block: Some(&DISK1), flash: None };
 static DEV2: dev::Device =
-    dev::Device { name: "ram2", class: dev::Class::Block, info: "never answers", block: Some(&ABSENT) };
+    dev::Device { name: "ram2", class: dev::Class::Block, info: "never answers", block: Some(&ABSENT), flash: None };
 static CONSOLE: dev::Device =
-    dev::Device { name: "con", class: dev::Class::Console, info: "not storage", block: None };
+    dev::Device { name: "con", class: dev::Class::Console, info: "not storage", block: None, flash: None };
+
+// A NOR-shaped RAM device: 64 erase blocks of 4 KiB, erase-before-write,
+// registered as both a block and a flash device the way the boards'
+// NOR parts are.
+const FBLOCKS: usize = 64;
+const FBS: usize = 4096;
+static NOR: Ram = Ram(UnsafeCell::new([0; BLOCKS * 512]));
+
+struct NorDev;
+
+impl NorDev {
+    fn mem(&self) -> &'static mut [u8] {
+        // SAFETY: see `Ram`.
+        let all: &'static mut [u8; BLOCKS * 512] = unsafe { &mut *NOR.0.get() };
+        &mut all[..FBLOCKS * FBS]
+    }
+}
+
+impl BlockDevice for NorDev {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError> {
+        let off = lba as usize * 512;
+        buf.copy_from_slice(&self.mem()[off..off + 512]);
+        Ok(())
+    }
+    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError> {
+        let off = lba as usize * 512;
+        self.mem()[off..off + 512].copy_from_slice(buf);
+        Ok(())
+    }
+    fn blocks(&mut self) -> u32 {
+        (FBLOCKS * FBS / 512) as u32
+    }
+}
+
+impl thyra_hal::Flash for NorDev {
+    fn block_size(&self) -> u32 {
+        FBS as u32
+    }
+    fn block_count(&self) -> u32 {
+        FBLOCKS as u32
+    }
+    fn read(&mut self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), BusError> {
+        let start = block as usize * FBS + off as usize;
+        buf.copy_from_slice(&self.mem()[start..start + buf.len()]);
+        Ok(())
+    }
+    fn program(&mut self, block: u32, off: u32, data: &[u8]) -> Result<(), BusError> {
+        let start = block as usize * FBS + off as usize;
+        for (cell, byte) in self.mem()[start..start + data.len()].iter_mut().zip(data) {
+            assert_eq!(*cell & byte, *byte, "programming a bit from 0 to 1");
+            *cell = byte & *cell;
+        }
+        Ok(())
+    }
+    fn erase(&mut self, block: u32) -> Result<(), BusError> {
+        let start = block as usize * FBS;
+        self.mem()[start..start + FBS].fill(0xff);
+        Ok(())
+    }
+}
+
+fn up_nor() -> Result<NorDev, NoDevice> {
+    Ok(NorDev)
+}
+
+static NORDEV: LazyBlock<NorDev, NoDevice> = LazyBlock::new(up_nor);
+static FLASH0: dev::Device = dev::Device {
+    name: "flash0",
+    class: dev::Class::Block,
+    info: "RAM NOR",
+    block: Some(&NORDEV),
+    flash: Some(&NORDEV),
+};
 
 static LOCK: Mutex<()> = Mutex::new(());
 static FORMAT: Once = Once::new();
@@ -70,9 +143,11 @@ static FORMAT: Once = Once::new();
 fn harness() -> MutexGuard<'static, ()> {
     let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     FORMAT.call_once(|| {
-        for d in [&DEV0, &DEV1, &DEV2, &CONSOLE] {
+        for d in [&DEV0, &DEV1, &DEV2, &CONSOLE, &FLASH0] {
             dev::register(d);
         }
+        let flash: &'static dyn dev::Flash = &NORDEV;
+        thyra_lfs::mkfs::mkfs(RegistryFlash(flash), crate::mounts::format_buffers()).expect("format flash");
         for d in [&DISK0, &DISK1] {
             let block: &'static dyn dev::Block = d;
             thyra_fs::mkfs::mkfs(&mut RegistryDisk(block), BLOCKS as u32).expect("format");
@@ -197,4 +272,53 @@ fn split_is_the_one_definition_of_an_mnt_path() {
     assert_eq!(Mounts::split("/mnt/emmc0/docs/a.txt"), Some(("emmc0", "docs/a.txt")));
     assert_eq!(Mounts::split("/mnt/emmc0"), Some(("emmc0", "")));
     assert_eq!(Mounts::split("/dev/emmc0"), None);
+}
+
+#[test]
+fn a_flash_device_mounts_as_littlefs_and_copies_both_ways_with_fat() {
+    let _h = harness();
+    {
+        let mut m = mounts();
+        let vol = m.mount(&FLASH0).expect("mount flash");
+        assert!(matches!(vol, Vol::Flash(_)));
+        assert_eq!(vol.kind(), thyra_fs::Kind::LittleFs);
+        assert_eq!(vol.cluster_bytes(), FBS as u32);
+        assert_eq!(vol.total_data_clusters(), FBLOCKS as u32);
+        assert_eq!(vol.free_clusters().unwrap(), FBLOCKS as u32 - 2);
+    }
+    mounts().mount(&DEV0).expect("mount fat");
+    mounts().with("/mnt/flash0/dir", |vol, inner| vol.mkdir(inner)).unwrap().unwrap();
+    let payload: Vec<u8> = (0..20_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    mounts().with("/mnt/flash0/dir/a.bin", |vol, inner| vol.write_all(inner, &payload)).unwrap().unwrap();
+    assert_eq!(read_all("/mnt/flash0/dir/a.bin"), payload);
+    // littlefs to FAT and back, through the one copy path the commands use.
+    mounts()
+        .with_two("/mnt/flash0/dir/a.bin", "/mnt/ram0/a.bin", |s, si, d, di| d.copy_from(s, si, di))
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_all("/mnt/ram0/a.bin"), payload);
+    mounts()
+        .with_two("/mnt/ram0/a.bin", "/mnt/flash0/back.bin", |s, si, d, di| d.copy_from(s, si, di))
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_all("/mnt/flash0/back.bin"), payload);
+    mounts().with("/mnt/flash0/back.bin", |vol, inner| vol.rename(inner, "dir/moved.bin")).unwrap().unwrap();
+    let mut listed = Vec::new();
+    mounts()
+        .with("/mnt/flash0/dir", |vol, inner| vol.list(inner, |e| listed.push(std::string::String::from(e.name()))))
+        .unwrap()
+        .unwrap();
+    listed.sort();
+    assert_eq!(listed, ["a.bin", "moved.bin"]);
+    // A remount finds the same files: the log on "flash" is the truth.
+    mounts().unmount_all();
+    mounts().mount(&FLASH0).expect("remount");
+    mounts().mount(&DEV0).expect("remount fat");
+    assert_eq!(read_all("/mnt/flash0/dir/moved.bin"), payload);
+    for p in ["/mnt/flash0/dir/a.bin", "/mnt/flash0/dir/moved.bin", "/mnt/ram0/a.bin"] {
+        mounts().with(p, |vol, inner| vol.remove(inner)).unwrap().unwrap();
+    }
+    mounts().with("/mnt/flash0/dir", |vol, inner| vol.rmdir(inner)).unwrap().unwrap();
+    let free = mounts().with("/mnt/flash0", |vol, _| vol.free_clusters().unwrap()).unwrap();
+    assert_eq!(free, FBLOCKS as u32 - 2, "everything came back");
 }

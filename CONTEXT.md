@@ -57,8 +57,9 @@ built-in programs.
 _Avoid_: VFS, filesystem root, path tree
 
 **Volume**:
-A mounted filesystem (FAT16, FAT32 or exFAT), reachable under
-`/mnt/<name>` where the name is the block device's registry name.
+A mounted filesystem, reachable under `/mnt/<name>` where the name is
+the storage device's registry name: FAT16, FAT32 or exFAT on a block
+device, littlefs on a flash device.
 _Avoid_: partition, drive, disk (that is the device under it)
 
 ### Networking
@@ -87,3 +88,10 @@ The list of devices that actually came up in a running image, by class
 and name. It says what is running, and subsystems ask it for a class,
 never for a driver.
 _Avoid_: driver table, /dev list
+
+**Flash device**:
+A registered storage device seen in its erase-block geometry: blocks
+that are erased whole and then programmed, never overwritten in place.
+A NOR part registers as both a block device and a flash device; `mount`
+prefers the flash view when a littlefs volume is on it.
+_Avoid_: NOR (the part, not the role), raw device

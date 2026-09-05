@@ -50,6 +50,18 @@ pub trait Block: Sync {
     fn blocks(&self) -> u32;
 }
 
+/// What a registered flash device can do, through a shared reference:
+/// erase-before-write storage in its native geometry, for filesystems
+/// that want the erase blocks rather than a 512-byte disguise. A NOR
+/// part registers as both a [`Block`] and a `Flash`; the mount picks.
+pub trait Flash: Sync {
+    fn block_size(&self) -> u32;
+    fn block_count(&self) -> u32;
+    fn read(&self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), BusError>;
+    fn program(&self, block: u32, off: u32, data: &[u8]) -> Result<(), BusError>;
+    fn erase(&self, block: u32) -> Result<(), BusError>;
+}
+
 /// A block device brought up on first use and re-brought-up after any
 /// error, behind one lock. A board declares one per storage device:
 ///
@@ -121,12 +133,43 @@ impl<D: BlockDevice + Send, E: BlockError> Block for LazyBlock<D, E> {
     }
 }
 
+impl<D: BlockDevice + thyra_hal::Flash + Send, E: BlockError> Flash for LazyBlock<D, E> {
+    fn block_size(&self) -> u32 {
+        self.with(|d| Ok(thyra_hal::Flash::block_size(d))).unwrap_or(0)
+    }
+
+    fn block_count(&self) -> u32 {
+        self.with(|d| Ok(thyra_hal::Flash::block_count(d))).unwrap_or(0)
+    }
+
+    fn read(&self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), BusError> {
+        self.with(|d| thyra_hal::Flash::read(d, block, off, buf))
+    }
+
+    fn program(&self, block: u32, off: u32, data: &[u8]) -> Result<(), BusError> {
+        if self.read_only {
+            return Err(BusError::Nack);
+        }
+        self.with(|d| thyra_hal::Flash::program(d, block, off, data))
+    }
+
+    fn erase(&self, block: u32) -> Result<(), BusError> {
+        if self.read_only {
+            return Err(BusError::Nack);
+        }
+        self.with(|d| thyra_hal::Flash::erase(d, block))
+    }
+}
+
 pub struct Device {
     pub name: &'static str,
     pub class: Class,
     /// One human sentence for `cat /dev/<name>` ("4 GB eMMC on SDMMC1").
     pub info: &'static str,
     pub block: Option<&'static dyn Block>,
+    /// The same device in its erase-block geometry, when it has one;
+    /// `mount` prefers a flash filesystem here and `mkfs` defaults to it.
+    pub flash: Option<&'static dyn Flash>,
 }
 
 const SLOTS: usize = 8;

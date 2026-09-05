@@ -150,6 +150,7 @@ fn the_registry_refuses_a_duplicate_name() {
         class: dev::Class::Block,
         info: "a scripted block device",
         block: Some(&DISK),
+        flash: None,
     };
     assert!(dev::register(&PROBE));
     assert!(!dev::register(&PROBE), "the same name twice is refused");

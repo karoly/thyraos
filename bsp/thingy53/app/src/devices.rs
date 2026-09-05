@@ -42,6 +42,7 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     class: dev::Class::Block,
     info: "8 MiB MX25R6435F NOR, bit-banged SPI (mode 0)",
     block: Some(&FLASH),
+    flash: Some(&FLASH),
 };
 
 static CONSOLE_DEVICE: dev::Device = dev::Device {
@@ -49,6 +50,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     class: dev::Class::Console,
     info: "RTT over the debug probe (no UART on this board)",
     block: None,
+    flash: None,
 };
 
 thyra_kernel::command!("flashid", "JEDEC id of the on-board NOR flash", |_| {

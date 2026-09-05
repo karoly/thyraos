@@ -6,6 +6,7 @@ members = [
     "drivers",
     "hal",
     "fs",
+    "lfs",
     "fdt",
     "dtc",
     "gui",

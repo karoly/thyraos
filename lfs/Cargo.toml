@@ -1,0 +1,16 @@
+[package]
+name = "thyra-lfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# A flash filesystem in littlefs's version 2 on-disk format, over any
+# hal::Flash: power-loss safe by construction, wear spread by design,
+# no allocation. Images interchange with the reference implementation.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-hal = { path = "../hal" }
+thyra-fs = { path = "../fs" }

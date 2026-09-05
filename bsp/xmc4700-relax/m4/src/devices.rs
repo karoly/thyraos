@@ -47,12 +47,14 @@ static SD_DEVICE: dev::Device = dev::Device {
         "microSD slot on SDMMC (1-bit, 24 MHz)"
     },
     block: Some(&SD),
+    flash: None,
 };
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
     class: dev::Class::Console,
     info: "USIC0_CH0 via J-Link VCP, 115200 8N1",
     block: None,
+    flash: None,
 };
 
 thyra_kernel::command!("sdinfo", "identify the card in the microSD slot", |_| {
@@ -131,6 +133,7 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     class: dev::Class::Block,
     info: "4 MiB N25Q032A NOR on USIC2_CH1 (SPI mode 3, 12 MHz)",
     block: Some(&FLASH),
+    flash: Some(&FLASH),
 };
 
 thyra_kernel::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {

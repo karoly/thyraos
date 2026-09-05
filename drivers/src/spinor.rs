@@ -13,7 +13,7 @@
 
 use core::cell::UnsafeCell;
 
-use thyra_hal::{BlockDevice, BusError, OutputPin, SpiBus};
+use thyra_hal::{BlockDevice, BusError, Flash, OutputPin, SpiBus};
 
 const CMD_RDID: u8 = 0x9F;
 const CMD_READ: u8 = 0x03;
@@ -228,5 +228,69 @@ impl<B: SpiBus, CS: OutputPin> BlockDevice for BlockNor<B, CS> {
 
     fn blocks(&mut self) -> u32 {
         self.nor.blocks()
+    }
+}
+
+impl<B: SpiBus, CS: OutputPin> Flash for SpiNor<B, CS> {
+    fn block_size(&self) -> u32 {
+        SUBSECTOR as u32
+    }
+
+    fn block_count(&self) -> u32 {
+        (self.size / SUBSECTOR) as u32
+    }
+
+    fn read(&mut self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), BusError> {
+        let addr = block as usize * SUBSECTOR + off as usize;
+        if addr + buf.len() > self.size {
+            return Err(BusError::Bus);
+        }
+        SpiNor::read(self, addr, buf)
+    }
+
+    /// Page programs, split at page boundaries, so a caller may write
+    /// any byte range inside the block.
+    fn program(&mut self, block: u32, off: u32, data: &[u8]) -> Result<(), BusError> {
+        let mut addr = block as usize * SUBSECTOR + off as usize;
+        if off as usize + data.len() > SUBSECTOR || addr + data.len() > self.size {
+            return Err(BusError::Bus);
+        }
+        let mut rest = data;
+        while !rest.is_empty() {
+            let room = PAGE - addr % PAGE;
+            let n = rest.len().min(room);
+            self.program_page(addr, &rest[..n])?;
+            addr += n;
+            rest = &rest[n..];
+        }
+        Ok(())
+    }
+
+    fn erase(&mut self, block: u32) -> Result<(), BusError> {
+        let addr = block as usize * SUBSECTOR;
+        if addr >= self.size {
+            return Err(BusError::Bus);
+        }
+        self.erase_subsector(addr)
+    }
+}
+
+/// The erase-block view of the same chip, beside the 512-byte one, so
+/// a flash filesystem and FAT can both be offered on one registration.
+impl<B: SpiBus, CS: OutputPin> Flash for BlockNor<B, CS> {
+    fn block_size(&self) -> u32 {
+        self.nor.block_size()
+    }
+    fn block_count(&self) -> u32 {
+        self.nor.block_count()
+    }
+    fn read(&mut self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), BusError> {
+        Flash::read(&mut self.nor, block, off, buf)
+    }
+    fn program(&mut self, block: u32, off: u32, data: &[u8]) -> Result<(), BusError> {
+        Flash::program(&mut self.nor, block, off, data)
+    }
+    fn erase(&mut self, block: u32) -> Result<(), BusError> {
+        Flash::erase(&mut self.nor, block)
     }
 }

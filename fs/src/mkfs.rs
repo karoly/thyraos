@@ -49,6 +49,7 @@ pub fn mkfs_as<D: BlockDevice>(dev: &mut D, total_blocks: u32, kind: Kind) -> Re
         Kind::Fat16 => fat16(dev, part_lba, part_sectors),
         Kind::Fat32 => fat32(dev, part_lba, part_sectors),
         Kind::ExFat => exfat(dev, part_lba, part_sectors),
+        Kind::LittleFs => Err(FsError::Unsupported("littlefs is formatted through a flash device")),
     }
 }
 

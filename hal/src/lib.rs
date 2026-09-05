@@ -242,6 +242,22 @@ impl BlockError for NoDevice {
     }
 }
 
+/// Raw flash as a filesystem for flash wants it: erase blocks, byte
+/// granular programming that only clears bits, reads anywhere. The
+/// 512-byte [`BlockDevice`] view of the same chip hides the erase
+/// block; this one is the erase block.
+pub trait Flash {
+    /// Erase block size in bytes (a power of two).
+    fn block_size(&self) -> u32;
+    fn block_count(&self) -> u32;
+    fn read(&mut self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), BusError>;
+    /// Program `data` at `off` within `block`; the range must lie in
+    /// one block and the bytes must currently be erased (or already
+    /// hold the bits being written).
+    fn program(&mut self, block: u32, off: u32, data: &[u8]) -> Result<(), BusError>;
+    fn erase(&mut self, block: u32) -> Result<(), BusError>;
+}
+
 /// A clause-22 MDIO station-management bus: the two-wire management
 /// side of an ethernet PHY, however the SoC implements the master.
 pub trait MdioBus {

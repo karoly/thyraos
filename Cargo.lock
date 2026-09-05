@@ -249,6 +249,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "thyra-lfs"
+version = "0.1.0"
+dependencies = [
+ "thyra-fs",
+ "thyra-hal",
+]
+
+[[package]]
 name = "thyra-macros"
 version = "0.1.0"
 
@@ -270,6 +278,7 @@ dependencies = [
  "thyra-fs",
  "thyra-hal",
  "thyra-kernel",
+ "thyra-lfs",
  "thyra-net",
 ]
 

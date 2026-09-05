@@ -558,18 +558,18 @@ fn tabcomp(_: usize) {
     thyra_kernel::shell::set_command_fallback(exec_fallback);
 }
 
-thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>", |args| {
+thyra_kernel::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>", |args| {
     use thyra_kernel::dev;
     let dev = match args.trim() {
         "" => dev::first(dev::Class::Block),
         name => dev::by_name(name),
     };
     let Some(dev) = dev else {
-        return kprintln!("no such block device (see `ls /dev`)");
+        return kprintln!("no such storage device (see `ls /dev`)");
     };
     use mounts::MountError;
     match mounts().mount(dev) {
-        Err(MountError::NotABlockDevice) => kprintln!("{}: not a block device", dev.name),
+        Err(MountError::NotABlockDevice) => kprintln!("{}: not a storage device", dev.name),
         Err(MountError::AlreadyMounted) => {
             kprintln!("{} is already mounted at /mnt/{}", dev.name, dev.name)
         }
@@ -595,36 +595,61 @@ thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     }
 });
 
-thyra_kernel::command!("mkfs", "mkfs <dev> yes [fat16|fat32|exfat]: format <dev> empty (DESTROYS it)", |args| {
+thyra_kernel::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format <dev> empty (DESTROYS it)", |args| {
     // The target is always named: a board with an SD slot AND a NOR
     // flash must never guess which one dies. Write policy stays with
     // the device: a read-only registration refuses the first block and
-    // mkfs reports it. Without a kind, the size decides.
+    // mkfs reports it. Without a kind, the device decides: littlefs on
+    // a flash device, else the FAT family by size.
     let mut words = args.split_whitespace();
     let (Some(name), confirm) = (words.next(), words.next()) else {
-        return kprintln!("usage: mkfs <dev> yes [fat16|fat32|exfat] (see `ls /dev`)");
+        return kprintln!("usage: mkfs <dev> yes [littlefs|fat16|fat32|exfat] (see `ls /dev`)");
     };
     let kind = match words.next() {
         None => None,
+        Some("littlefs") => Some(thyra_fs::Kind::LittleFs),
         Some("fat16") => Some(thyra_fs::Kind::Fat16),
         Some("fat32") => Some(thyra_fs::Kind::Fat32),
         Some("exfat") => Some(thyra_fs::Kind::ExFat),
-        Some(other) => return kprintln!("mkfs: unknown kind '{other}' (fat16, fat32 or exfat)"),
+        Some(other) => return kprintln!("mkfs: unknown kind '{other}' (littlefs, fat16, fat32 or exfat)"),
     };
     let Some(dev) = thyra_kernel::dev::by_name(name) else {
         return kprintln!("no such device '{name}' (see `ls /dev`)");
     };
-    let Some(ops) = dev.block else {
-        return kprintln!("{}: not a block device", dev.name);
-    };
+    if dev.block.is_none() && dev.flash.is_none() {
+        return kprintln!("{}: not a storage device", dev.name);
+    }
     if confirm != Some("yes") {
         return kprintln!("this overwrites {} entirely. `mkfs {} yes` if you mean it", dev.name, dev.name);
     }
+    let littlefs = match kind {
+        None => dev.flash.is_some(),
+        Some(thyra_fs::Kind::LittleFs) => true,
+        Some(_) => false,
+    };
+    mounts().unmount_all(); // a stale mount would read the old world
+    if littlefs {
+        let Some(flash) = dev.flash else {
+            return kprintln!("mkfs {}: littlefs needs a flash device (this one has no erase blocks)", dev.name);
+        };
+        return match thyra_lfs::mkfs::mkfs(mounts::RegistryFlash(flash), mounts::format_buffers()) {
+            Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
+            Ok(v) => kprintln!(
+                "empty littlefs volume on {} ({} blocks of {}); `mount {}`, then `cp /rom/...` to populate",
+                dev.name,
+                v.block_count(),
+                fmt_size(v.block_size() as u64),
+                dev.name
+            ),
+        };
+    }
+    let Some(ops) = dev.block else {
+        return kprintln!("mkfs {}: no block view of this device for a FAT format", dev.name);
+    };
     let blocks = ops.blocks();
     if blocks == 0 {
         return kprintln!("mkfs {}: device will not state its size", dev.name);
     }
-    mounts().unmount_all(); // a stale mount would read the old world
     let mut disk = RegistryDisk(ops);
     let r = match kind {
         None => thyra_fs::mkfs::mkfs(&mut disk, blocks),

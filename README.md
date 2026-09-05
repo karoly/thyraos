@@ -18,8 +18,8 @@ and every feature is proven on silicon through a shell command and a
 Highlights: preemptive fixed-priority scheduling with priority
 inheritance; SMP on four cores and AMP with typed cross-core channels,
 a boot gate, remote spawn and kill; loadable applications behind a
-versioned ABI table, so a program on disk is a shell command; a
-from-scratch FAT16/32 reader; stack guards with per-thread fault
+versioned ABI table, so a program on disk is a shell command; from-scratch FAT16/32, exFAT and littlefs filesystems, the last two
+verified against their reference tools; stack guards with per-thread fault
 recovery on both the MPU and the MMU; and a certification-style
 validation suite with hard timing fences, run across the whole board
 matrix by one command.
