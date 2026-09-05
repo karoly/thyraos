@@ -70,7 +70,7 @@ fn fresh_volume() -> Volume<RamDisk> {
 
 /// Unmount/remount, so reads can't lean on writer state.
 fn remount(v: Volume<RamDisk>) -> Volume<RamDisk> {
-    Volume::mount(v.dev).unwrap()
+    Volume::mount(v.into_device()).unwrap()
 }
 
 fn names<D: BlockDevice>(v: &mut Volume<D>, path: &str) -> Vec<(String, bool, u32)> {
@@ -105,7 +105,7 @@ fn pattern(len: usize) -> Vec<u8> {
 #[test]
 fn formats_and_mounts() {
     let mut v = fresh_volume();
-    assert_eq!(v.kind(), FatKind::Fat16);
+    assert_eq!(v.kind(), Kind::Fat16);
     assert_eq!(v.label(), "THYRAOS");
     assert_eq!(v.cluster_bytes(), 512);
     assert!(names(&mut v, "/").is_empty());
@@ -119,10 +119,10 @@ const BIG_BLOCKS: usize = 31_116_288;
 #[test]
 fn a_big_device_gets_fat32_with_the_spec_cluster_size() {
     let mut disk = SparseDisk::new(BIG_BLOCKS);
-    assert_eq!(mkfs(&mut disk, BIG_BLOCKS as u32).unwrap(), FatKind::Fat32);
+    assert_eq!(mkfs(&mut disk, BIG_BLOCKS as u32).unwrap(), Kind::Fat32);
     let touched = disk.written.len();
     let mut v = Volume::mount(disk).unwrap();
-    assert_eq!(v.kind(), FatKind::Fat32);
+    assert_eq!(v.kind(), Kind::Fat32);
     assert_eq!(v.label(), "THYRAOS");
     assert_eq!(v.cluster_bytes(), 8192, "8 KiB clusters between 8 and 16 GiB");
     assert!(v.total_data_clusters() > 1_800_000, "the whole card, not a 2 GiB cap");
@@ -146,7 +146,7 @@ fn fat32_files_survive_a_remount() {
     assert_eq!(w.finish(&mut v).unwrap(), data.len() as u32);
     v.mkdir("/docs").unwrap();
     let before_free = v.free_clusters().unwrap();
-    let mut v = Volume::mount(v.dev).unwrap();
+    let mut v = Volume::mount(v.into_device()).unwrap();
     let mut out = Vec::new();
     v.read_with("/big.bin", |c| {
         out.extend_from_slice(c);
@@ -169,7 +169,7 @@ fn fsinfo_tracks_the_fat_through_writes_frees_and_remounts() {
     v.mkdir("/d").unwrap();
     put(&mut v, "/d/b.bin", &pattern(9_000));
     v.remove("/a.bin").unwrap();
-    let mut v = Volume::mount(v.dev).unwrap();
+    let mut v = Volume::mount(v.into_device()).unwrap();
     let cached = v.free_clusters().unwrap();
     assert_eq!(cached, v.count_free_clusters().unwrap(), "FSInfo agrees with the FAT after a remount");
     assert_eq!(v.total_data_clusters() - cached, 1 + 1 + 2, "root, the directory, two clusters of b.bin");
@@ -186,7 +186,7 @@ fn an_unknown_fsinfo_count_is_repaired_by_the_first_scan() {
     disk.write_block(2048 + 1, &fi).unwrap();
     let mut v = Volume::mount(disk).unwrap();
     let scanned = v.free_clusters().unwrap();
-    let mut v = Volume::mount(v.dev).unwrap();
+    let mut v = Volume::mount(v.into_device()).unwrap();
     assert_eq!(v.free_clusters().unwrap(), scanned, "the repaired count is read back, not rescanned");
 }
 
@@ -195,13 +195,13 @@ fn the_fat16_and_fat32_split_sits_at_two_gib() {
     // Just under: 32 KiB clusters keep FAT16 under its roof.
     let under = 2048 + 65_524 * 64;
     let mut d = SparseDisk::new(under);
-    assert_eq!(mkfs(&mut d, under as u32).unwrap(), FatKind::Fat16);
+    assert_eq!(mkfs(&mut d, under as u32).unwrap(), Kind::Fat16);
     let mut v = Volume::mount(d).unwrap();
     assert_eq!(v.cluster_bytes(), 32 * 1024);
     // Just over: FAT32 with 4 KiB clusters.
     let over = under + 64;
     let mut d = SparseDisk::new(over);
-    assert_eq!(mkfs(&mut d, over as u32).unwrap(), FatKind::Fat32);
+    assert_eq!(mkfs(&mut d, over as u32).unwrap(), Kind::Fat32);
     let mut v2 = Volume::mount(d).unwrap();
     assert_eq!(v2.cluster_bytes(), 4096);
     assert!(v2.total_data_clusters() >= 65_525, "enough clusters to BE FAT32");
@@ -379,8 +379,9 @@ fn cyclic_dir_chain_errors_instead_of_hanging() {
     }
     // The directory starts at cluster 2 (mkdir's allocation on a
     // fresh volume); loop its second cluster back to its first.
-    let second = v.next_cluster(2).unwrap().unwrap();
-    v.fat_set(second, 2).unwrap();
+    let Volume::Fat(fv) = &mut v else { panic!("a FAT volume") };
+    let second = fv.next_cluster(2).unwrap().unwrap();
+    fv.fat_set(second, 2).unwrap();
     assert_eq!(v.list("/d", |_| ()), Err(FsError::Corrupt));
     assert!(matches!(v.create("/d/zz.txt"), Err(FsError::Corrupt)));
 }
@@ -405,7 +406,7 @@ fn dump_image() {
     put(&mut v, "/readme.txt", b"written by thyra-fs' FileWriter\n");
     v.mkdir("/docs").unwrap();
     put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
-    std::fs::write("../target/thyra-fs.img", &v.dev.0).unwrap();
+    std::fs::write("../target/thyra-fs.img", &v.into_device().0).unwrap();
 }
 
 /// `cargo test -p thyra-fs dump_image_fat32 -- --ignored` writes a
@@ -425,11 +426,12 @@ fn dump_image_fat32() {
     put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
     let mut f = std::fs::File::create("../target/thyra-fs32.img").unwrap();
     f.set_len(BLOCKS as u64 * 512).unwrap();
-    let mut lbas: Vec<&u32> = v.dev.written.keys().collect();
+    let dev = v.into_device();
+    let mut lbas: Vec<&u32> = dev.written.keys().collect();
     lbas.sort();
     for lba in lbas {
         f.seek(SeekFrom::Start(*lba as u64 * 512)).unwrap();
-        f.write_all(&v.dev.written[lba]).unwrap();
+        f.write_all(&dev.written[lba]).unwrap();
     }
 }
 

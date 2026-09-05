@@ -57,8 +57,8 @@ built-in programs.
 _Avoid_: VFS, filesystem root, path tree
 
 **Volume**:
-A mounted FAT filesystem, reachable under `/mnt/<name>` where the name
-is the block device's registry name.
+A mounted filesystem (FAT16, FAT32 or exFAT), reachable under
+`/mnt/<name>` where the name is the block device's registry name.
 _Avoid_: partition, drive, disk (that is the device under it)
 
 ### Networking

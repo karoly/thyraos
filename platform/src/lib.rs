@@ -578,10 +578,7 @@ thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>
         Err(MountError::Fs(e)) => kprintln!("mount {}: {e:?}", dev.name),
         Ok(vol) => kprintln!(
             "mounted {} '{}' at /mnt/{} ({} clusters)",
-            match vol.kind() {
-                thyra_fs::FatKind::Fat16 => "FAT16",
-                thyra_fs::FatKind::Fat32 => "FAT32",
-            },
+            vol.kind().as_str(),
             vol.label(),
             dev.name,
             fmt_size(vol.cluster_bytes() as u64)
@@ -625,10 +622,7 @@ thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT vol
         Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
         Ok(kind) => kprintln!(
             "empty {} volume on {} ({} blocks); `mount {}`, then `cp /rom/...` to populate",
-            match kind {
-                thyra_fs::FatKind::Fat16 => "FAT16",
-                thyra_fs::FatKind::Fat32 => "FAT32",
-            },
+            kind.as_str(),
             dev.name,
             blocks,
             dev.name

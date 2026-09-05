@@ -13,7 +13,8 @@
 
 use thyra_hal::BlockDevice;
 
-use crate::{checksum, u16le, Dir, FatKind, FsError, Located, Volume, NAME_MAX};
+use super::{checksum, format_short, Dir, FatKind, LfnAssembler, Located, Volume};
+use crate::{u16le, u32le, Entry, FsError, NAME_MAX};
 
 /// Longest supported name: [`NAME_MAX`] bytes = 5 LFN pieces.
 const MAX_LFN_SLOTS: usize = NAME_MAX.div_ceil(13);
@@ -113,7 +114,7 @@ impl<D: BlockDevice> Volume<D> {
             FatKind::Fat32 => {
                 let byte = cluster * 4;
                 self.dev.read_block(self.fat_start + byte / 512, &mut s)?;
-                Ok(crate::u32le(&s, (byte % 512) as usize) & 0x0FFF_FFFF)
+                Ok(u32le(&s, (byte % 512) as usize) & 0x0FFF_FFFF)
             }
         }
     }
@@ -133,7 +134,7 @@ impl<D: BlockDevice> Volume<D> {
                 2 => s[off..off + 2].copy_from_slice(&(value as u16).to_le_bytes()),
                 _ => {
                     // Top nibble of a FAT32 entry is reserved: preserve.
-                    let old = crate::u32le(&s, off) & 0xF000_0000;
+                    let old = u32le(&s, off) & 0xF000_0000;
                     s[off..off + 4].copy_from_slice(&(old | (value & 0x0FFF_FFFF)).to_le_bytes());
                 }
             }
@@ -226,7 +227,7 @@ impl<D: BlockDevice> Volume<D> {
     fn find_named(&mut self, dir: Dir, name: &str) -> Result<Option<Found>, FsError> {
         let mut sectors = DirSectors::new(dir);
         let mut sector = [0u8; 512];
-        let mut lfn = crate::LfnAssembler::new();
+        let mut lfn = LfnAssembler::new();
         let mut group = [Slot { lba: 0, off: 0 }; MAX_GROUP];
         let mut group_len = 0usize;
         while let Some(lba) = sectors.next(self)? {
@@ -259,22 +260,22 @@ impl<D: BlockDevice> Volume<D> {
                     group_len = 0;
                     continue;
                 }
-                let mut entry = crate::Entry {
+                let mut entry = Entry {
                     name: [0; NAME_MAX],
                     name_len: 0,
                     alias: [0; 12],
                     alias_len: 0,
                     is_dir: attr & 0x10 != 0,
-                    size: crate::u32le(e, 28),
+                    size: u32le(e, 28),
                 };
                 if lfn.finish(e, &mut entry) {
                     let (mut buf, mut len) = ([0u8; 12], 0);
-                    crate::format_short(e, &mut buf, &mut len);
+                    format_short(e, &mut buf, &mut len);
                     entry.alias = buf;
                     entry.alias_len = len;
                 } else {
                     let (mut buf, mut len) = ([0u8; 12], 0);
-                    crate::format_short(e, &mut buf, &mut len);
+                    format_short(e, &mut buf, &mut len);
                     entry.name[..len].copy_from_slice(&buf[..len]);
                     entry.name_len = len;
                     group_len = 0; // no long name belonged to this one
@@ -449,7 +450,7 @@ impl<D: BlockDevice> Volume<D> {
             // Present the candidate the way `matches` sees aliases.
             let mut disp = [0u8; 12];
             let mut dlen = 0;
-            crate::format_short(&{
+            format_short(&{
                 let mut raw = [0u8; 32];
                 raw[..11].copy_from_slice(&cand);
                 raw
@@ -723,37 +724,6 @@ impl<D: BlockDevice> Volume<D> {
         w.finish(self)
     }
 
-    /// Create `path` holding exactly `data`; returns the byte count.
-    pub fn write_all(&mut self, path: &str, data: &[u8]) -> Result<u32, FsError> {
-        let mut w = self.create(path)?;
-        w.write(self, data)?;
-        w.finish(self)
-    }
-
-    /// Copy `from` on `src` into `to` on this volume, streaming sector
-    /// by sector, so two volumes on two devices never need a buffer
-    /// the size of the file between them.
-    pub fn copy_from<S: BlockDevice>(
-        &mut self,
-        src: &mut Volume<S>,
-        from: &str,
-        to: &str,
-    ) -> Result<u32, FsError> {
-        let mut w = self.create(to)?;
-        let mut werr = None;
-        src.read_with(from, |chunk| match w.write(self, chunk) {
-            Ok(()) => true,
-            Err(e) => {
-                werr = Some(e);
-                false
-            }
-        })?;
-        if let Some(e) = werr {
-            return Err(e);
-        }
-        w.finish(self)
-    }
-
     /// Data clusters in the volume (each [`Volume::cluster_bytes`]).
     pub fn total_data_clusters(&self) -> u32 {
         self.total_clusters
@@ -792,7 +762,7 @@ impl<D: BlockDevice> Volume<D> {
             while c < upto {
                 let v = match self.kind {
                     FatKind::Fat16 => u16le(&s, (c % per * 2) as usize) as u32,
-                    FatKind::Fat32 => crate::u32le(&s, (c % per * 4) as usize) & 0x0FFF_FFFF,
+                    FatKind::Fat32 => u32le(&s, (c % per * 4) as usize) & 0x0FFF_FFFF,
                 };
                 if v == 0 {
                     free += 1;

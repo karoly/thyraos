@@ -7,3 +7,9 @@ authors.workspace = true
 
 [dependencies]
 thyra-hal = { path = "../hal" }
+
+[features]
+# Hold exFAT's whole up-case table (128 KiB) in RAM per mounted volume,
+# decoded once at mount, instead of walking the compressed on-disk
+# table for every non-ASCII character. For boards with memory to spare.
+exfat-upcase-ram = []

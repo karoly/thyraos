@@ -12,7 +12,7 @@
 
 use thyra_hal::BlockDevice;
 
-use crate::{FatKind, FsError};
+use crate::{FsError, Kind};
 
 const NUM_FATS: u32 = 2;
 const RESERVED16: u32 = 1;
@@ -24,7 +24,7 @@ const VOLUME_ID: u32 = 0x7A17_05C1;
 /// Format `dev` (`total_blocks` 512-byte sectors) as one FAT16 or
 /// FAT32 partition, whichever the size calls for. Destroys everything
 /// the device held. Returns the kind written.
-pub fn mkfs<D: BlockDevice>(dev: &mut D, total_blocks: u32) -> Result<FatKind, FsError> {
+pub fn mkfs<D: BlockDevice>(dev: &mut D, total_blocks: u32) -> Result<Kind, FsError> {
     // Partition start: the customary 1 MiB alignment on media big
     // enough to shrug it off, 64 KiB on small NOR parts where a
     // megabyte is a quarter of the chip.
@@ -42,7 +42,7 @@ pub fn mkfs<D: BlockDevice>(dev: &mut D, total_blocks: u32) -> Result<FatKind, F
     }
 }
 
-fn fat16<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Result<FatKind, FsError> {
+fn fat16<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Result<Kind, FsError> {
     // Smallest cluster that keeps the count under FAT16's roof.
     let mut spc = 1u32;
     while part_sectors / spc > 65_524 && spc < 64 {
@@ -84,10 +84,10 @@ fn fat16<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Resul
     for i in 0..ROOT_SECTORS16 {
         dev.write_block(root_start + i, &s)?;
     }
-    Ok(FatKind::Fat16)
+    Ok(Kind::Fat16)
 }
 
-fn fat32<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Result<FatKind, FsError> {
+fn fat32<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Result<Kind, FsError> {
     // Cluster size by volume size, the specification's own table:
     // 4 KiB to 8 GiB, 8 KiB to 16 GiB, 16 KiB to 32 GiB, 32 KiB beyond.
     let spc: u32 = match part_sectors {
@@ -159,7 +159,7 @@ fn fat32<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Resul
     for i in 0..spc {
         dev.write_block(data_start + i, &s)?;
     }
-    Ok(FatKind::Fat32)
+    Ok(Kind::Fat32)
 }
 
 /// Sectors per FAT for `avail` sectors shared between the FATs and the

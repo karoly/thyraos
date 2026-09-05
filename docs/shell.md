@@ -54,7 +54,7 @@ device; a fresh volume starts empty and is populated with `cp`.
 
 - `/dev`: registered devices (block, console, rng) with one-line info.
 - `/dt`: the firmware-passed device tree; `cat` prints properties.
-- `/mnt/<vol>`: mounted FAT16/32 volumes.
+- `/mnt/<vol>`: mounted FAT16, FAT32 or exFAT volumes.
 - `/rom`: files built into the image (the demo apps), the seed corn
   for `cp` onto a freshly formatted volume; they also run directly.
 
