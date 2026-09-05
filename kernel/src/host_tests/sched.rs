@@ -76,16 +76,12 @@ fn sleep_parks_the_thread_until_its_tick() {
 }
 
 #[test]
-fn kill_refuses_idle_the_caller_a_blocked_thread_and_a_lock_holder() {
+fn kill_refuses_idle_the_caller_and_a_lock_holder() {
     let _h = harness();
     assert!(sched::kill(ThreadId::from_index(0)).is_err(), "idle");
 
     let a = spawn("a", 5);
     assert!(sched::kill(a).is_err(), "the calling thread");
-
-    let b = spawn("b", 7);
-    force_state(b.index(), State::Blocked);
-    assert_eq!(sched::kill(b), Err("blocked on a resource; refusing"));
 
     let c = spawn("c", 7);
     let m = Mutex::new(());

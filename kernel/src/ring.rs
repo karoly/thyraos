@@ -9,7 +9,8 @@
 
 use core::cell::{Cell, UnsafeCell};
 
-use crate::sched::{self, MAX_THREADS};
+use crate::sched;
+use crate::waitset::WaitSet;
 
 /// Something bytes can be read from as they arrive.
 pub trait ByteSource {
@@ -25,7 +26,7 @@ pub struct ByteRing<const N: usize> {
     /// Wrapping totals of bytes ever written/read; `w - r` is the fill.
     w: Cell<u32>,
     r: Cell<u32>,
-    waiters: Cell<u32>,
+    waiters: WaitSet,
 }
 
 // SAFETY: only touched inside sched::with_irqs_off critical sections.
@@ -38,7 +39,7 @@ impl<const N: usize> ByteRing<N> {
             buf: UnsafeCell::new([0; N]),
             w: Cell::new(0),
             r: Cell::new(0),
-            waiters: Cell::new(0),
+            waiters: WaitSet::new(),
         }
     }
 
@@ -46,7 +47,7 @@ impl<const N: usize> ByteRing<N> {
     /// counting them is the caller's business: an RX path that loses
     /// bytes should know). ISR-safe; wakes blocked readers.
     pub fn write(&self, data: &[u8]) -> usize {
-        sched::with_irqs_off(|_| unsafe {
+        sched::with_irqs_off(|cs| unsafe {
             let free = N - (self.w.get().wrapping_sub(self.r.get()) as usize);
             let n = data.len().min(free);
             let buf = &mut *self.buf.get();
@@ -55,12 +56,7 @@ impl<const N: usize> ByteRing<N> {
             }
             self.w.set(self.w.get().wrapping_add(n as u32));
             if n > 0 {
-                let mask = self.waiters.replace(0);
-                for i in 0..MAX_THREADS {
-                    if mask & (1 << i) != 0 {
-                        sched::unblock(i);
-                    }
-                }
+                self.waiters.wake_all(cs);
             }
             n
         })
@@ -69,33 +65,24 @@ impl<const N: usize> ByteRing<N> {
     /// Block until at least one byte is available, then read up to
     /// `buf.len()`.
     pub fn read_blocking(&self, buf: &mut [u8]) -> usize {
-        loop {
-            let n = sched::with_irqs_off(|_| unsafe {
-                let n = self.read_locked(buf);
-                if n == 0 {
-                    self.waiters.set(self.waiters.get() | 1 << sched::current_idx());
-                    sched::block_current();
-                }
-                n
-            });
-            if n > 0 {
-                return n;
-            }
-        }
+        self.waiters
+            .wait(None, |_| unsafe { self.read_some(buf) })
+            .expect("an untimed wait only returns on success")
     }
 
     /// [`ByteRing::read_blocking`] with a deadline; 0 on timeout.
     pub fn read_timeout(&self, buf: &mut [u8], ticks: u32) -> usize {
         let deadline = crate::timer::ticks().wrapping_add(ticks);
-        loop {
-            let n = sched::with_irqs_off(|_| unsafe { self.read_locked(buf) });
-            if n > 0 {
-                return n;
-            }
-            if crate::timer::deadline_passed(deadline) {
-                return 0;
-            }
-            sched::sleep(1);
+        self.waiters
+            .wait(Some(deadline), |_| unsafe { self.read_some(buf) })
+            .unwrap_or(0)
+    }
+
+    /// `read_locked`, as a wait condition: `None` while nothing is there.
+    unsafe fn read_some(&self, buf: &mut [u8]) -> Option<usize> {
+        match self.read_locked(buf) {
+            0 => None,
+            n => Some(n),
         }
     }
 

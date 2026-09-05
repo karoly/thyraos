@@ -45,8 +45,8 @@ pub fn shared_region() -> Option<usize> {
 
 /// Bumped on every IPC event; compared against pre-check snapshots.
 static EVENTS: AtomicU32 = AtomicU32::new(0);
-/// Bitmask of thread ids blocked in `wait_event`.
-static WAITERS: AtomicU32 = AtomicU32::new(0);
+/// Threads blocked in `wait_event`.
+static WAITERS: crate::waitset::WaitSet = crate::waitset::WaitSet::new();
 /// Platform hook that rings the peer core's doorbell (unset = none).
 static NOTIFY_PEER: AtomicHook<fn()> = AtomicHook::new();
 
@@ -62,14 +62,9 @@ fn wake_local() {
     // its bit just after the swap, and sleep through its own wakeup
     // forever (review finding C2). Single-core images were safe by
     // masked IRQs alone; the lock makes it true everywhere.
-    crate::sched::with_irqs_off(|_| unsafe {
+    crate::sched::with_irqs_off(|cs| {
         EVENTS.fetch_add(1, Ordering::Release);
-        let mask = WAITERS.swap(0, Ordering::AcqRel);
-        for i in 0..crate::sched::MAX_THREADS {
-            if mask & (1 << i) != 0 {
-                crate::sched::unblock(i);
-            }
-        }
+        WAITERS.wake_all(cs);
     });
 }
 
@@ -91,16 +86,27 @@ fn event_snapshot() -> u32 {
     EVENTS.load(Ordering::Acquire)
 }
 
-/// Block until an IPC event newer than `seen` occurs. May wake spuriously;
-/// callers loop re-checking their condition.
+/// Block until an IPC event newer than `seen` occurs. Callers loop
+/// re-checking their own condition: an event is "something changed",
+/// not "your thing changed".
 fn wait_event(seen: u32) {
-    crate::sched::with_irqs_off(|_| unsafe {
-        if EVENTS.load(Ordering::Acquire) != seen {
-            return; // something already happened since the snapshot
-        }
-        WAITERS.fetch_or(1 << crate::sched::current_idx(), Ordering::Release);
-        crate::sched::block_current();
-    });
+    wait_event_until(seen, None);
+}
+
+/// [`wait_event`] with an optional deadline; false when it passed with
+/// no newer event.
+fn wait_event_until(seen: u32, deadline: Option<u32>) -> bool {
+    WAITERS
+        .wait(deadline, |_| (EVENTS.load(Ordering::Acquire) != seen).then_some(()))
+        .is_some()
+}
+
+/// Host tests start with nobody waiting.
+#[cfg(test)]
+pub(crate) fn reset() {
+    for i in 0..crate::sched::MAX_THREADS {
+        WAITERS.remove(i);
+    }
 }
 
 pub const RING_CAP: usize = 4096; // power of two
@@ -281,17 +287,19 @@ impl<T: Copy, const N: usize> Channel<T, N> {
 
     /// Like [`Channel::recv`], but give up after `ticks` timer ticks:
     /// for talking to peers that might not be there (e.g. a shell probing
-    /// another core). Polls at tick granularity while waiting.
+    /// another core). Parks like `recv`; the tick ends the wait.
     pub fn recv_timeout(&self, ticks: u32) -> Option<T> {
         let deadline = crate::timer::ticks().wrapping_add(ticks);
         loop {
+            let seen = event_snapshot();
             if let Some(v) = self.try_recv() {
                 return Some(v);
             }
-            if crate::timer::deadline_passed(deadline) {
-                return None;
+            if !wait_event_until(seen, Some(deadline)) {
+                // One last look: the message may have landed on the
+                // deadline tick itself.
+                return self.try_recv();
             }
-            crate::sched::sleep(1);
         }
     }
 }

@@ -17,6 +17,7 @@
 mod fake_arch;
 mod registry;
 mod sched;
+mod waitset;
 
 use crate::sched::{spawn_raw, ThreadId, MAX_THREADS};
 use core::cell::UnsafeCell;
@@ -33,6 +34,7 @@ pub(crate) fn harness() -> Harness {
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fake_arch::reset();
     crate::timer::reset();
+    crate::ipc::reset();
     crate::sched::testing::reset(fake_arch::API);
     Harness(guard)
 }

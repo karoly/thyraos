@@ -21,7 +21,9 @@
 //! marking the current thread non-runnable and calling the scheduler, code
 //! must LEAVE the irq-off section and retry its condition in a fresh one;
 //! on a deferred arch the suspend only happens once interrupts re-enable.
-//! See [`sleep`], [`join`], and the loops in [`crate::sync`].
+//! Every blocking primitive gets this from [`crate::waitset::WaitSet`],
+//! which implements the loop once; [`sleep`] and [`wait_notify`] are the
+//! two direct users of the same rule.
 
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
@@ -30,6 +32,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::hook::AtomicHook;
 use crate::sync::RawMutex;
 use crate::timer;
+use crate::waitset::WaitSet;
 
 /// Thread slots. The first `core_count()` are the per-core idle
 /// threads, so a four-core image has four fewer available than a
@@ -118,7 +121,8 @@ pub(crate) enum State {
     Ready,
     Running,
     Sleeping,
-    /// Waiting on a mutex/semaphore/join; woken explicitly, never by time.
+    /// Parked on a [`WaitSet`] (or in `wait_notify`); woken by the
+    /// primitive, or by the tick when `Tcb::timed`.
     Blocked,
     /// Terminated, awaiting a `join` to recycle the slot.
     Exited,
@@ -138,8 +142,12 @@ pub(crate) struct Tcb {
     pub(crate) blocked_on: *const RawMutex,
     /// Mutexes currently held; effective prio resets when it hits zero.
     pub(crate) held_locks: u8,
-    /// Bitmask of threads blocked in `join` on this one.
-    pub(crate) join_waiters: u32,
+    /// The [`WaitSet`] this thread is parked on while Blocked; null
+    /// otherwise. Lets `kill` remove the bit and lets a wake path tell a
+    /// live bit from a stale one.
+    pub(crate) waiting_on: *const WaitSet,
+    /// Blocked with a deadline in `wake_at`: the tick readies it.
+    pub(crate) timed: bool,
     /// Direct-to-task notification bits (OR-accumulated); the
     /// lightest-weight signal, one word per thread, no object needed.
     pub(crate) notify_bits: u32,
@@ -178,7 +186,8 @@ const FREE_TCB: Tcb = Tcb {
     wake_at: 0,
     blocked_on: core::ptr::null(),
     held_locks: 0,
-    join_waiters: 0,
+    waiting_on: core::ptr::null(),
+    timed: false,
     notify_bits: 0,
     notify_waiting: false,
     run_ticks: 0,
@@ -198,6 +207,10 @@ struct Shared<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Shared<T> {}
 
 static POOL: Shared<[Tcb; MAX_THREADS]> = Shared(UnsafeCell::new([FREE_TCB; MAX_THREADS]));
+/// Threads blocked in `join` on slot `i`. Kept beside the table rather
+/// than inside `Tcb`, so a wait's condition can borrow the joinee's
+/// entry mutably while the set it is parked on stays borrowed.
+static JOIN_WAITERS: [WaitSet; MAX_THREADS] = [const { WaitSet::new() }; MAX_THREADS];
 static ARCH: Shared<Option<ArchApi>> = Shared(UnsafeCell::new(None));
 
 /// Cores one kernel image can schedule on. Single-core boards use
@@ -646,6 +659,39 @@ pub(crate) unsafe fn unblock(i: usize) {
     schedule_locked();
 }
 
+/// Park the current thread on `set`: Blocked, with `deadline` recorded
+/// for the tick when given, then pick a successor. The [`WaitSet`]
+/// sets the bit; this records the back-pointer the tick and `kill`
+/// follow. Deferred-switch arches return at once and suspend later.
+///
+/// # Safety
+/// Caller must hold the irq-off critical section.
+pub(crate) unsafe fn park_current(cs: &mut Cs, set: *const WaitSet, deadline: Option<u32>) {
+    let me = current_idx();
+    let pool = cs.pool();
+    pool[me].waiting_on = set;
+    pool[me].timed = deadline.is_some();
+    if let Some(d) = deadline {
+        pool[me].wake_at = d;
+    }
+    set_state_in(pool, me, State::Blocked);
+    schedule_locked();
+}
+
+/// Make a parked thread runnable and forget what it waited on, kicking
+/// another core if one should take it. No reschedule: the caller
+/// decides whether this is the moment (see [`WaitSet::wake_all`]).
+///
+/// # Safety
+/// Caller must hold the irq-off critical section; `i` must be Blocked.
+pub(crate) unsafe fn ready(cs: &mut Cs, i: usize) {
+    let pool = cs.pool();
+    pool[i].waiting_on = core::ptr::null();
+    pool[i].timed = false;
+    set_state_in(pool, i, State::Ready);
+    kick_for(i);
+}
+
 // ---- public API ------------------------------------------------------------
 
 /// Name of the currently running thread (for fault reports).
@@ -761,10 +807,14 @@ pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
 }
 
 /// Forcibly terminate a thread. Refused for the idle thread, the caller,
-/// and threads blocked on a resource (their wait-queue membership would
-/// dangle). The slot is reaped immediately; any joiners wake and observe
-/// it Free. Held locks are NOT released; like any forced kill, use for
-/// runaway compute, not for threads deep in kernel objects.
+/// a thread running on another core, and a mutex holder. A thread parked
+/// on a primitive is removed from its [`WaitSet`] first, so the slot can
+/// be recycled safely; if it had boosted a mutex owner's priority, the
+/// boost stays until that owner's unlock recomputes it (the same
+/// conservative rule as for a thread holding two mutexes). The slot is
+/// reaped immediately; any joiners wake and observe it Free. Held locks
+/// are NOT released; like any forced kill, use for runaway compute, not
+/// for threads deep in kernel objects.
 pub fn kill(id: ThreadId) -> Result<(), &'static str> {
     with_irqs_off(|cs| {
         let i = id.0;
@@ -777,25 +827,26 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
         let pool = cs.pool();
         match pool[i].state {
             State::Free | State::Exited => Err("no such thread"),
-            State::Blocked => Err("blocked on a resource; refusing"),
             State::Running => Err("running"),
-            State::Ready | State::Sleeping => {
+            State::Ready | State::Sleeping | State::Blocked => {
                 // A dead lock holder is worse than a leak: RawMutex
                 // stores owner as slot+1, so once the slot recycles,
                 // priority inheritance boosts the unrelated new
-                // occupant and the mutex wedges with its waiters
-                // unkillable (they are Blocked, which kill refuses).
+                // occupant and the mutex wedges.
                 if pool[i].held_locks > 0 {
                     return Err("holds a mutex; refusing");
                 }
-                let joiners = pool[i].join_waiters;
+                // Leave the set before the slot is recycled: a bit
+                // pointing at a fresh occupant is the one thing a
+                // WaitSet must never contain. (A `wait_notify` parker
+                // has no set; `notify` checks for Free itself.)
+                if let Some(set) = unsafe { pool[i].waiting_on.as_ref() } {
+                    set.remove(i);
+                }
                 pool[i] = FREE_TCB;
                 mask_set(i, false);
-                for j in 0..MAX_THREADS {
-                    if joiners & (1 << j) != 0 {
-                        set_state_in(pool, j, State::Ready);
-                    }
-                }
+                // SAFETY: inside the critical section.
+                JOIN_WAITERS[i].ready_all(cs);
                 for c in 0..core_count() {
                     NEED_RESCHED[c].store(true, Ordering::Relaxed);
                 }
@@ -833,14 +884,8 @@ pub fn exit() -> ! {
         let cur = current_idx();
         debug_assert!(cur >= core_count(), "an idle thread cannot exit");
         debug_assert!(cs.tcb(cur).held_locks == 0, "thread exited holding a mutex");
-        let joiners = cs.tcb(cur).join_waiters;
-        cs.tcb(cur).join_waiters = 0;
-        for i in 0..MAX_THREADS {
-            if joiners & (1 << i) != 0 {
-                set_state(i, State::Ready);
-            }
-        }
         set_state(cur, State::Exited);
+        JOIN_WAITERS[cur].ready_all(cs);
         schedule_locked();
     });
     // Deferred-switch arches pass through here for a few instructions
@@ -858,17 +903,11 @@ pub fn exit() -> ! {
 pub fn fault_exit_current() -> ! {
     with_irqs_off(|cs| unsafe {
         let cur = current_idx();
-        let joiners = cs.tcb(cur).join_waiters;
-        cs.tcb(cur).join_waiters = 0;
-        for i in 0..MAX_THREADS {
-            if joiners & (1 << i) != 0 {
-                set_state(i, State::Ready);
-            }
-        }
         // A faulted thread may well have died holding a lock; the
         // system keeps running either way, which is the point.
         cs.tcb(cur).held_locks = 0;
         set_state(cur, State::Exited);
+        JOIN_WAITERS[cur].ready_all(cs);
         schedule_locked();
     });
     // The switch above does not come back to this stack.
@@ -887,27 +926,15 @@ pub extern "C" fn _thyra_task_exit() -> ! {
 pub fn join(id: ThreadId) {
     let id = id.0;
     assert!(id >= core_count() && id < MAX_THREADS);
-    loop {
-        let done = with_irqs_off(|cs| unsafe {
-            match cs.tcb(id).state {
-                State::Exited => {
-                    free_slot(id);
-                    true
-                }
-                State::Free => true, // already reaped (racing joiner)
-                _ => {
-                    cs.tcb(id).join_waiters |= 1 << current_idx();
-                    block_current();
-                    false
-                }
-            }
-        });
-        if done {
-            return;
+    JOIN_WAITERS[id].wait(None, |cs| match cs.tcb(id).state {
+        State::Exited => {
+            // SAFETY: inside the critical section.
+            unsafe { free_slot(id) };
+            Some(())
         }
-        // Retry outside the critical section: on deferred-switch arches
-        // the suspend happens here, at irq re-enable.
-    }
+        State::Free => Some(()), // already reaped (racing joiner)
+        _ => None,
+    });
 }
 
 /// Reap `id` if it has already exited (the tail of [`join`] without
@@ -1165,7 +1192,20 @@ pub fn on_tick(now: u32) {
         }
         let mut woke = None;
         for (i, t) in pool.iter_mut().enumerate() {
-            if t.state == State::Sleeping && timer::reached(now, t.wake_at) {
+            let due = match t.state {
+                State::Sleeping => true,
+                State::Blocked => t.timed,
+                _ => false,
+            };
+            if due && timer::reached(now, t.wake_at) {
+                // A timed waiter leaves its set here, so the set never
+                // names a Ready thread; its next pass reports the
+                // timeout unless the condition came true meanwhile.
+                if let Some(set) = t.waiting_on.as_ref() {
+                    set.remove(i);
+                }
+                t.waiting_on = core::ptr::null();
+                t.timed = false;
                 t.state = State::Ready;
                 mask_set(i, true);
                 woke = Some(i);
@@ -1367,6 +1407,11 @@ pub(crate) mod testing {
         LOCK_ENTRIES.store(0, Ordering::Relaxed);
         LOCK_SPINS.store(0, Ordering::Relaxed);
         LIVE.store(false, Ordering::Relaxed);
+        for set in JOIN_WAITERS.iter() {
+            for i in 0..MAX_THREADS {
+                set.remove(i);
+            }
+        }
         init_smp(api, 1);
         set_live();
     }
@@ -1400,5 +1445,10 @@ pub(crate) mod testing {
 
     pub(crate) fn state_of(slot: usize) -> State {
         with_irqs_off(|cs| cs.tcb_ref(slot).state)
+    }
+
+    /// The set `join(slot)` parks on.
+    pub(crate) fn join_set(slot: usize) -> &'static WaitSet {
+        &JOIN_WAITERS[slot]
     }
 }

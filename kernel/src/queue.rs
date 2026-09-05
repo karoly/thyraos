@@ -13,15 +13,15 @@ use core::cell::{Cell, UnsafeCell};
 use core::mem::MaybeUninit;
 
 use crate::sched;
-use crate::sync::highest_prio_waiter;
+use crate::waitset::WaitSet;
 
 pub struct Queue<T, const N: usize> {
     slots: UnsafeCell<[MaybeUninit<T>; N]>,
     /// Index of the oldest element and current length.
     head: Cell<usize>,
     len: Cell<usize>,
-    send_waiters: Cell<u32>,
-    recv_waiters: Cell<u32>,
+    send_waiters: WaitSet,
+    recv_waiters: WaitSet,
 }
 
 // SAFETY: all state is touched inside sched::with_irqs_off sections.
@@ -34,8 +34,8 @@ impl<T, const N: usize> Queue<T, N> {
             slots: UnsafeCell::new([const { MaybeUninit::uninit() }; N]),
             head: Cell::new(0),
             len: Cell::new(0),
-            send_waiters: Cell::new(0),
-            recv_waiters: Cell::new(0),
+            send_waiters: WaitSet::new(),
+            recv_waiters: WaitSet::new(),
         }
     }
 
@@ -51,22 +51,16 @@ impl<T, const N: usize> Queue<T, N> {
     }
 
     /// Send, blocking while the queue is full.
-    pub fn send(&self, mut v: T) {
-        loop {
-            let unsent = sched::with_irqs_off(|cs| unsafe {
-                if self.len.get() < N {
-                    self.push_locked(cs, v);
-                    return None;
-                }
-                self.send_waiters.set(self.send_waiters.get() | 1 << sched::current_idx());
-                sched::block_current();
-                Some(v)
-            });
-            match unsent {
-                None => return,
-                Some(back) => v = back,
+    pub fn send(&self, v: T) {
+        let mut v = Some(v);
+        self.send_waiters.wait(None, |cs| unsafe {
+            if self.len.get() < N {
+                self.push_locked(cs, v.take().expect("sent once"));
+                Some(())
+            } else {
+                None
             }
-        }
+        });
     }
 
     /// Non-blocking receive. ISR-safe.
@@ -81,33 +75,20 @@ impl<T, const N: usize> Queue<T, N> {
 
     /// Receive, blocking while empty.
     pub fn recv(&self) -> T {
-        loop {
-            let got = sched::with_irqs_off(|cs| unsafe {
-                if self.len.get() > 0 {
-                    return Some(self.pop_locked(cs));
-                }
-                self.recv_waiters.set(self.recv_waiters.get() | 1 << sched::current_idx());
-                sched::block_current();
-                None
-            });
-            if let Some(v) = got {
-                return v;
-            }
-        }
+        self.recv_waiters
+            .wait(None, |cs| unsafe { self.pop_if_any(cs) })
+            .expect("an untimed wait only returns on success")
     }
 
     /// [`Queue::recv`] with a deadline; `None` on timeout.
     pub fn recv_timeout(&self, ticks: u32) -> Option<T> {
         let deadline = crate::timer::ticks().wrapping_add(ticks);
-        loop {
-            if let Some(v) = self.try_recv() {
-                return Some(v);
-            }
-            if crate::timer::deadline_passed(deadline) {
-                return None;
-            }
-            sched::sleep(1);
-        }
+        self.recv_waiters.wait(Some(deadline), |cs| unsafe { self.pop_if_any(cs) })
+    }
+
+    /// Irq-off required.
+    unsafe fn pop_if_any(&self, cs: &mut sched::Cs) -> Option<T> {
+        (self.len.get() > 0).then(|| self.pop_locked(cs))
     }
 
     pub fn len(&self) -> usize {
@@ -119,28 +100,20 @@ impl<T, const N: usize> Queue<T, N> {
     }
 
     /// Irq-off required, space checked by the caller.
-    unsafe fn push_locked(&self, cs: &sched::Cs, v: T) {
+    unsafe fn push_locked(&self, cs: &mut sched::Cs, v: T) {
         let idx = (self.head.get() + self.len.get()) % N;
         (*self.slots.get())[idx].write(v);
         self.len.set(self.len.get() + 1);
-        let mask = self.recv_waiters.get();
-        if let Some(next) = highest_prio_waiter(cs, mask) {
-            self.recv_waiters.set(mask & !(1 << next));
-            sched::unblock(next);
-        }
+        self.recv_waiters.wake_one(cs);
     }
 
     /// Irq-off required, non-emptiness checked by the caller.
-    unsafe fn pop_locked(&self, cs: &sched::Cs) -> T {
+    unsafe fn pop_locked(&self, cs: &mut sched::Cs) -> T {
         let idx = self.head.get();
         let v = (*self.slots.get())[idx].assume_init_read();
         self.head.set((idx + 1) % N);
         self.len.set(self.len.get() - 1);
-        let mask = self.send_waiters.get();
-        if let Some(next) = highest_prio_waiter(cs, mask) {
-            self.send_waiters.set(mask & !(1 << next));
-            sched::unblock(next);
-        }
+        self.send_waiters.wake_one(cs);
         v
     }
 }

@@ -38,6 +38,21 @@ getty gets a root login and a reboot, a countdown is caught by CR
 spam, a half-open Y-modem receives eight CANs). Absent boards report
 SKIP; the exit code reflects the matrix.
 
+## Host tests
+
+`cargo test -p thyra-kernel` runs the kernel's scheduling logic on the
+development machine, with no board and no QEMU. The scheduler already
+sits behind one seam, `sched::ArchApi`, with one adapter per
+architecture; the host tests add a fifth adapter that reports the
+deferred-switch model and never swaps a stack. A reschedule therefore
+only records that a switch was pended, and a test observes the
+decision itself: who is current, who is ready, which state every slot
+is in. The blocking-loop contract is exercised one pass at a time
+through `WaitSet::step`, so wake order, deadlines, lost-wake windows
+and kill-while-parked are all host cases. What stays with the board
+suite is everything that needs a real switch or a real clock: context
+switch and interrupt latency, tick stability, jitter, the MPU guard.
+
 ## Test categories
 
 | ids | category |

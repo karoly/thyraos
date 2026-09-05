@@ -10,13 +10,13 @@ use core::cell::{Cell, UnsafeCell};
 use core::ops::{Deref, DerefMut};
 
 use crate::sched;
-use crate::sync::highest_prio_waiter;
+use crate::waitset::WaitSet;
 
 pub struct Pool<const BS: usize, const N: usize> {
     storage: UnsafeCell<[[u8; BS]; N]>,
     /// Bit i set = block i free.
     free: Cell<u32>,
-    waiters: Cell<u32>,
+    waiters: WaitSet,
 }
 
 // SAFETY: bookkeeping only inside sched::with_irqs_off sections; each
@@ -29,41 +29,33 @@ impl<const BS: usize, const N: usize> Pool<BS, N> {
         Self {
             storage: UnsafeCell::new([[0; BS]; N]),
             free: Cell::new(if N == 32 { u32::MAX } else { (1 << N) - 1 }),
-            waiters: Cell::new(0),
+            waiters: WaitSet::new(),
         }
+    }
+
+    /// Take the lowest free block's index. Irq-off required.
+    fn take(&self) -> Option<usize> {
+        let free = self.free.get();
+        if free == 0 {
+            return None;
+        }
+        let idx = free.trailing_zeros() as usize;
+        self.free.set(free & !(1 << idx));
+        Some(idx)
     }
 
     /// A block, or `None` when the pool is exhausted. ISR-safe.
     pub fn try_alloc(&'static self) -> Option<Block<BS, N>> {
-        sched::with_irqs_off(|_| {
-            let free = self.free.get();
-            if free == 0 {
-                return None;
-            }
-            let idx = free.trailing_zeros() as usize;
-            self.free.set(free & !(1 << idx));
-            Some(Block { pool: self, idx })
-        })
+        sched::with_irqs_off(|_| self.take()).map(|idx| Block { pool: self, idx })
     }
 
     /// A block, waiting for one to be freed if necessary.
     pub fn alloc(&'static self) -> Block<BS, N> {
-        loop {
-            let got = sched::with_irqs_off(|_| unsafe {
-                let free = self.free.get();
-                if free != 0 {
-                    let idx = free.trailing_zeros() as usize;
-                    self.free.set(free & !(1 << idx));
-                    return Some(idx);
-                }
-                self.waiters.set(self.waiters.get() | 1 << sched::current_idx());
-                sched::block_current();
-                None
-            });
-            if let Some(idx) = got {
-                return Block { pool: self, idx };
-            }
-        }
+        let idx = self
+            .waiters
+            .wait(None, |_| self.take())
+            .expect("an untimed wait only returns on success");
+        Block { pool: self, idx }
     }
 
     pub fn free_count(&self) -> usize {
@@ -95,13 +87,9 @@ impl<const BS: usize, const N: usize> DerefMut for Block<BS, N> {
 
 impl<const BS: usize, const N: usize> Drop for Block<BS, N> {
     fn drop(&mut self) {
-        sched::with_irqs_off(|cs| unsafe {
+        sched::with_irqs_off(|cs| {
             self.pool.free.set(self.pool.free.get() | 1 << self.idx);
-            let mask = self.pool.waiters.get();
-            if let Some(next) = highest_prio_waiter(cs, mask) {
-                self.pool.waiters.set(mask & !(1 << next));
-                sched::unblock(next);
-            }
+            self.pool.waiters.wake_one(cs);
         });
     }
 }

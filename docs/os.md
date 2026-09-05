@@ -54,7 +54,10 @@ discovered later. The numbers are in [testing.md](testing.md).
 - **Two context-switch models** behind one scheduler: direct stack swap
   (aarch64/riscv64, switching inside the IRQ handler tail) and deferred
   PendSV (Cortex-M). Blocking primitives follow a "mark, schedule, retry
-  outside the critical section" contract so both models behave identically.
+  outside the critical section" contract so both models behave
+  identically. That loop is written once, in the kernel's `WaitSet`;
+  every blocking primitive parks in one, and timed waits sit in the
+  same priority-ordered set as the untimed ones.
 - **Every vector has a real handler.** No architecture leaves a slot in a
   silent `loop {}`: ARMv7E-M reports unexpected exceptions by name (and
   takes MemManage/Bus/Usage faults as themselves rather than escalating);

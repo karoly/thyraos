@@ -1,0 +1,36 @@
+# ThyraOS
+
+One kernel source running on four instruction sets. This glossary names the
+concepts the kernel, the arch crates and the board images share, so code,
+docs and reviews use the same word for the same thing.
+
+## Language
+
+### Scheduling
+
+**WaitSet**:
+The set of threads parked on one blocking primitive, woken by priority
+rather than arrival order. One WaitSet per mutex, semaphore, event group,
+queue direction, pool, byte ring, channel and joinable thread.
+_Avoid_: wait queue, waiter mask, waiters list
+
+**Blocking-loop contract**:
+The rule every blocking wait follows: mark the thread not runnable,
+schedule, leave the critical section, then retry the condition in a fresh
+one. Timed waits obey the same rule with a deadline.
+_Avoid_: mark-and-poll, sleep-poll, spin-wait
+
+**Critical section**:
+The kernel's unit of mutual exclusion: interrupts masked on this core and,
+on a multi-core image, the big kernel lock held. Proven by a token that
+cannot be forged outside it.
+_Avoid_: lock scope, irq-off region, atomic section
+
+**Direct switch**:
+The context-switch model where the stack swap happens in place, from
+thread context or the tail of an interrupt handler.
+
+**Deferred switch**:
+The context-switch model where scheduling only pends the swap and it runs
+when the pending exception fires, after interrupts re-enable.
+_Avoid_: PendSV model, lazy switch

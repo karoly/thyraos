@@ -31,6 +31,7 @@ pub mod shell;
 pub mod sync;
 pub mod task;
 pub mod timer;
+pub mod waitset;
 
 #[cfg(test)]
 mod host_tests;

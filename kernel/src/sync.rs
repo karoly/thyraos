@@ -14,19 +14,26 @@
 //! with, so it wins the race except against same-priority bargers).
 //! Boosts drop when a thread releases its last held mutex, and
 //! slightly conservative (a thread holding two mutexes stays boosted until
-//! both are released) in exchange for O(1) state.
+//! both are released, and a killed waiter's boost stays until the owner's
+//! next unlock) in exchange for O(1) state.
+//!
+//! Waiting itself is not implemented here: every primitive parks its
+//! threads in a [`WaitSet`], which owns the blocking loop, the
+//! priority-ordered wake and the deadline. Timed waits (`acquire_timeout`,
+//! `wait_timeout`) sit in the same ordered set as untimed ones; a timed
+//! waiter of higher priority is woken first, exactly like an untimed one.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ops::{Deref, DerefMut};
 
-use crate::sched::{self, MAX_THREADS};
+use crate::sched;
+use crate::waitset::WaitSet;
 
 /// The non-generic mutex core; also what `Tcb::blocked_on` points at.
 pub struct RawMutex {
     /// Owning thread id + 1; 0 = free.
     owner: Cell<usize>,
-    /// Bitmask of blocked waiter thread ids.
-    waiters: Cell<u32>,
+    waiters: WaitSet,
 }
 
 // SAFETY: only touched inside sched::with_irqs_off critical sections.
@@ -36,7 +43,7 @@ impl RawMutex {
     pub const fn new() -> Self {
         Self {
             owner: Cell::new(0),
-            waiters: Cell::new(0),
+            waiters: WaitSet::new(),
         }
     }
 
@@ -61,18 +68,6 @@ unsafe fn boost_chain(cs: &mut sched::Cs, mut thread: usize, prio: u8) {
     }
 }
 
-pub(crate) fn highest_prio_waiter(cs: &sched::Cs, mask: u32) -> Option<usize> {
-    let mut best = None;
-    let mut best_prio = u16::MAX;
-    for i in 0..MAX_THREADS {
-        if mask & (1 << i) != 0 && (cs.tcb_ref(i).prio as u16) < best_prio {
-            best_prio = cs.tcb_ref(i).prio as u16;
-            best = Some(i);
-        }
-    }
-    best
-}
-
 pub struct Mutex<T> {
     raw: RawMutex,
     data: UnsafeCell<T>,
@@ -90,44 +85,36 @@ impl<T> Mutex<T> {
     }
 
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        loop {
-            let acquired = sched::with_irqs_off(|cs| unsafe {
-                let me = sched::current_idx();
-                // Re-entrant locking is a hard error in every build:
-                // the debug_assert it replaces let release builds
-                // "succeed", handing out a second guard aliasing the
-                // first's &mut (review finding on lock semantics). A
-                // loud panic beats silent aliasing or a quiet
-                // self-deadlock.
-                if self.raw.owner.get() == me + 1 {
-                    panic!("reentrant mutex lock by '{}'", cs.tcb_ref(me).name);
-                }
-                if self.raw.owner.get() == 0 {
-                    self.raw.owner.set(me + 1);
-                    cs.tcb(me).held_locks += 1;
-                    return true;
-                }
-                // Contended: inherit our priority down the owner chain,
-                // enqueue, block. Unlock releases the mutex and wakes the
-                // top waiter, who re-acquires via the fast path on retry:
-                // no direct handoff, so `owner == me` can only ever mean
-                // real reentrancy. `blocked_on` stays set until the
-                // unlocker clears it, keeping transitive boost chains
-                // intact even on deferred-switch arches (where the actual
-                // suspend happens after this closure returns).
-                let my_prio = cs.tcb_ref(me).prio;
-                boost_chain(cs, self.raw.owner.get() - 1, my_prio);
-                self.raw.waiters.set(self.raw.waiters.get() | 1 << me);
-                cs.tcb(me).blocked_on = &self.raw;
-                sched::block_current();
-                false
-            });
-            if acquired {
-                return MutexGuard { mutex: self };
+        self.raw.waiters.wait(None, |cs| unsafe {
+            let me = sched::current_idx();
+            // Re-entrant locking is a hard error in every build:
+            // the debug_assert it replaces let release builds
+            // "succeed", handing out a second guard aliasing the
+            // first's &mut (review finding on lock semantics). A
+            // loud panic beats silent aliasing or a quiet
+            // self-deadlock.
+            if self.raw.owner.get() == me + 1 {
+                panic!("reentrant mutex lock by '{}'", cs.tcb_ref(me).name);
             }
-            // Retry outside the critical section (deferred-switch arches
-            // actually suspend here; see sched's blocking-loop contract).
-        }
+            if self.raw.owner.get() == 0 {
+                self.raw.owner.set(me + 1);
+                cs.tcb(me).held_locks += 1;
+                return Some(());
+            }
+            // Contended: inherit our priority down the owner chain, then
+            // let the set park us. Unlock releases the mutex and wakes
+            // the top waiter, who re-acquires via the fast path on retry:
+            // no direct handoff, so `owner == me` can only ever mean
+            // real reentrancy. `blocked_on` stays set until the unlocker
+            // clears it, keeping transitive boost chains intact even on
+            // deferred-switch arches (where the actual suspend happens
+            // after this closure returns).
+            let my_prio = cs.tcb_ref(me).prio;
+            boost_chain(cs, self.raw.owner.get() - 1, my_prio);
+            cs.tcb(me).blocked_on = &self.raw;
+            None
+        });
+        MutexGuard { mutex: self }
     }
 }
 
@@ -151,7 +138,7 @@ impl<T> DerefMut for MutexGuard<'_, T> {
 impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
         let raw = &self.mutex.raw;
-        sched::with_irqs_off(|cs| unsafe {
+        sched::with_irqs_off(|cs| {
             let me = sched::current_idx();
             debug_assert!(raw.owner.get() == me + 1, "unlock by non-owner");
             cs.tcb(me).held_locks -= 1;
@@ -160,14 +147,11 @@ impl<T> Drop for MutexGuard<'_, T> {
                 cs.tcb(me).prio = base;
             }
             raw.owner.set(0);
-            let mask = raw.waiters.get();
-            if let Some(next) = highest_prio_waiter(cs, mask) {
-                raw.waiters.set(mask & !(1 << next));
+            // The woken waiter outranks (or ties) every other waiter,
+            // so it re-acquires before anyone it was protecting
+            // against; a same-priority barger is possible and benign.
+            if let Some(next) = raw.waiters.wake_one(cs) {
                 cs.tcb(next).blocked_on = core::ptr::null();
-                // The woken waiter outranks (or ties) every other waiter,
-                // so it re-acquires before anyone it was protecting
-                // against; a same-priority barger is possible and benign.
-                sched::unblock(next);
             }
         });
     }
@@ -177,7 +161,7 @@ impl<T> Drop for MutexGuard<'_, T> {
 /// `release` may be called from IRQ context (the classic signal-from-ISR).
 pub struct Semaphore {
     count: Cell<u32>,
-    waiters: Cell<u32>,
+    waiters: WaitSet,
 }
 
 // SAFETY: only touched inside sched::with_irqs_off critical sections.
@@ -187,73 +171,53 @@ impl Semaphore {
     pub const fn new(initial: u32) -> Self {
         Self {
             count: Cell::new(initial),
-            waiters: Cell::new(0),
+            waiters: WaitSet::new(),
         }
+    }
+
+    /// Take one permit if there is one. Irq-off required.
+    fn take(&self) -> Option<()> {
+        let c = self.count.get();
+        if c > 0 {
+            self.count.set(c - 1);
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    /// The set this semaphore parks its waiters in, for host tests that
+    /// park a thread here one step at a time.
+    #[cfg(test)]
+    pub(crate) fn waiters(&self) -> &WaitSet {
+        &self.waiters
     }
 
     pub fn try_acquire(&self) -> bool {
-        sched::with_irqs_off(|_| {
-            let c = self.count.get();
-            if c > 0 {
-                self.count.set(c - 1);
-                true
-            } else {
-                false
-            }
-        })
+        sched::with_irqs_off(|_| self.take()).is_some()
     }
 
     pub fn acquire(&self) {
-        loop {
-            let got = sched::with_irqs_off(|_| unsafe {
-                let c = self.count.get();
-                if c > 0 {
-                    self.count.set(c - 1);
-                    true
-                } else {
-                    self.waiters.set(self.waiters.get() | 1 << sched::current_idx());
-                    sched::block_current();
-                    false
-                }
-            });
-            if got {
-                return;
-            }
-        }
+        self.waiters.wait(None, |_| self.take());
     }
 
     /// Like [`Semaphore::acquire`], but give up after `ticks` timer
     /// ticks: bounded blocking for callers that must not wait forever
-    /// (a peer that may be dead, a device that may be absent). Polls at
-    /// tick granularity like the other timed waits, so a timed
-    /// acquirer does not join the priority-ordered waiter set; it
-    /// competes for the count once per tick.
+    /// (a peer that may be dead, a device that may be absent). A timed
+    /// acquirer sits in the same priority-ordered set as the others;
+    /// the tick readies it when the deadline passes.
     pub fn acquire_timeout(&self, ticks: u32) -> bool {
         let deadline = crate::timer::ticks().wrapping_add(ticks);
-        loop {
-            if self.try_acquire() {
-                return true;
-            }
-            if crate::timer::deadline_passed(deadline) {
-                return false;
-            }
-            sched::sleep(1);
-        }
+        self.waiters.wait(Some(deadline), |_| self.take()).is_some()
     }
 
+    /// Credit one permit and wake the most urgent waiter, if any. No
+    /// handoff: the woken thread takes the permit on its retry, unless
+    /// a barger gets there first. ISR-safe.
     pub fn release(&self) {
-        sched::with_irqs_off(|cs| unsafe {
-            let mask = self.waiters.get();
-            match highest_prio_waiter(cs, mask) {
-                None => self.count.set(self.count.get() + 1),
-                Some(next) => {
-                    self.waiters.set(mask & !(1 << next));
-                    // Hand the permit directly: wake without incrementing,
-                    // the waiter's retry loop re-checks... so credit it.
-                    self.count.set(self.count.get() + 1);
-                    sched::unblock(next);
-                }
-            }
+        sched::with_irqs_off(|cs| {
+            self.count.set(self.count.get() + 1);
+            self.waiters.wake_one(cs);
         });
     }
 
@@ -264,14 +228,9 @@ impl Semaphore {
     /// still alive get one wakeup out of it; blocking on a semaphore
     /// being destroyed remains an application bug.
     pub fn reset(&self) {
-        sched::with_irqs_off(|_| unsafe {
+        sched::with_irqs_off(|cs| {
             self.count.set(0);
-            let mask = self.waiters.replace(0);
-            for i in 0..MAX_THREADS {
-                if mask & (1 << i) != 0 {
-                    sched::unblock(i);
-                }
-            }
+            self.waiters.wake_all(cs);
         });
     }
 }
@@ -285,7 +244,7 @@ impl Semaphore {
 /// again if unsatisfied, so wake-ups are conservative, never lost.
 pub struct EventFlags {
     bits: Cell<u32>,
-    waiters: Cell<u32>,
+    waiters: WaitSet,
 }
 
 // SAFETY: only touched inside sched::with_irqs_off critical sections.
@@ -293,19 +252,14 @@ unsafe impl Sync for EventFlags {}
 
 impl EventFlags {
     pub const fn new(initial: u32) -> Self {
-        Self { bits: Cell::new(initial), waiters: Cell::new(0) }
+        Self { bits: Cell::new(initial), waiters: WaitSet::new() }
     }
 
     /// OR bits in and wake the waiters. Callable from IRQ context.
     pub fn set(&self, bits: u32) {
-        sched::with_irqs_off(|_| unsafe {
+        sched::with_irqs_off(|cs| {
             self.bits.set(self.bits.get() | bits);
-            let mask = self.waiters.replace(0);
-            for i in 0..MAX_THREADS {
-                if mask & (1 << i) != 0 {
-                    sched::unblock(i);
-                }
-            }
+            self.waiters.wake_all(cs);
         });
     }
 
@@ -322,35 +276,15 @@ impl EventFlags {
     /// Block until `mask` is satisfied: all its bits (`all = true`) or
     /// any of them. Returns the matching bits; `clear` consumes them.
     pub fn wait(&self, mask: u32, all: bool, clear: bool) -> u32 {
-        loop {
-            let hit = sched::with_irqs_off(|_| unsafe {
-                match self.check(mask, all, clear) {
-                    Some(got) => Some(got),
-                    None => {
-                        self.waiters.set(self.waiters.get() | 1 << sched::current_idx());
-                        sched::block_current();
-                        None
-                    }
-                }
-            });
-            if let Some(got) = hit {
-                return got;
-            }
-        }
+        self.waiters
+            .wait(None, |_| self.check(mask, all, clear))
+            .expect("an untimed wait only returns on success")
     }
 
     /// [`EventFlags::wait`] with a deadline; `None` on timeout.
     pub fn wait_timeout(&self, mask: u32, all: bool, clear: bool, ticks: u32) -> Option<u32> {
         let deadline = crate::timer::ticks().wrapping_add(ticks);
-        loop {
-            if let Some(got) = sched::with_irqs_off(|_| self.check(mask, all, clear)) {
-                return Some(got);
-            }
-            if crate::timer::deadline_passed(deadline) {
-                return None;
-            }
-            sched::sleep(1);
-        }
+        self.waiters.wait(Some(deadline), |_| self.check(mask, all, clear))
     }
 
     /// Non-blocking check-and-consume. Irq-off required.
