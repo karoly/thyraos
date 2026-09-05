@@ -53,6 +53,11 @@ and kill-while-parked are all host cases. What stays with the board
 suite is everything that needs a real switch or a real clock: context
 switch and interrupt latency, tick stability, jitter, the MPU guard.
 
+`cargo test -p thyra-net` runs the TCP client against a scripted peer:
+a fake `EthDevice` records what the stack sends and answers it from a
+closure, with a per-thread counter for time, so handshakes, resets,
+out-of-order segments, FIN and retransmits play out without a wire.
+
 ## Test categories
 
 | ids | category |

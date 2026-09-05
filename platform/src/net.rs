@@ -22,7 +22,7 @@ use thyra_kernel::sync::Mutex;
 
 use board_current as board;
 use thyra_drivers::phy;
-use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpStep};
+use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpEnd};
 
 /// What differs per board: pad routing, the MDIO bus and MAC device
 /// types, the MAC address source, and whether an RTC is wired.
@@ -415,29 +415,29 @@ thyra_kernel::command!("http", "http <host>[/path]: GET a page, print the body",
         return kprintln!("http: {e}");
     }
 
-    // Receive until FIN: in-order segments only, duplicates re-acked.
+    // Receive until FIN, 15 s overall; the stack hands over in-order
+    // data only, already acknowledged.
     let (mut total, mut printed, mut fin) = (0usize, 0usize, false);
     let deadline = now_ms().wrapping_add(15000);
-    while !fin && (now_ms().wrapping_sub(deadline) as i32) < 0 {
-        let Some(p) = n.poll() else {
-            sched::sleep_ms(2);
-            continue;
-        };
-        if !n.tcp_matches(&c, &p) {
-            continue;
+    loop {
+        let left = deadline.wrapping_sub(now_ms()) as i32;
+        if left <= 0 {
+            break;
         }
-        let in_order = c.in_order(&p);
-        if in_order && p.payload_len > 0 {
-            total += p.payload_len;
-            print_paced(n, &p, &mut printed);
-        }
-        match n.tcp_consume(&mut c, &p) {
-            TcpStep::Reset => {
+        match n.tcp_recv(&mut c, left as u32) {
+            Ok(p) => {
+                total += p.payload_len;
+                print_paced(n, &p, &mut printed);
+            }
+            Err(TcpEnd::Fin) => {
+                fin = true;
+                break;
+            }
+            Err(TcpEnd::Reset) => {
                 kprintln!("http: RST from server");
                 break;
             }
-            TcpStep::Fin => fin = true,
-            _ => {}
+            Err(TcpEnd::Timeout) => break,
         }
     }
     if fin {
@@ -604,27 +604,21 @@ thyra_kernel::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/s
     let mut first: Option<u32> = None;
     let mut last = now_ms();
     let deadline = now_ms().wrapping_add(SPEED_MS + 12000);
-    while (now_ms().wrapping_sub(deadline) as i32) < 0 {
-        let Some(p) = n.poll() else {
-            if now_ms().wrapping_sub(last) > 2000 {
-                break;
+    // Each call waits at most 2 s: a stream that goes quiet for that
+    // long is over, whatever the overall deadline says.
+    loop {
+        let left = deadline.wrapping_sub(now_ms()) as i32;
+        if left <= 0 {
+            break;
+        }
+        match n.tcp_recv(&mut c, (left as u32).min(2000)) {
+            Ok(p) => {
+                last = now_ms();
+                first.get_or_insert(last);
+                segs += 1;
+                bytes += p.payload_len as u32;
             }
-            core::hint::spin_loop();
-            continue;
-        };
-        if !n.tcp_matches(&c, &p) {
-            continue;
-        }
-        last = now_ms();
-        if c.in_order(&p) && p.payload_len > 0 {
-            first.get_or_insert(now_ms());
-            segs += 1;
-            bytes += p.payload_len as u32;
-        }
-        match n.tcp_consume(&mut c, &p) {
-            TcpStep::Reset => break,
-            TcpStep::Fin => break,
-            _ => {}
+            Err(_) => break,
         }
     }
     n.tcp_close(&mut c);

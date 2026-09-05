@@ -15,6 +15,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 pub mod ble;
 
 use thyra_hal::EthDevice;
@@ -763,6 +766,12 @@ impl<D: EthDevice> Netif<D> {
 
     // ---- TCP client --------------------------------------------------------
 
+    // The stream side of the stack. Every wait for "the peer's next
+    // segment for this connection" goes through `await_matching`;
+    // callers never see a segment they did not ask for, and the
+    // receive path (`tcp_recv`) hands back only in-order data it has
+    // already acknowledged, or the reason there is no more.
+
     fn tcp_seg(&mut self, c: &mut TcpConn, flags: u8, payload: &[u8], mss_opt: bool) -> bool {
         let optlen = if mss_opt { 4 } else { 0 };
         let hl = 20 + optlen;
@@ -797,52 +806,55 @@ impl<D: EthDevice> Netif<D> {
         self.dev.send(&self.tx[..total])
     }
 
+    /// Poll until a packet satisfies `want`, or `deadline` passes. With
+    /// an empty ring the handshake-shaped waits nap; a stream being
+    /// received spins instead, because a 2 ms nap at line rate overruns
+    /// an 8-deep RX ring and every drop costs a retransmit.
+    fn await_matching(&mut self, deadline: u32, spin: bool, want: impl Fn(&Pkt) -> bool) -> Option<Pkt> {
+        while self.before(deadline) {
+            match self.poll() {
+                Some(p) if want(&p) => return Some(p),
+                Some(_) => {}
+                None if spin => core::hint::spin_loop(),
+                None => self.nap(),
+            }
+        }
+        None
+    }
+
     /// Passive open: wait for a SYN to `port`, answer it, return the
     /// connection once the peer's ACK lands. If that ACK carried data
     /// it is dropped here; TCP's retransmit covers it.
     pub fn tcp_accept(&mut self, port: u16, timeout_ms: u32) -> Result<TcpConn, &'static str> {
         let deadline = self.deadline(timeout_ms);
-        loop {
-            if !self.before(deadline) {
-                return Err("no connection");
+        let p = self
+            .await_matching(deadline, false, |p| {
+                p.proto == 6 && p.dst_port == port && p.tcp_flags & (SYN | ACK) == SYN
+            })
+            .ok_or("no connection")?;
+        let dmac = self.resolve_mac(p.src_ip).ok_or("ARP failed")?;
+        self.salt = self.salt.wrapping_mul(1664525).wrapping_add(1013904223);
+        let mut c = TcpConn {
+            dst: p.src_ip,
+            dmac,
+            sport: port,
+            dport: p.src_port,
+            snd_nxt: self.salt,
+            rcv_nxt: p.tcp_seq.wrapping_add(1),
+            fin_seen: false,
+        };
+        self.tcp_seg(&mut c, SYN | ACK, &[], true);
+        let hs = self.deadline(3000);
+        while let Some(q) = self.await_matching(hs, false, |q| tcp_matches(&c, q)) {
+            if q.tcp_flags & RST != 0 {
+                return Err("RST in handshake");
             }
-            let Some(p) = self.poll() else {
-                self.nap();
-                continue;
-            };
-            if p.proto != 6 || p.dst_port != port || p.tcp_flags & (SYN | ACK) != SYN {
-                continue;
+            if q.tcp_flags & ACK != 0 && q.tcp_ack == c.snd_nxt.wrapping_add(1) {
+                c.snd_nxt = c.snd_nxt.wrapping_add(1);
+                return Ok(c);
             }
-            let dmac = self.resolve_mac(p.src_ip).ok_or("ARP failed")?;
-            self.salt = self.salt.wrapping_mul(1664525).wrapping_add(1013904223);
-            let mut c = TcpConn {
-                dst: p.src_ip,
-                dmac,
-                sport: port,
-                dport: p.src_port,
-                snd_nxt: self.salt,
-                rcv_nxt: p.tcp_seq.wrapping_add(1),
-            };
-            self.tcp_seg(&mut c, SYN | ACK, &[], true);
-            let hs = self.deadline(3000);
-            while self.before(hs) {
-                let Some(q) = self.poll() else {
-                    self.nap();
-                    continue;
-                };
-                if !self.tcp_matches(&c, &q) {
-                    continue;
-                }
-                if q.tcp_flags & RST != 0 {
-                    return Err("RST in handshake");
-                }
-                if q.tcp_flags & ACK != 0 && q.tcp_ack == c.snd_nxt.wrapping_add(1) {
-                    c.snd_nxt = c.snd_nxt.wrapping_add(1);
-                    return Ok(c);
-                }
-            }
-            return Err("handshake ACK lost");
         }
+        Err("handshake ACK lost")
     }
 
     /// Three-way handshake; `snd_nxt`/`rcv_nxt` are live afterwards.
@@ -856,27 +868,20 @@ impl<D: EthDevice> Netif<D> {
             dport,
             snd_nxt: self.salt,
             rcv_nxt: 0,
+            fin_seen: false,
         };
         for _ in 0..3 {
             self.tcp_seg(&mut c, SYN, &[], true);
             let deadline = self.deadline(3000);
-            while self.before(deadline) {
-                let Some(p) = self.poll() else {
-                    self.nap();
-                    continue;
-                };
-                if p.proto == 6 && p.src_ip == c.dst && p.dst_port == c.sport && p.src_port == c.dport {
-                    if p.tcp_flags & RST != 0 {
-                        return Err("connection refused (RST)");
-                    }
-                    if p.tcp_flags & (SYN | ACK) == SYN | ACK
-                        && p.tcp_ack == c.snd_nxt.wrapping_add(1)
-                    {
-                        c.snd_nxt = c.snd_nxt.wrapping_add(1);
-                        c.rcv_nxt = p.tcp_seq.wrapping_add(1);
-                        self.tcp_seg(&mut c, ACK, &[], false);
-                        return Ok(c);
-                    }
+            while let Some(p) = self.await_matching(deadline, false, |p| tcp_matches(&c, p)) {
+                if p.tcp_flags & RST != 0 {
+                    return Err("connection refused (RST)");
+                }
+                if p.tcp_flags & (SYN | ACK) == SYN | ACK && p.tcp_ack == c.snd_nxt.wrapping_add(1) {
+                    c.snd_nxt = c.snd_nxt.wrapping_add(1);
+                    c.rcv_nxt = p.tcp_seq.wrapping_add(1);
+                    self.tcp_seg(&mut c, ACK, &[], false);
+                    return Ok(c);
                 }
             }
         }
@@ -889,46 +894,56 @@ impl<D: EthDevice> Netif<D> {
         for _ in 0..4 {
             self.tcp_seg(c, PSH | ACK, data, false);
             let deadline = self.deadline(2000);
-            while self.before(deadline) {
-                let Some(p) = self.poll() else {
-                    self.nap();
-                    continue;
-                };
-                if p.proto == 6 && p.src_ip == c.dst && p.dst_port == c.sport && p.src_port == c.dport {
-                    if p.tcp_flags & RST != 0 {
-                        return Err("RST while sending");
-                    }
-                    if p.tcp_flags & ACK != 0 && p.tcp_ack.wrapping_sub(end) as i32 >= 0 {
-                        c.snd_nxt = end;
-                        return Ok(());
-                    }
+            while let Some(p) = self.await_matching(deadline, false, |p| tcp_matches(c, p)) {
+                if p.tcp_flags & RST != 0 {
+                    return Err("RST while sending");
+                }
+                if p.tcp_flags & ACK != 0 && p.tcp_ack.wrapping_sub(end) as i32 >= 0 {
+                    c.snd_nxt = end;
+                    return Ok(());
                 }
             }
         }
         Err("send not acked")
     }
 
-    /// Ack one received in-order data/FIN packet and advance the
-    /// connection; the caller consumed the payload already. Duplicate
-    /// or out-of-order segments just get the current ACK re-sent.
-    pub fn tcp_consume(&mut self, c: &mut TcpConn, p: &Pkt) -> TcpStep {
-        if p.tcp_flags & RST != 0 {
-            return TcpStep::Reset;
+    /// The next in-order segment of `c` that carries data, already
+    /// acknowledged; or why there will be no more: the peer's FIN
+    /// (acknowledged as well), a reset, or `timeout_ms` passing with
+    /// nothing in order. Duplicate and out-of-order segments are
+    /// re-acknowledged and skipped, bare ACKs are skipped, and a FIN
+    /// riding on data is reported by the call after that data. The
+    /// payload is read with [`Netif::payload`] before the next call.
+    pub fn tcp_recv(&mut self, c: &mut TcpConn, timeout_ms: u32) -> Result<Pkt, TcpEnd> {
+        if c.fin_seen {
+            return Err(TcpEnd::Fin);
         }
-        if p.tcp_seq != c.rcv_nxt {
+        let deadline = self.deadline(timeout_ms);
+        loop {
+            let Some(p) = self.await_matching(deadline, true, |p| tcp_matches(c, p)) else {
+                return Err(TcpEnd::Timeout);
+            };
+            if p.tcp_flags & RST != 0 {
+                return Err(TcpEnd::Reset);
+            }
+            if p.tcp_seq != c.rcv_nxt {
+                self.tcp_seg(c, ACK, &[], false); // tell the peer where we are
+                continue;
+            }
+            let fin = p.tcp_flags & FIN != 0;
+            if p.payload_len == 0 && !fin {
+                continue; // a bare ACK for something we sent
+            }
+            c.rcv_nxt = c.rcv_nxt.wrapping_add(p.payload_len as u32);
+            if fin {
+                c.rcv_nxt = c.rcv_nxt.wrapping_add(1);
+                c.fin_seen = true;
+            }
             self.tcp_seg(c, ACK, &[], false);
-            return TcpStep::OutOfOrder;
-        }
-        c.rcv_nxt = c.rcv_nxt.wrapping_add(p.payload_len as u32);
-        let fin = p.tcp_flags & FIN != 0;
-        if fin {
-            c.rcv_nxt = c.rcv_nxt.wrapping_add(1);
-        }
-        self.tcp_seg(c, ACK, &[], false);
-        if fin {
-            TcpStep::Fin
-        } else {
-            TcpStep::Data
+            if p.payload_len > 0 {
+                return Ok(p);
+            }
+            return Err(TcpEnd::Fin);
         }
     }
 
@@ -936,28 +951,29 @@ impl<D: EthDevice> Netif<D> {
     pub fn tcp_close(&mut self, c: &mut TcpConn) {
         self.tcp_seg(c, FIN | ACK, &[], false);
         let deadline = self.deadline(1000);
-        while self.before(deadline) {
-            let Some(p) = self.poll() else {
-                self.nap();
-                continue;
-            };
-            if p.proto == 6 && p.dst_port == c.sport && p.tcp_flags & ACK != 0 {
-                break;
-            }
-        }
+        self.await_matching(deadline, false, |p| {
+            p.proto == 6 && p.dst_port == c.sport && p.tcp_flags & ACK != 0
+        });
     }
 
-    /// Does this packet belong to this connection?
-    pub fn tcp_matches(&self, c: &TcpConn, p: &Pkt) -> bool {
-        p.proto == 6 && p.src_ip == c.dst && p.dst_port == c.sport && p.src_port == c.dport
+    /// Fix the interface address without DHCP (host tests).
+    #[cfg(test)]
+    pub(crate) fn set_addr_for_test(&mut self, ip: Ip, mask: Ip) {
+        self.ip = ip;
+        self.mask = mask;
     }
 }
 
-pub const FIN: u8 = 0x01;
-pub const SYN: u8 = 0x02;
-pub const RST: u8 = 0x04;
-pub const PSH: u8 = 0x08;
-pub const ACK: u8 = 0x10;
+/// Does this packet belong to this connection?
+fn tcp_matches(c: &TcpConn, p: &Pkt) -> bool {
+    p.proto == 6 && p.src_ip == c.dst && p.dst_port == c.sport && p.src_port == c.dport
+}
+
+const FIN: u8 = 0x01;
+const SYN: u8 = 0x02;
+const RST: u8 = 0x04;
+const PSH: u8 = 0x08;
+const ACK: u8 = 0x10;
 
 const TCP_WIN: u16 = 8760; // six MSS: deep enough to stream, shallow enough for the 8-deep RX ring
 
@@ -968,21 +984,20 @@ pub struct TcpConn {
     dport: u16,
     snd_nxt: u32,
     rcv_nxt: u32,
+    /// The peer's FIN has been acknowledged; the stream has no more data.
+    fin_seen: bool,
 }
 
-impl TcpConn {
-    /// Whether this segment is the next expected one (so its payload
-    /// is safe to consume before calling [`Netif::tcp_consume`]).
-    pub fn in_order(&self, p: &Pkt) -> bool {
-        p.tcp_seq == self.rcv_nxt
-    }
-}
-
-/// What [`Netif::tcp_consume`] made of a segment.
-#[derive(PartialEq)]
-pub enum TcpStep {
-    Data,
+/// Why [`Netif::tcp_recv`] has no more data.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TcpEnd {
+    /// The peer closed; its FIN has been acknowledged.
     Fin,
+    /// The peer reset the connection.
     Reset,
-    OutOfOrder,
+    /// Nothing in order arrived within the caller's timeout.
+    Timeout,
 }
+
+#[cfg(test)]
+mod tests;
