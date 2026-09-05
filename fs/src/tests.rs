@@ -31,6 +31,34 @@ impl BlockDevice for RamDisk {
     }
 }
 
+/// A device that only remembers the blocks ever written: lets a
+/// multi-gigabyte format run in memory, since mkfs touches only the
+/// reserved area, the FATs and the root.
+struct SparseDisk {
+    blocks: usize,
+    written: std::collections::HashMap<u32, [u8; 512]>,
+}
+
+impl SparseDisk {
+    fn new(blocks: usize) -> SparseDisk {
+        SparseDisk { blocks, written: std::collections::HashMap::new() }
+    }
+}
+
+impl BlockDevice for SparseDisk {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError> {
+        assert!((lba as usize) < self.blocks, "read past the end");
+        *buf = self.written.get(&lba).copied().unwrap_or([0; 512]);
+        Ok(())
+    }
+
+    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError> {
+        assert!((lba as usize) < self.blocks, "write past the end");
+        self.written.insert(lba, *buf);
+        Ok(())
+    }
+}
+
 /// The QSPI flash's shape: 4 MiB, so 1-sector clusters.
 const BLOCKS: usize = 8192;
 
@@ -45,13 +73,13 @@ fn remount(v: Volume<RamDisk>) -> Volume<RamDisk> {
     Volume::mount(v.dev).unwrap()
 }
 
-fn names(v: &mut Volume<RamDisk>, path: &str) -> Vec<(String, bool, u32)> {
+fn names<D: BlockDevice>(v: &mut Volume<D>, path: &str) -> Vec<(String, bool, u32)> {
     let mut out = Vec::new();
     v.list(path, |e| out.push((e.name().to_string(), e.is_dir, e.size))).unwrap();
     out
 }
 
-fn read_all(v: &mut Volume<RamDisk>, path: &str) -> Vec<u8> {
+fn read_all<D: BlockDevice>(v: &mut Volume<D>, path: &str) -> Vec<u8> {
     let mut data = Vec::new();
     v.read_with(path, |chunk| {
         data.extend_from_slice(chunk);
@@ -61,7 +89,7 @@ fn read_all(v: &mut Volume<RamDisk>, path: &str) -> Vec<u8> {
     data
 }
 
-fn put(v: &mut Volume<RamDisk>, path: &str, data: &[u8]) {
+fn put<D: BlockDevice>(v: &mut Volume<D>, path: &str, data: &[u8]) {
     let mut w = v.create(path).unwrap();
     // Deliberately awkward chunking to cross sector boundaries.
     for chunk in data.chunks(199) {
@@ -83,6 +111,70 @@ fn formats_and_mounts() {
     assert!(names(&mut v, "/").is_empty());
     let total = v.total_data_clusters();
     assert_eq!(v.free_clusters().unwrap(), total);
+}
+
+/// A 16 GB card's shape, in a sparse device.
+const BIG_BLOCKS: usize = 31_116_288;
+
+#[test]
+fn a_big_device_gets_fat32_with_the_spec_cluster_size() {
+    let mut disk = SparseDisk::new(BIG_BLOCKS);
+    assert_eq!(mkfs(&mut disk, BIG_BLOCKS as u32).unwrap(), FatKind::Fat32);
+    let touched = disk.written.len();
+    let mut v = Volume::mount(disk).unwrap();
+    assert_eq!(v.kind(), FatKind::Fat32);
+    assert_eq!(v.label(), "THYRAOS");
+    assert_eq!(v.cluster_bytes(), 8192, "8 KiB clusters between 8 and 16 GiB");
+    assert!(v.total_data_clusters() > 1_800_000, "the whole card, not a 2 GiB cap");
+    assert!(names(&mut v, "/").is_empty());
+    assert_eq!(v.free_clusters().unwrap(), v.total_data_clusters() - 1, "the root holds one cluster");
+    // Two FATs of about 7.3 MiB each plus the reserved area and root:
+    // the format wrote nothing else.
+    assert!(touched < 32_000, "mkfs touched {touched} sectors");
+}
+
+#[test]
+fn fat32_files_survive_a_remount() {
+    let mut disk = SparseDisk::new(BIG_BLOCKS);
+    mkfs(&mut disk, BIG_BLOCKS as u32).unwrap();
+    let mut v = Volume::mount(disk).unwrap();
+    let data = pattern(3 * 8192 + 100); // three clusters and a tail
+    let mut w = v.create("/big.bin").unwrap();
+    for chunk in data.chunks(1000) {
+        w.write(&mut v, chunk).unwrap();
+    }
+    assert_eq!(w.finish(&mut v).unwrap(), data.len() as u32);
+    v.mkdir("/docs").unwrap();
+    let before_free = v.free_clusters().unwrap();
+    let mut v = Volume::mount(v.dev).unwrap();
+    let mut out = Vec::new();
+    v.read_with("/big.bin", |c| {
+        out.extend_from_slice(c);
+        true
+    })
+    .unwrap();
+    assert_eq!(out, data);
+    assert_eq!(names(&mut v, "/").len(), 2);
+    assert_eq!(v.free_clusters().unwrap(), before_free);
+    assert_eq!(v.total_data_clusters() - before_free, 1 + 4 + 1, "root, four for the file, one for the directory");
+}
+
+#[test]
+fn the_fat16_and_fat32_split_sits_at_two_gib() {
+    // Just under: 32 KiB clusters keep FAT16 under its roof.
+    let under = 2048 + 65_524 * 64;
+    let mut d = SparseDisk::new(under);
+    assert_eq!(mkfs(&mut d, under as u32).unwrap(), FatKind::Fat16);
+    let mut v = Volume::mount(d).unwrap();
+    assert_eq!(v.cluster_bytes(), 32 * 1024);
+    // Just over: FAT32 with 4 KiB clusters.
+    let over = under + 64;
+    let mut d = SparseDisk::new(over);
+    assert_eq!(mkfs(&mut d, over as u32).unwrap(), FatKind::Fat32);
+    let mut v2 = Volume::mount(d).unwrap();
+    assert_eq!(v2.cluster_bytes(), 4096);
+    assert!(v2.total_data_clusters() >= 65_525, "enough clusters to BE FAT32");
+    let _ = (v.free_clusters().unwrap(), v2.free_clusters().unwrap());
 }
 
 #[test]
@@ -283,6 +375,31 @@ fn dump_image() {
     v.mkdir("/docs").unwrap();
     put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
     std::fs::write("../target/thyra-fs.img", &v.dev.0).unwrap();
+}
+
+/// `cargo test -p thyra-fs dump_image_fat32 -- --ignored` writes a
+/// sparse 4 GiB FAT32 image (only the touched sectors take disk) for
+/// `hdiutil attach -imagekey diskimage-class=CRawDiskImage
+/// target/thyra-fs32.img`, so macOS judges the FAT32 format.
+#[test]
+#[ignore]
+fn dump_image_fat32() {
+    use std::io::{Seek, SeekFrom, Write};
+    const BLOCKS: usize = 8_388_608; // 4 GiB
+    let mut disk = SparseDisk::new(BLOCKS);
+    mkfs(&mut disk, BLOCKS as u32).unwrap();
+    let mut v = Volume::mount(disk).unwrap();
+    put(&mut v, "/readme.txt", b"written by thyra-fs' FileWriter on FAT32\n");
+    v.mkdir("/docs").unwrap();
+    put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
+    let mut f = std::fs::File::create("../target/thyra-fs32.img").unwrap();
+    f.set_len(BLOCKS as u64 * 512).unwrap();
+    let mut lbas: Vec<&u32> = v.dev.written.keys().collect();
+    lbas.sort();
+    for lba in lbas {
+        f.seek(SeekFrom::Start(*lba as u64 * 512)).unwrap();
+        f.write_all(&v.dev.written[lba]).unwrap();
+    }
 }
 
 /// Mount any image named in THYRA_FS_IMG (e.g. one written by

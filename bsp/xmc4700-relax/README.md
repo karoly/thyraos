@@ -63,8 +63,9 @@ changes.
     mount, copies from `/rom` and from `flash0` with matching `fsum`
     checksums; earlier against a 64 GB SDXC (FAT32): mount, `ls`,
     `cat`, repeated multi-MB `fsum` runs with identical checksums,
-    ~240 KB/s polled. `mkfs` writes FAT16, so it addresses 2 GB of a
-    larger card. Bench: `sdinfo` (CID name, capacity), `sddiag [blocks]`
+    ~240 KB/s polled. `mkfs` writes FAT16 up to 2 GiB and FAT32 above,
+    so a big card is used in full. Bench: `sdinfo` (CID name,
+    capacity), `sddiag [blocks]`
     (bulk-read soak with controller state on failure).
 - **Ethernet**: the on-chip MAC (the older Synopsys core, version
   register 0x1037; MAC at `0x5000C000`, DMA at +0x1000) wired to a

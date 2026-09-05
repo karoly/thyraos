@@ -598,7 +598,7 @@ thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     }
 });
 
-thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT16 volume (DESTROYS it)", |args| {
+thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT volume (DESTROYS it)", |args| {
     // The target is always named: a board with an SD slot AND a NOR
     // flash must never guess which one dies. Write policy stays with
     // the device: a read-only registration (the XMC's sd0) refuses the
@@ -623,9 +623,15 @@ thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT16 v
     mounts().unmount_all(); // a stale mount would read the old world
     match thyra_fs::mkfs::mkfs(&mut RegistryDisk(ops), blocks) {
         Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
-        Ok(()) => kprintln!(
-            "empty FAT16 volume on {} ({} blocks); `mount {}`, then `cp /rom/...` to populate",
-            dev.name, blocks, dev.name
+        Ok(kind) => kprintln!(
+            "empty {} volume on {} ({} blocks); `mount {}`, then `cp /rom/...` to populate",
+            match kind {
+                thyra_fs::FatKind::Fat16 => "FAT16",
+                thyra_fs::FatKind::Fat32 => "FAT32",
+            },
+            dev.name,
+            blocks,
+            dev.name
         ),
     }
 });

@@ -617,8 +617,12 @@ impl<D: BlockDevice> Volume<D> {
             return Err(FsError::Unsupported("already exists"));
         }
         let c = self.alloc_cluster(None, true)?;
+        // ".." names the root as cluster 0 whatever the root is: the
+        // FAT16 linear run, or FAT32's root chain (whose real first
+        // cluster must NOT appear here; checkers flag it).
         let parent_cluster = match dir {
-            Dir::Linear { .. } => 0, // FAT names the root as 0 in ".."
+            Dir::Linear { .. } => 0,
+            Dir::Chain(first) if matches!(self.root, Dir::Chain(r) if r == first) => 0,
             Dir::Chain(first) => first,
         };
         let mut s = [0u8; 512];
