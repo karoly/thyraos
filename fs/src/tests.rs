@@ -160,6 +160,37 @@ fn fat32_files_survive_a_remount() {
 }
 
 #[test]
+fn fsinfo_tracks_the_fat_through_writes_frees_and_remounts() {
+    let mut disk = SparseDisk::new(BIG_BLOCKS);
+    mkfs(&mut disk, BIG_BLOCKS as u32).unwrap();
+    let mut v = Volume::mount(disk).unwrap();
+    assert_eq!(v.free_clusters().unwrap(), v.count_free_clusters().unwrap(), "exact from mkfs");
+    put(&mut v, "/a.bin", &pattern(20_000));
+    v.mkdir("/d").unwrap();
+    put(&mut v, "/d/b.bin", &pattern(9_000));
+    v.remove("/a.bin").unwrap();
+    let mut v = Volume::mount(v.dev).unwrap();
+    let cached = v.free_clusters().unwrap();
+    assert_eq!(cached, v.count_free_clusters().unwrap(), "FSInfo agrees with the FAT after a remount");
+    assert_eq!(v.total_data_clusters() - cached, 1 + 1 + 2, "root, the directory, two clusters of b.bin");
+}
+
+#[test]
+fn an_unknown_fsinfo_count_is_repaired_by_the_first_scan() {
+    let mut disk = SparseDisk::new(BIG_BLOCKS);
+    mkfs(&mut disk, BIG_BLOCKS as u32).unwrap();
+    // Another system left the count "unknown".
+    let mut fi = [0u8; 512];
+    disk.read_block(2048 + 1, &mut fi).unwrap();
+    fi[488..492].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    disk.write_block(2048 + 1, &fi).unwrap();
+    let mut v = Volume::mount(disk).unwrap();
+    let scanned = v.free_clusters().unwrap();
+    let mut v = Volume::mount(v.dev).unwrap();
+    assert_eq!(v.free_clusters().unwrap(), scanned, "the repaired count is read back, not rescanned");
+}
+
+#[test]
 fn the_fat16_and_fat32_split_sits_at_two_gib() {
     // Just under: 32 KiB clusters keep FAT16 under its roof.
     let under = 2048 + 65_524 * 64;

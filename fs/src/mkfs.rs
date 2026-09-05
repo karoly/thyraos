@@ -7,7 +7,8 @@
 //! from the device's past cannot leak into the fresh volume. A FAT32
 //! volume also gets the FSInfo sector and the backup boot sector at
 //! sector 6, which the reader here never needs but other operating
-//! systems' checkers expect.
+//! systems' checkers expect. FSInfo starts exact and the writer keeps
+//! it so.
 
 use thyra_hal::BlockDevice;
 
@@ -118,12 +119,13 @@ fn fat32<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Resul
     dev.write_block(part_lba, &s)?;
     dev.write_block(part_lba + 6, &s)?;
 
-    // FSInfo: signatures, free count unknown (checkers recount), next
-    // free hint just past the root cluster.
+    // FSInfo: signatures, the exact free count (everything but the root
+    // cluster) and the next-free hint just past it; the writer keeps
+    // both current from here on.
     s = [0u8; 512];
     s[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
     s[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
-    s[488..492].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    s[488..492].copy_from_slice(&(clusters - 1).to_le_bytes());
     s[492..496].copy_from_slice(&3u32.to_le_bytes());
     s[510] = 0x55;
     s[511] = 0xAA;

@@ -170,11 +170,30 @@ impl<D: BlockDevice> Volume<D> {
                     }
                 }
                 self.alloc_hint = if c + 1 < end { c + 1 } else { first };
+                if let Some(f) = &mut self.free_hint {
+                    *f = f.saturating_sub(1);
+                }
                 return Ok(c);
             }
             c = if c + 1 < end { c + 1 } else { first };
         }
         Err(FsError::Full)
+    }
+
+    /// Write the free count and the next-free hint into FAT32's FSInfo
+    /// sector, once per operation that changed them. Other operating
+    /// systems show the count in their free-space reports and their
+    /// checkers compare it against the FAT.
+    pub(crate) fn fsinfo_sync(&mut self) -> Result<(), FsError> {
+        let (Some(lba), Some(free)) = (self.fsinfo, self.free_hint) else {
+            return Ok(());
+        };
+        let mut s = [0u8; 512];
+        self.dev.read_block(lba, &mut s)?;
+        s[488..492].copy_from_slice(&free.to_le_bytes());
+        s[492..496].copy_from_slice(&self.alloc_hint.to_le_bytes());
+        self.dev.write_block(lba, &s)?;
+        Ok(())
     }
 
     /// Free a whole chain starting at `first`.
@@ -189,6 +208,9 @@ impl<D: BlockDevice> Volume<D> {
             let next = self.next_cluster(c).unwrap_or(None);
             self.fat_set(c, 0)?;
             self.alloc_hint = self.alloc_hint.min(c);
+            if let Some(f) = &mut self.free_hint {
+                *f = (*f + 1).min(self.total_clusters);
+            }
             match next {
                 Some(n) => c = n,
                 None => return Ok(()),
@@ -566,7 +588,7 @@ impl<D: BlockDevice> Volume<D> {
         if found.cluster != 0 {
             self.free_chain(found.cluster)?;
         }
-        Ok(())
+        self.fsinfo_sync()
     }
 
     /// Rename or move a file within this volume: a new directory entry
@@ -606,7 +628,8 @@ impl<D: BlockDevice> Volume<D> {
         }
         self.add_entry(ddir, dbase_buf, src.cluster, src.size, 0x20)?;
         // Erase the old entry WITHOUT freeing the chain: it moved.
-        self.erase_entry(&src)
+        self.erase_entry(&src)?;
+        self.fsinfo_sync()
     }
 
     /// Create a directory (with its `.` and `..` entries).
@@ -639,7 +662,7 @@ impl<D: BlockDevice> Volume<D> {
         s[32..64].copy_from_slice(&dot);
         self.dev.write_block(self.data_start + (c - 2) * self.sectors_per_cluster, &s)?;
         self.add_entry(dir, base, c, 0, 0x10)?;
-        Ok(())
+        self.fsinfo_sync()
     }
 
     /// Remove an empty directory.
@@ -662,7 +685,8 @@ impl<D: BlockDevice> Volume<D> {
             return Err(FsError::NotEmpty);
         }
         self.erase_entry(&found)?;
-        self.free_chain(found.cluster)
+        self.free_chain(found.cluster)?;
+        self.fsinfo_sync()
     }
 
     /// Copy a file within this volume (cross-volume copies are the
@@ -735,8 +759,23 @@ impl<D: BlockDevice> Volume<D> {
         self.total_clusters
     }
 
-    /// Free clusters, by one sequential scan of the first FAT.
+    /// Free clusters: the maintained count when the volume has one
+    /// (FAT32 with a valid FSInfo, or after one scan here), otherwise
+    /// one sequential scan of the first FAT.
     pub fn free_clusters(&mut self) -> Result<u32, FsError> {
+        if let Some(f) = self.free_hint {
+            return Ok(f);
+        }
+        let free = self.count_free_clusters()?;
+        // The first scan of an "unknown" volume repairs FSInfo, so the
+        // next mount (here or elsewhere) does not scan again.
+        self.free_hint = Some(free);
+        self.fsinfo_sync()?;
+        Ok(free)
+    }
+
+    /// Free clusters by walking the whole FAT, whatever FSInfo says.
+    pub fn count_free_clusters(&mut self) -> Result<u32, FsError> {
         let mut s = [0u8; 512];
         let mut free = 0u32;
         let per = match self.kind {
@@ -825,6 +864,7 @@ impl FileWriter {
     pub fn finish<D: BlockDevice>(mut self, vol: &mut Volume<D>) -> Result<u32, FsError> {
         self.flush(vol)?;
         vol.patch_entry(self.entry, self.first, self.written)?;
+        vol.fsinfo_sync()?;
         Ok(self.written)
     }
 }

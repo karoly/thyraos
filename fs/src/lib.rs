@@ -105,6 +105,14 @@ pub struct Volume<D: BlockDevice> {
     /// Where the free-cluster scan resumes (avoids rescanning the
     /// low FAT on every allocation of a growing file).
     alloc_hint: u32,
+    /// FAT32's FSInfo sector (absolute LBA), when the volume has a
+    /// valid one. Other operating systems read the free count and the
+    /// next-free hint from it, so every write here keeps it current.
+    fsinfo: Option<u32>,
+    /// Free clusters, when known: FSInfo's count at mount (if it was
+    /// not "unknown"), or the first full scan's result; maintained by
+    /// every allocation and free afterwards.
+    free_hint: Option<u32>,
 }
 
 fn u16le(b: &[u8], off: usize) -> u16 {
@@ -191,6 +199,35 @@ impl<D: BlockDevice> Volume<D> {
         let label_off = if kind == FatKind::Fat32 { 71 } else { 43 };
         label.copy_from_slice(&bs[label_off..label_off + 11]);
 
+        // FSInfo: trusted when its signatures hold and its numbers are
+        // inside the volume. "Unknown" (all ones) leaves the count to
+        // the first scan, which then repairs the sector.
+        let mut fsinfo = None;
+        let mut free_hint = None;
+        let mut alloc_hint = 2;
+        if kind == FatKind::Fat32 {
+            let sector = u16le(&bs, 48) as u32;
+            if sector != 0 && sector < reserved {
+                let mut fi = [0u8; 512];
+                dev.read_block(lba + sector, &mut fi)?;
+                if u32le(&fi, 0) == 0x4161_5252
+                    && u32le(&fi, 484) == 0x6141_7272
+                    && fi[510] == 0x55
+                    && fi[511] == 0xAA
+                {
+                    fsinfo = Some(lba + sector);
+                    let free = u32le(&fi, 488);
+                    if free <= total_clusters {
+                        free_hint = Some(free);
+                    }
+                    let next = u32le(&fi, 492);
+                    if (2..2 + total_clusters).contains(&next) {
+                        alloc_hint = next;
+                    }
+                }
+            }
+        }
+
         Ok(Volume {
             dev,
             kind,
@@ -202,7 +239,9 @@ impl<D: BlockDevice> Volume<D> {
             label,
             num_fats,
             fat_size,
-            alloc_hint: 2,
+            alloc_hint,
+            fsinfo,
+            free_hint,
         })
     }
 
