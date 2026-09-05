@@ -54,14 +54,17 @@ changes.
     to look up.
   - Status bits only latch if the `EN_INT_STATUS_*` enables are set
     first; a fresh controller reports nothing at all.
-  - Registered as `sd0`, **read-only by board-tree policy**
-    (`thyra,read-only;` on the sdmmc node): the slot holds the user's
-    own card, so the write op refuses (`cp` reports "device is
-    read-only", `mkfs sd0` fails at the first block). The driver has
-    a full write path; removing the flag from board.dts lifts the
-    policy. Verified against a 64 GB SDXC (FAT32): mount, `ls`, `cat`,
-    repeated multi-MB `fsum` runs with identical checksums, ~240 KB/s
-    polled. Bench: `sdinfo` (CID name, capacity), `sddiag [blocks]`
+  - Registered as `sd0`, writable: the slot holds a scratch card. Write
+    policy is the board tree's, not the driver's: put `thyra,read-only;`
+    back on the sdmmc node if a card someone cares about goes in, and
+    the registry refuses every write (`cp` reports "device is
+    read-only", `mkfs sd0` fails at the first block) without touching
+    the hardware. Verified 2026-09-05 on a 16 GB SDHC: `mkfs sd0`,
+    mount, copies from `/rom` and from `flash0` with matching `fsum`
+    checksums; earlier against a 64 GB SDXC (FAT32): mount, `ls`,
+    `cat`, repeated multi-MB `fsum` runs with identical checksums,
+    ~240 KB/s polled. `mkfs` writes FAT16, so it addresses 2 GB of a
+    larger card. Bench: `sdinfo` (CID name, capacity), `sddiag [blocks]`
     (bulk-read soak with controller state on failure).
 - **Ethernet**: the on-chip MAC (the older Synopsys core, version
   register 0x1037; MAC at `0x5000C000`, DMA at +0x1000) wired to a

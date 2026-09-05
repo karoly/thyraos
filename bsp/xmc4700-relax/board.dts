@@ -71,14 +71,13 @@
     };
 
     /* microSD slot on the SDMMC (a standard SDHCI layout, unlike the
-     * STM32H7's own IP). thyra,read-only is this board's POLICY, not
-     * a hardware fact: the slot holds the user's own card, so nothing
-     * on this board writes to it; remove the flag to lift that. */
+     * STM32H7's own IP). Write policy is this board's, not a hardware
+     * fact: the slot holds a scratch card now, so it is writable; add
+     * thyra,read-only back if a card someone cares about goes in. */
     sdmmc@4801C000 {
         compatible = "thyra,mmio";
         reg = <0x4801C000 0x1000>;
         thyra,export = "SDMMC";
-        thyra,read-only;
     };
 
     /* The microSD pins (board manual Table 9) are HARDWARE-controlled
