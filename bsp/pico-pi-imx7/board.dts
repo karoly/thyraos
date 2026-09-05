@@ -87,6 +87,13 @@
         thyra,export = "CCM";
     };
 
+    /* CAAM: its TRNG is the hardware entropy source (WiFi SNonce). */
+    caam@30900000 {
+        compatible = "thyra,mmio";
+        reg = <0x30900000 0x40000>;
+        thyra,export = "CAAM";
+    };
+
     /* DDR3L as U-Boot's bdinfo reports it. */
     dram {
         compatible = "thyra,region";

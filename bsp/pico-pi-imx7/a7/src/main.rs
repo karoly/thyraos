@@ -46,9 +46,41 @@ fn platform_tasks() {
     m4_stop();
     M4_RING.reset(thyra_arch_armv7a::dcache_clean);
 
+    // Configure the CAAM TRNG once so entropy is ready when WiFi needs
+    // an SNonce (and for the `caam` command).
+    if !CAAM.init() {
+        thyra_kernel::kprintln!("caam: TRNG did not validate at boot (SNonce will use fallback)");
+    }
+
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
     M4_PUMP.spawn("m4-pump", 3, m4_pump).unwrap();
 }
+
+thyra_kernel::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_| {
+    // Re-run the entropy-delay search in case it did not validate at
+    // boot, then draw twice and confirm the draws differ.
+    let ok = CAAM.init();
+    thyra_kernel::kprintln!(
+        "caam: init {ok}, rtmctl {:#010x} rdsta {:#010x}",
+        CAAM.rtmctl(),
+        CAAM.rdsta()
+    );
+    let mut a = [0u8; 16];
+    let mut b = [0u8; 16];
+    let oka = CAAM.fill(&mut a);
+    let okb = CAAM.fill(&mut b);
+    if oka && okb {
+        thyra_kernel::kprintln!("caam: draw1 {:02x?}", a);
+        thyra_kernel::kprintln!("caam: draw2 {:02x?}", b);
+        if a == b {
+            thyra_kernel::kprintln!("caam: WARNING two draws identical");
+        } else {
+            thyra_kernel::kprintln!("caam: OK (hardware entropy, draws differ)");
+        }
+    } else {
+        thyra_kernel::kprintln!("caam: TRNG read failed (oka {oka} okb {okb})");
+    }
+});
 
 // ---- Cortex-M4 lifecycle ---------------------------------------------------
 // The M4 kernel image rides inside this one; `m4 start` copies it to
@@ -228,21 +260,26 @@ fn wifi_route_pads_and_clocks() {
 
 thyra_kernel::command!(
     "wifi",
-    "wifi [scan | join <ssid> <pass> | poll]: BCM4339 WiFi",
+    "wifi [scan | join <ssid> <pass> | status]: BCM4339 WiFi",
     |args| {
     use thyra_drivers::imx7::usdhc;
     let args = args.trim();
+    // One lock over all WiFi + IP state: the shell commands here and
+    // the background netd task both drive the same SDIO device, and the
+    // kernel is preemptive. Held for the whole command (a join runs
+    // many seconds); netd waits, which is fine (no traffic mid-join).
+    let _guard = WIFI_LOCK.lock();
     if args == "scan" {
         return wifi_scan();
     }
     if let Some(rest) = args.strip_prefix("join ") {
         return wifi_join(rest.trim());
     }
-    if args == "poll" {
-        return wifi_poll();
+    if args == "status" {
+        return wifi_status();
     }
     if !args.is_empty() {
-        return thyra_kernel::kprintln!("usage: wifi [scan | join <ssid> <pass> | poll]");
+        return thyra_kernel::kprintln!("usage: wifi [scan | join <ssid> <pass> | status]");
     }
     if unsafe { (*core::ptr::addr_of!(WLAN)).is_some() } {
         return thyra_kernel::kprintln!("wifi: already up (try 'wifi scan')");
@@ -554,6 +591,37 @@ static mut NET: Option<thyra_net::Netif<WlanEth>> = None;
 static mut NET_RX: [u8; thyra_net::RX_LEN] = [0; thyra_net::RX_LEN];
 static mut NET_TX: [u8; thyra_net::TX_LEN] = [0; thyra_net::TX_LEN];
 
+/// The single lock over all WiFi and IP state (the SDIO device, the
+/// WLAN handle, and NET). Both the shell `wifi` command and the netd
+/// task take it; see the comment at the command.
+static WIFI_LOCK: thyra_kernel::sync::Mutex<()> = thyra_kernel::sync::Mutex::new(());
+
+static NETD: thyra_kernel::task::Task<8192> = thyra_kernel::task::Task::new();
+use core::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+static NETD_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Background network service: once an IP is up, keep answering ARP and
+/// ICMP and renewing the DHCP lease, so the board is reachable without
+/// a foreground command. Takes the WiFi lock in short sips.
+fn netd() {
+    loop {
+        {
+            let _guard = WIFI_LOCK.lock();
+            // SAFETY: NET is only touched while holding WIFI_LOCK.
+            if let Some(net) = unsafe { (*core::ptr::addr_of_mut!(NET)).as_mut() } {
+                // Drain a few frames, then maintain the lease.
+                for _ in 0..8 {
+                    if net.poll().is_none() {
+                        break;
+                    }
+                }
+                net.dhcp_maintain();
+            }
+        }
+        thyra_kernel::sched::sleep(2); // 20 ms between sips
+    }
+}
+
 fn net_now_ms() -> u32 {
     thyra_kernel::timer::ticks().wrapping_mul(10) // 100 Hz kernel tick
 }
@@ -587,39 +655,47 @@ fn wifi_ip_up() {
         }
         Err(e) => thyra_kernel::kprintln!("wifi: DHCP failed: {e}"),
     }
-    // SAFETY: single-threaded shell.
+    // NET is accessed only under WIFI_LOCK (held by our caller).
     unsafe { *core::ptr::addr_of_mut!(NET) = Some(net) };
-}
-
-/// Service the IP interface for ~15 s: answer ARP and ICMP echo so the
-/// board is pingable, and maintain the DHCP lease. Reports its address.
-fn wifi_poll() {
-    // SAFETY: single-threaded shell.
-    let net = match unsafe { (*core::ptr::addr_of_mut!(NET)).as_mut() } {
-        Some(n) => n,
-        None => return thyra_kernel::kprintln!("wifi: no IP yet (run 'wifi join' first)"),
-    };
-    let ip = net.ip();
-    thyra_kernel::kprintln!(
-        "wifi: {}.{}.{}.{}, answering ARP/ping for 15 s...",
-        ip[0], ip[1], ip[2], ip[3]
-    );
-    let deadline = thyra_kernel::timer::ticks().wrapping_add(1500);
-    while !thyra_kernel::timer::deadline_passed(deadline) {
-        // poll() handles ARP and ICMP echo internally.
-        let _ = net.poll();
-        net.dhcp_maintain();
-        thyra_kernel::sched::sleep(1);
+    // Start netd once so the board stays reachable in the background.
+    if !NETD_STARTED.swap(true, AtomicOrdering::Relaxed) {
+        NETD.spawn("netd", 3, netd).ok();
     }
-    thyra_kernel::kprintln!("wifi: poll window done");
 }
 
-/// A 32-byte SNonce for one association. NOT a cryptographic RNG yet
-/// (the i.MX7's CAAM RNG has no driver): mixes timer ticks sampled over
-/// a short spin with a boot-unique counter and hashes them. Unique and
-/// hard to predict in practice; replace with the hardware RNG when it
-/// lands. Uniqueness is what the 4-way handshake actually requires.
+/// Show the current IP status. (Called under WIFI_LOCK.)
+fn wifi_status() {
+    // SAFETY: NET touched under WIFI_LOCK, held by the caller.
+    match unsafe { (*core::ptr::addr_of_mut!(NET)).as_ref() } {
+        Some(net) if net.bound() => {
+            let ip = net.ip();
+            let gw = net.gw();
+            thyra_kernel::kprintln!(
+                "wifi: up, IP {}.{}.{}.{} gw {}.{}.{}.{}, netd running",
+                ip[0], ip[1], ip[2], ip[3], gw[0], gw[1], gw[2], gw[3]
+            );
+        }
+        _ => thyra_kernel::kprintln!("wifi: no IP (run 'wifi join <ssid> <pass>')"),
+    }
+}
+
+/// The CAAM TRNG, the board's hardware entropy source.
+static CAAM: thyra_drivers::imx7::caam::CaamRng =
+    unsafe { thyra_drivers::imx7::caam::CaamRng::new(board::CAAM.base) };
+
+/// A 32-byte SNonce for one association. Prefers the CAAM hardware
+/// TRNG; if it faults, falls back to a timer-jitter hash (unique per
+/// association, which is what the 4-way handshake needs).
 fn wifi_snonce() -> [u8; 32] {
+    let mut out = [0u8; 32];
+    if CAAM.fill(&mut out) {
+        return out;
+    }
+    thyra_kernel::kprintln!("wifi: CAAM TRNG unavailable, using timer entropy");
+    wifi_snonce_fallback()
+}
+
+fn wifi_snonce_fallback() -> [u8; 32] {
     use core::sync::atomic::{AtomicU32, Ordering};
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let mut seed = [0u8; 64];
