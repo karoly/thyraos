@@ -11,8 +11,10 @@
 //! transfers address the fixed backplane offset with the 4-byte access
 //! flag, and one frame may be moved in several CMD53 chunks.
 
+use thyra_hal::SdHost;
+
 use super::{Backplane, Cores};
-use crate::imx7::usdhc::SdError;
+use crate::sd::sdio::{self, SdioError};
 
 // SDPCM geometry.
 const HWHDR: usize = 4;
@@ -88,7 +90,7 @@ pub const E_ESCAN_RESULT: u32 = 69;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WlanError {
-    Sd(SdError),
+    Sd(SdioError),
     /// The firmware answered a BCDC command with an error status.
     Firmware(i32),
     /// No matching response arrived in time.
@@ -97,8 +99,8 @@ pub enum WlanError {
     Frame,
 }
 
-impl From<SdError> for WlanError {
-    fn from(e: SdError) -> Self {
+impl From<SdioError> for WlanError {
+    fn from(e: SdioError) -> Self {
         WlanError::Sd(e)
     }
 }
@@ -111,8 +113,8 @@ pub struct Frame {
     pub end: usize,
 }
 
-pub struct Wlan<'a> {
-    bp: Backplane<'a>,
+pub struct Wlan<'a, H: SdHost> {
+    bp: Backplane<'a, H>,
     sdiod: u32,
     tx_seq: u8,
     /// Highest sequence the firmware allows us to send (credit).
@@ -120,12 +122,12 @@ pub struct Wlan<'a> {
     reqid: u16,
 }
 
-impl<'a> Wlan<'a> {
-    pub fn new(bp: Backplane<'a>, cores: &Cores) -> Self {
+impl<'a, H: SdHost> Wlan<'a, H> {
+    pub fn new(bp: Backplane<'a, H>, cores: &Cores) -> Self {
         Self { bp, sdiod: cores.sdiod, tx_seq: 0, tx_max: 1, reqid: 0 }
     }
 
-    pub fn backplane(&self) -> &Backplane<'a> {
+    pub fn backplane(&self) -> &Backplane<'a, H> {
         &self.bp
     }
 
@@ -140,11 +142,11 @@ impl<'a> Wlan<'a> {
             .write32(self.sdiod + SD_TOSBMAILBOXDATA, SDPCM_PROT_VERSION << 16)?;
         // IOE2, then poll IOR2: the card flips it when the firmware
         // has brought the WLAN side up.
-        let ioe = host.io_rw_direct(0, 0x02, None)?;
-        host.io_rw_direct(0, 0x02, Some(ioe | 1 << 2))?;
+        let ioe = sdio::io_rw_direct(host, 0, 0x02, None)?;
+        sdio::io_rw_direct(host, 0, 0x02, Some(ioe | 1 << 2))?;
         let mut ready = false;
         for _ in 0..200_000 {
-            if host.io_rw_direct(0, 0x03, None)? & 1 << 2 != 0 {
+            if sdio::io_rw_direct(host, 0, 0x03, None)? & 1 << 2 != 0 {
                 ready = true;
                 break;
             }
@@ -154,7 +156,7 @@ impl<'a> Wlan<'a> {
         }
         self.bp
             .write32(self.sdiod + SD_HOSTINTMASK, I_HMB_SW_MASK | 0x20)?;
-        host.io_rw_direct(1, F1_WATERMARK, Some(8))?;
+        sdio::io_rw_direct(host, 1, F1_WATERMARK, Some(8))?;
 
         // The firmware announces itself via the host mailbox; read the
         // data word, acknowledge, and sanity-check the protocol version.
@@ -186,9 +188,7 @@ impl<'a> Wlan<'a> {
         let mut off = 0;
         while off < padded {
             let n = (padded - off).min(512);
-            self.bp
-                .host()
-                .io_rw_extended(2, F2_ADDR, &mut buf[off..off + n], true)?;
+            sdio::io_rw_extended(self.bp.host(), 2, F2_ADDR, &mut buf[off..off + n], true)?;
             off += n;
         }
         Ok(())
@@ -235,9 +235,7 @@ impl<'a> Wlan<'a> {
         // handshake's small event frames: the next ioctl fails its
         // frame check).
         let first = HDR; // 12: the whole software header
-        self.bp
-            .host()
-            .io_rw_extended(2, F2_ADDR, &mut buf[..first], false)?;
+        sdio::io_rw_extended(self.bp.host(), 2, F2_ADDR, &mut buf[..first], false)?;
         let len = u16::from_le_bytes([buf[0], buf[1]]) as usize;
         let check = u16::from_le_bytes([buf[2], buf[3]]);
         if len == 0 {
@@ -251,9 +249,7 @@ impl<'a> Wlan<'a> {
         let mut off = first;
         while off < padded {
             let n = (padded - off).min(512);
-            self.bp
-                .host()
-                .io_rw_extended(2, F2_ADDR, &mut buf[off..off + n], false)?;
+            sdio::io_rw_extended(self.bp.host(), 2, F2_ADDR, &mut buf[off..off + n], false)?;
             off += n;
         }
         self.tx_max = buf[9]; // credit window
@@ -370,7 +366,7 @@ impl<'a> Wlan<'a> {
     pub fn debug_snapshot(&mut self, head: &mut [u8; 16]) -> (u32, u8, u8) {
         let ints = self.bp.read32(self.sdiod + SD_INTSTATUS).unwrap_or(0xdead_beef);
         let mut tmp = [0u8; 16];
-        let _ = self.bp.host().io_rw_extended(2, F2_ADDR, &mut tmp, false);
+        let _ = sdio::io_rw_extended(self.bp.host(), 2, F2_ADDR, &mut tmp, false);
         head.copy_from_slice(&tmp);
         (ints, self.tx_seq, self.tx_max)
     }

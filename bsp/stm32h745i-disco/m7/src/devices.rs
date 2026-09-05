@@ -11,12 +11,18 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use board_current as board;
+use thyra_drivers::sd::{self, CardError, Emmc};
 use thyra_drivers::stm32h7::{gpio, sdmmc};
 use thyra_hal::to_bus_error;
 use thyra_kernel::dev::{self, LazyBlock};
 use thyra_kernel::kprintln;
 
-fn emmc_up() -> Result<sdmmc::Emmc, sdmmc::Error> {
+/// The eMMC: the card protocol from `thyra_drivers::sd` over this
+/// board's SDMMC1 host.
+type EmmcDev = Emmc<sdmmc::Sdmmc1>;
+type EmmcErr = CardError<sdmmc::Error>;
+
+fn emmc_up() -> Result<EmmcDev, EmmcErr> {
     static ROUTED: AtomicBool = AtomicBool::new(false);
     if !ROUTED.swap(true, Ordering::AcqRel) {
         for p in [board::EMMC_CK, board::EMMC_CMD, board::EMMC_D0] {
@@ -26,12 +32,12 @@ fn emmc_up() -> Result<sdmmc::Emmc, sdmmc::Error> {
             pin.into_alternate(p.af);
         }
     }
-    sdmmc::Emmc::init()
+    Emmc::identify(sdmmc::Sdmmc1)
 }
 
 /// The one eMMC handle in this image: brought up on first use, dropped
 /// on error so the next operation re-initialises (IP reset included).
-static EMMC: LazyBlock<sdmmc::Emmc, sdmmc::Error> = LazyBlock::new(emmc_up);
+static EMMC: LazyBlock<EmmcDev, EmmcErr> = LazyBlock::new(emmc_up);
 
 static EMMC_DEVICE: dev::Device = dev::Device {
     name: "emmc0",
@@ -54,7 +60,7 @@ static RNG_DEVICE: dev::Device = dev::Device {
 
 thyra_kernel::command!("sdinfo", "identify the on-board eMMC (SDMMC1)", |_| {
     let r = EMMC.with(|mmc| {
-        let (mid, name, psn) = sdmmc::decode_cid(&mmc.cid());
+        let (mid, name, psn) = sd::decode_cid(&mmc.cid());
         let name = core::str::from_utf8(&name).unwrap_or("?");
         kprintln!(
             "eMMC \"{name}\" (manufacturer {mid:#04x}), serial {psn:#010x}, {}",
@@ -84,7 +90,7 @@ thyra_kernel::command!("sddiag", "sddiag [hz]: staged eMMC read diagnostics", |a
     let hz = args.trim().parse::<u32>().ok();
     let r = EMMC.with(|mmc| {
         if let Some(hz) = hz {
-            mmc.set_data_hz(hz);
+            mmc.host().set_data_hz(hz);
             kprintln!("data clock set to {hz} Hz");
         }
         match mmc.card_status() {
@@ -95,7 +101,7 @@ thyra_kernel::command!("sddiag", "sddiag [hz]: staged eMMC read diagnostics", |a
                 (s >> 8) & 1
             ),
         }
-        let (resp, snaps, dcount, words) = mmc.diag_read(0);
+        let (resp, snaps, dcount, words) = mmc.host().diag_read(0);
         kprintln!("CMD17 resp1 {resp:#010x}");
         for (i, s) in snaps.iter().enumerate() {
             kprintln!("  sta[{i}] {s:#010x}");
@@ -105,11 +111,11 @@ thyra_kernel::command!("sddiag", "sddiag [hz]: staged eMMC read diagnostics", |a
             Err(e) => kprintln!("post status: CMD13 failed ({e:?})"),
             Ok(s) => kprintln!("post status {s:#010x} (state {})", (s >> 9) & 0xF),
         }
-        match mmc.stop_transmission() {
+        match mmc.host().stop_transmission() {
             Err(e) => kprintln!("CMD12: {e:?}"),
             Ok(s) => kprintln!("CMD12 ok, status {s:#010x}"),
         }
-        mmc.host_data_reset();
+        mmc.host().host_data_reset();
         // Write direction: host drives DAT0. LBA far outside the demo
         // volume's 64 MiB partition, so nothing of value is at risk.
         let junk = [0xA5u8; 512];

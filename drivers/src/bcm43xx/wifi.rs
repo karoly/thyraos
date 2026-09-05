@@ -17,7 +17,7 @@
 
 use core::fmt;
 
-use thyra_hal::EthDevice;
+use thyra_hal::{EthDevice, SdHost};
 use thyra_kernel::sync::Mutex;
 use thyra_kernel::{kprintln, sched, timer};
 
@@ -25,7 +25,7 @@ use super::wlan::{
     escan_request, parse_escan_hit, Event, ScanHit, Wlan, WlanError, CH_EVENT, E_ESCAN_RESULT, WLC_UP,
 };
 use super::{build_nvram, Backplane};
-use crate::imx7::usdhc::{self, Usdhc};
+use crate::sd::sdio;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WifiError {
@@ -73,26 +73,26 @@ struct Bufs {
     rx: [u8; 2048],
 }
 
-struct State {
-    wl: Option<Wlan<'static>>,
+struct State<H: SdHost + 'static> {
+    wl: Option<Wlan<'static, H>>,
     mac: Option<[u8; 6]>,
     bufs: Bufs,
 }
 
-pub struct Wifi {
-    host: &'static Usdhc,
+pub struct Wifi<H: SdHost + 'static> {
+    host: &'static H,
     /// Route pads and clocks; runs once, before the first power-up.
     prepare: fn(),
     /// Drive WL_REG_ON.
     power: fn(bool),
     fw: &'static [u8],
     nvram_txt: &'static [u8],
-    state: Mutex<State>,
+    state: Mutex<State<H>>,
 }
 
-impl Wifi {
+impl<H: SdHost + Sync + 'static> Wifi<H> {
     pub const fn new(
-        host: &'static Usdhc,
+        host: &'static H,
         prepare: fn(),
         power: fn(bool),
         fw: &'static [u8],
@@ -141,8 +141,8 @@ impl Wifi {
         (self.power)(true);
         sched::sleep_ms(150);
 
-        at("host init", self.host.init())?;
-        let card = at("enumeration", usdhc::enumerate(self.host))?;
+        at("host init", self.host.reset().map_err(sdio::from_host))?;
+        let card = at("enumeration", sdio::enumerate(self.host))?;
         kprintln!(
             "wifi: SDIO card up: {:04x}:{:04x} (ocr {:#010x}, {} functions, rca {:#06x}, cccr rev {:#04x})",
             card.vendor, card.device, card.ocr, card.functions, card.rca, card.cccr_rev,
@@ -296,9 +296,45 @@ impl Wifi {
     }
 }
 
+/// What the IP stack and the shell need from a WiFi module, host type
+/// erased: the platform attaches one of these without naming the host.
+pub trait WifiDevice: Sync {
+    fn status(&self) -> Status;
+    fn eth_send(&self, frame: &[u8]) -> bool;
+    fn eth_recv(&self, out: &mut [u8]) -> Option<usize>;
+}
+
+impl<H: SdHost + Sync + 'static> WifiDevice for Wifi<H> {
+    fn status(&self) -> Status {
+        Wifi::status(self)
+    }
+
+    fn eth_send(&self, frame: &[u8]) -> bool {
+        let mut s = self.state.lock();
+        let State { wl, bufs, .. } = &mut *s;
+        match wl.as_mut() {
+            Some(wl) => wl.data_send(frame, &mut bufs.tx).unwrap_or(false),
+            None => false,
+        }
+    }
+
+    fn eth_recv(&self, out: &mut [u8]) -> Option<usize> {
+        let mut s = self.state.lock();
+        let State { wl, bufs, .. } = &mut *s;
+        let wl = wl.as_mut()?;
+        loop {
+            let n = wl.data_recv(out, &mut bufs.rx, |_| {}).ok().flatten()?;
+            if n >= 14 && out[12] == 0x88 && out[13] == 0x8e {
+                continue;
+            }
+            return Some(n);
+        }
+    }
+}
+
 /// The firmware logs protocol complaints to an in-RAM console; print
 /// whatever it wrote since boot.
-fn dump_fw_console(bp: &Backplane, buf: &mut [u8]) {
+fn dump_fw_console<H: SdHost>(bp: &Backplane<H>, buf: &mut [u8]) {
     let Ok(addr) = bp.console_addr() else { return };
     let Ok(n) = bp.read_console(addr, buf) else { return };
     print_fw_console(&buf[..n]);
@@ -318,28 +354,14 @@ fn print_fw_console(text: &[u8]) {
 /// Plaintext 802.3 frames over the data channel; the firmware
 /// encrypts and decrypts with the installed keys. EAPOL frames
 /// (rekeying, not handled yet) are skipped, not delivered as IP.
-pub struct WifiEth(&'static Wifi);
+pub struct WifiEth(pub &'static dyn WifiDevice);
 
 impl EthDevice for WifiEth {
     fn send(&mut self, frame: &[u8]) -> bool {
-        let mut s = self.0.state.lock();
-        let State { wl, bufs, .. } = &mut *s;
-        match wl.as_mut() {
-            Some(wl) => wl.data_send(frame, &mut bufs.tx).unwrap_or(false),
-            None => false,
-        }
+        self.0.eth_send(frame)
     }
 
     fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
-        let mut s = self.0.state.lock();
-        let State { wl, bufs, .. } = &mut *s;
-        let wl = wl.as_mut()?;
-        loop {
-            let n = wl.data_recv(out, &mut bufs.rx, |_| {}).ok().flatten()?;
-            if n >= 14 && out[12] == 0x88 && out[13] == 0x8e {
-                continue;
-            }
-            return Some(n);
-        }
+        self.0.eth_recv(out)
     }
 }

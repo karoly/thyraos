@@ -178,6 +178,58 @@ pub trait BlockDevice {
     }
 }
 
+/// Response shapes an SD, MMC or SDIO host distinguishes: none (CMD0),
+/// 48-bit with CRC (R1, R5, R6, R7), 48-bit without (R3, R4: the CRC
+/// field is all-ones by design), 48-bit with busy (R1b), 136-bit (R2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SdResponse {
+    None,
+    Short,
+    ShortNoCrc,
+    ShortBusy,
+    Long,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SdDir {
+    Read,
+    Write,
+}
+
+/// An SD, MMC or SDIO host controller: the bus mechanics under a card.
+/// Cards (eMMC, SD, SDIO functions) are written once over this; a host
+/// supplies command and data phases, its clock and its bus width, and
+/// nothing about any card's protocol. Methods take `&self`: every host
+/// here is memory-mapped and keeps its state in its registers.
+///
+/// A 136-bit response is returned in the specification's bit layout,
+/// element 0 holding bits 127..96, so a card decodes CID and CSD by
+/// spec bit numbers whatever the host's register order.
+pub trait SdHost {
+    /// The host's own error, classified for [`BlockError`].
+    type Error: BlockError + Copy + core::fmt::Debug;
+    /// Reset the host and leave it powered at the identification clock
+    /// (about 400 kHz) on a 1-bit bus, init clocks sent.
+    fn reset(&self) -> Result<(), Self::Error>;
+    /// Wait; cards need milliseconds between identification steps.
+    fn delay_ms(&self, ms: u32);
+    /// A command with no data phase; the 32-bit response (0 for none).
+    fn command(&self, idx: u8, arg: u32, resp: SdResponse) -> Result<u32, Self::Error>;
+    /// The last 136-bit response, spec layout (see above).
+    fn long_response(&self) -> [u32; 4];
+    /// A command with a data phase: `buf` moves as whole blocks of
+    /// `block_len` bytes. A host may refuse a shape it cannot do (a
+    /// single 512-byte block is the one every host handles).
+    fn transfer(&self, idx: u8, arg: u32, dir: SdDir, buf: &mut [u8], block_len: usize) -> Result<u32, Self::Error>;
+    /// The bus clock a card asked for; the host rounds down to what it has.
+    fn set_clock(&self, hz: u32);
+    /// A 4-bit bus, where the host has one (the card side is switched
+    /// separately). Hosts without one keep the default no-op.
+    fn set_bus_width(&self, four: bool) {
+        let _ = four;
+    }
+}
+
 /// "Nothing answered": the bring-up error for a probe that found no
 /// device at all (a floating bus, an empty slot). Classified as a
 /// timeout, because nothing completed.

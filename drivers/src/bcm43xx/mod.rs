@@ -9,8 +9,8 @@
 //! the vendor driver lineage (bcmdhd/brcmfmac), cross-checked against
 //! the values the chip actually answers on this board.
 //!
-//! Today this is written against the one SDIO host in the tree (the
-//! i.MX7's uSDHC); a host trait can grow when a second host exists.
+//! Written over any [`SdHost`] through the SDIO function protocol in
+//! `crate::sd::sdio`; the Pico-Pi runs it on the i.MX7's uSDHC.
 
 pub mod wifi;
 pub mod wlan;
@@ -20,7 +20,9 @@ mod tests;
 
 use core::cell::Cell;
 
-use crate::imx7::usdhc::{SdError, Usdhc};
+use thyra_hal::SdHost;
+
+use crate::sd::sdio::{self, SdioError};
 
 // CCCR (function 0) registers.
 const CCCR_IOEX: u32 = 0x02;
@@ -45,40 +47,40 @@ const ACCESS_4B: u32 = 0x8000;
 /// Chipcommon core, the first stop on every Broadcom backplane.
 pub const CHIPCOMMON: u32 = 0x1800_0000;
 
-pub struct Backplane<'a> {
-    host: &'a Usdhc,
+pub struct Backplane<'a, H: SdHost> {
+    host: &'a H,
     /// The window base currently programmed, to skip redundant moves.
     window: Cell<u32>,
 }
 
-impl<'a> Backplane<'a> {
-    pub fn new(host: &'a Usdhc) -> Self {
+impl<'a, H: SdHost> Backplane<'a, H> {
+    pub fn new(host: &'a H) -> Self {
         Self { host, window: Cell::new(u32::MAX) }
     }
 
-    pub fn host(&self) -> &Usdhc {
+    pub fn host(&self) -> &'a H {
         self.host
     }
 
     /// Enable function 1 (backplane access) and wait for the card to
     /// report it ready.
-    pub fn enable_f1(&self) -> Result<(), SdError> {
-        let ioe = self.host.io_rw_direct(0, CCCR_IOEX, None)?;
-        self.host.io_rw_direct(0, CCCR_IOEX, Some(ioe | 1 << 1))?;
+    pub fn enable_f1(&self) -> Result<(), SdioError> {
+        let ioe = sdio::io_rw_direct(self.host, 0, CCCR_IOEX, None)?;
+        sdio::io_rw_direct(self.host, 0, CCCR_IOEX, Some(ioe | 1 << 1))?;
         for _ in 0..10_000 {
-            if self.host.io_rw_direct(0, CCCR_IORX, None)? & 1 << 1 != 0 {
+            if sdio::io_rw_direct(self.host, 0, CCCR_IORX, None)? & 1 << 1 != 0 {
                 return Ok(());
             }
         }
-        Err(SdError::NotReady)
+        Err(SdioError::NotReady)
     }
 
     /// 4-bit bus and full clock, card side (CCCR) and host together.
-    pub fn full_speed(&self) -> Result<(), SdError> {
-        let bic = self.host.io_rw_direct(0, CCCR_BIC, None)?;
-        self.host.io_rw_direct(0, CCCR_BIC, Some(bic & !0x3 | 0x2))?;
-        self.host.bus_width_4();
-        self.host.clock_full_speed();
+    pub fn full_speed(&self) -> Result<(), SdioError> {
+        let bic = sdio::io_rw_direct(self.host, 0, CCCR_BIC, None)?;
+        sdio::io_rw_direct(self.host, 0, CCCR_BIC, Some(bic & !0x3 | 0x2))?;
+        self.host.set_bus_width(true);
+        self.host.set_clock(25_000_000);
         Ok(())
     }
 
@@ -86,59 +88,56 @@ impl<'a> Backplane<'a> {
     /// backplane register access needs, and wait until it is granted.
     /// The write is the vendor driver's init value: request ALP and
     /// take manual charge of the clock request line.
-    pub fn request_alp(&self) -> Result<(), SdError> {
-        self.host
-            .io_rw_direct(1, F1_CHIPCLKCSR, Some(FORCE_HW_CLKREQ_OFF | ALP_AVAIL_REQ))?;
+    pub fn request_alp(&self) -> Result<(), SdioError> {
+        sdio::io_rw_direct(self.host, 1, F1_CHIPCLKCSR, Some(FORCE_HW_CLKREQ_OFF | ALP_AVAIL_REQ))?;
         for _ in 0..50_000 {
-            if self.host.io_rw_direct(1, F1_CHIPCLKCSR, None)? & ALP_AVAIL != 0 {
+            if sdio::io_rw_direct(self.host, 1, F1_CHIPCLKCSR, None)? & ALP_AVAIL != 0 {
                 return Ok(());
             }
         }
-        Err(SdError::NotReady)
+        Err(SdioError::NotReady)
     }
 
     /// Program a function's transfer block size in its FBR, verified
     /// by readback (a silently ignored write turns every block-mode
     /// CMD53 into an out-of-range rejection later).
-    pub fn set_block_size(&self, func: u32, size: u16) -> Result<(), SdError> {
+    pub fn set_block_size(&self, func: u32, size: u16) -> Result<(), SdioError> {
         let fbr = 0x100 * func + 0x10;
-        self.host.io_rw_direct(0, fbr, Some(size as u8))?;
-        self.host.io_rw_direct(0, fbr + 1, Some((size >> 8) as u8))?;
-        let lo = self.host.io_rw_direct(0, fbr, None)? as u16;
-        let hi = self.host.io_rw_direct(0, fbr + 1, None)? as u16;
+        sdio::io_rw_direct(self.host, 0, fbr, Some(size as u8))?;
+        sdio::io_rw_direct(self.host, 0, fbr + 1, Some((size >> 8) as u8))?;
+        let lo = sdio::io_rw_direct(self.host, 0, fbr, None)? as u16;
+        let hi = sdio::io_rw_direct(self.host, 0, fbr + 1, None)? as u16;
         if hi << 8 | lo != size {
-            return Err(SdError::Signal);
+            return Err(SdioError::Host(thyra_hal::BusError::Bus));
         }
         Ok(())
     }
 
-    fn set_window(&self, addr: u32) -> Result<(), SdError> {
+    fn set_window(&self, addr: u32) -> Result<(), SdioError> {
         let base = addr & !(WINDOW - 1);
         if self.window.get() == base {
             return Ok(());
         }
-        self.host.io_rw_direct(1, F1_SBADDRLOW, Some((base >> 8) as u8))?;
-        self.host.io_rw_direct(1, F1_SBADDRMID, Some((base >> 16) as u8))?;
-        self.host.io_rw_direct(1, F1_SBADDRHIGH, Some((base >> 24) as u8))?;
+        sdio::io_rw_direct(self.host, 1, F1_SBADDRLOW, Some((base >> 8) as u8))?;
+        sdio::io_rw_direct(self.host, 1, F1_SBADDRMID, Some((base >> 16) as u8))?;
+        sdio::io_rw_direct(self.host, 1, F1_SBADDRHIGH, Some((base >> 24) as u8))?;
         self.window.set(base);
         Ok(())
     }
 
     /// One 32-bit backplane register read at absolute address `addr`.
-    pub fn read32(&self, addr: u32) -> Result<u32, SdError> {
+    pub fn read32(&self, addr: u32) -> Result<u32, SdioError> {
         self.set_window(addr)?;
         let mut b = [0u8; 4];
-        self.host
-            .io_rw_extended(1, (addr & (WINDOW - 1)) | ACCESS_4B, &mut b, false)?;
+        sdio::io_rw_extended(self.host, 1, (addr & (WINDOW - 1)) | ACCESS_4B, &mut b, false)?;
         Ok(u32::from_le_bytes(b))
     }
 
     /// One 32-bit backplane register write.
-    pub fn write32(&self, addr: u32, v: u32) -> Result<(), SdError> {
+    pub fn write32(&self, addr: u32, v: u32) -> Result<(), SdioError> {
         self.set_window(addr)?;
         let mut b = v.to_le_bytes();
-        self.host
-            .io_rw_extended(1, (addr & (WINDOW - 1)) | ACCESS_4B, &mut b, true)
+        sdio::io_rw_extended(self.host, 1, (addr & (WINDOW - 1)) | ACCESS_4B, &mut b, true)
     }
 
     /// Bulk data into the backplane (firmware download): the window
@@ -146,7 +145,7 @@ impl<'a> Backplane<'a> {
     /// chunks: this chip rejects our block-mode writes on F1 (R5
     /// out-of-range), and the vendor lineage also moves F1 data in
     /// byte mode, so match it.
-    pub fn write_bulk(&self, mut addr: u32, data: &[u8], scratch: &mut [u8]) -> Result<(), SdError> {
+    pub fn write_bulk(&self, mut addr: u32, data: &[u8], scratch: &mut [u8]) -> Result<(), SdioError> {
         let mut off = 0;
         while off < data.len() {
             let in_window = (WINDOW - (addr & (WINDOW - 1))) as usize;
@@ -155,7 +154,7 @@ impl<'a> Backplane<'a> {
             self.set_window(addr)?;
             scratch[..padded].fill(0);
             scratch[..n].copy_from_slice(&data[off..off + n]);
-            self.host.io_rw_extended(
+            sdio::io_rw_extended(self.host, 
                 1,
                 (addr & (WINDOW - 1)) | ACCESS_4B,
                 &mut scratch[..padded],
@@ -168,14 +167,14 @@ impl<'a> Backplane<'a> {
     }
 
     /// The chipcommon identity word: (chip id, chip revision).
-    pub fn chip_id(&self) -> Result<(u16, u8), SdError> {
+    pub fn chip_id(&self) -> Result<(u16, u8), SdioError> {
         let v = self.read32(CHIPCOMMON)?;
         Ok((v as u16, (v >> 16 & 0xf) as u8))
     }
 
     /// Bulk data OUT of the backplane (RAM readback, console dump).
     /// Same byte-mode chunking as [`Backplane::write_bulk`].
-    pub fn read_bulk(&self, mut addr: u32, out: &mut [u8]) -> Result<(), SdError> {
+    pub fn read_bulk(&self, mut addr: u32, out: &mut [u8]) -> Result<(), SdioError> {
         let mut off = 0;
         while off < out.len() {
             let in_window = (WINDOW - (addr & (WINDOW - 1))) as usize;
@@ -183,7 +182,7 @@ impl<'a> Backplane<'a> {
             let padded = (n + 3) & !3;
             self.set_window(addr)?;
             let mut tmp = [0u8; 64];
-            self.host.io_rw_extended(
+            sdio::io_rw_extended(self.host, 
                 1,
                 (addr & (WINDOW - 1)) | ACCESS_4B,
                 &mut tmp[..padded],
@@ -199,19 +198,19 @@ impl<'a> Backplane<'a> {
     /// Ask for the fast (HT) clock, which firmware download prefers.
     /// Bounded: at the full bus clock the poll below spans about a
     /// second, far beyond the PMU's worst case.
-    pub fn request_ht(&self) -> Result<(), SdError> {
-        self.host.io_rw_direct(1, F1_CHIPCLKCSR, Some(HT_AVAIL_REQ))?;
+    pub fn request_ht(&self) -> Result<(), SdioError> {
+        sdio::io_rw_direct(self.host, 1, F1_CHIPCLKCSR, Some(HT_AVAIL_REQ))?;
         for _ in 0..200_000 {
-            if self.host.io_rw_direct(1, F1_CHIPCLKCSR, None)? & HT_AVAIL != 0 {
+            if sdio::io_rw_direct(self.host, 1, F1_CHIPCLKCSR, None)? & HT_AVAIL != 0 {
                 return Ok(());
             }
         }
-        Err(SdError::NotReady)
+        Err(SdioError::NotReady)
     }
 
     // ---- AI (ARM DMP) core control -------------------------------------
 
-    fn core_disable(&self, wrap: u32, prereset: u32, reset: u32) -> Result<(), SdError> {
+    fn core_disable(&self, wrap: u32, prereset: u32, reset: u32) -> Result<(), SdioError> {
         if self.read32(wrap + AI_RESETCTRL)? & AI_RESET == 0 {
             self.write32(wrap + AI_IOCTRL, prereset | AI_FGC | AI_CLK)?;
             self.read32(wrap + AI_IOCTRL)?;
@@ -224,7 +223,7 @@ impl<'a> Backplane<'a> {
 
     /// The brcmfmac AI reset dance: disable with `prereset`, hold
     /// `reset` through the reset release, run with `postreset`.
-    pub fn core_reset(&self, wrap: u32, prereset: u32, reset: u32, postreset: u32) -> Result<(), SdError> {
+    pub fn core_reset(&self, wrap: u32, prereset: u32, reset: u32, postreset: u32) -> Result<(), SdioError> {
         self.core_disable(wrap, prereset, reset)?;
         for _ in 0..50 {
             if self.read32(wrap + AI_RESETCTRL)? & AI_RESET == 0 {
@@ -240,7 +239,7 @@ impl<'a> Backplane<'a> {
     /// Walk the EROM (its address sits in chipcommon +0xfc) and record
     /// the register base and wrapper of the cores the WiFi bring-up
     /// touches.
-    pub fn discover_cores(&self) -> Result<Cores, SdError> {
+    pub fn discover_cores(&self) -> Result<Cores, SdioError> {
         let mut cores = Cores::default();
         let erom = self.read32(CHIPCOMMON + 0xfc)?;
         let mut p = erom;
@@ -300,7 +299,7 @@ impl<'a> Backplane<'a> {
             }
         }
         if cores.arm == 0 || cores.arm_wrap == 0 || cores.sdiod == 0 {
-            return Err(SdError::NoTuple);
+            return Err(SdioError::NoTuple);
         }
         Ok(cores)
     }
@@ -314,8 +313,8 @@ impl<'a> Backplane<'a> {
         fw: &[u8],
         nvram: &[u8],
         scratch: &mut [u8],
-    ) -> Result<(), SdError> {
-        let stage = |s: &str, e: SdError| {
+    ) -> Result<(), SdioError> {
+        let stage = |s: &str, e: SdioError| {
             thyra_kernel::kprintln!("wifi: stage '{s}' failed: {e:?}");
             e
         };
@@ -323,7 +322,7 @@ impl<'a> Backplane<'a> {
         // write path against chip RAM before touching core control.
         self.write32(RAMBASE, 0x5a5a_a5a5).map_err(|e| stage("ram write", e))?;
         if self.read32(RAMBASE).map_err(|e| stage("ram readback", e))? != 0x5a5a_a5a5 {
-            return Err(stage("ram verify", SdError::Signal));
+            return Err(stage("ram verify", SdioError::Host(thyra_hal::BusError::Bus)));
         }
 
         // Halt the CPU (comes out of reset halted), quiet the radio core.
@@ -344,7 +343,7 @@ impl<'a> Backplane<'a> {
         let mut probe = [0u8; 8];
         self.read_bulk(RAMBASE, &mut probe)?;
         if probe != fw[..8] {
-            return Err(SdError::Signal);
+            return Err(SdioError::Host(thyra_hal::BusError::Bus));
         }
 
         // Clear the SDIO device core's interrupt status, park the
@@ -362,10 +361,10 @@ impl<'a> Backplane<'a> {
     /// Locate the firmware's shared area (its pointer replaces the
     /// NVRAM token at the last word of RAM once the firmware runs) and
     /// return `console_addr` out of it.
-    pub fn console_addr(&self) -> Result<u32, SdError> {
+    pub fn console_addr(&self) -> Result<u32, SdioError> {
         let shared_ptr = self.read32(RAMBASE + RAMSIZE - 4)?;
         if shared_ptr == 0 || shared_ptr & 3 != 0 || shared_ptr < RAMBASE || shared_ptr >= RAMBASE + RAMSIZE {
-            return Err(SdError::NotReady);
+            return Err(SdioError::NotReady);
         }
         let mut sh = [0u8; 24];
         self.read_bulk(shared_ptr, &mut sh)?;
@@ -375,14 +374,14 @@ impl<'a> Backplane<'a> {
     /// Dump the firmware's in-RAM console ring into `out`; returns how
     /// many bytes are valid. The layout is the vendor lineage's
     /// rte_console: two vcons words, then {buf, buf_size, idx}.
-    pub fn read_console(&self, console: u32, out: &mut [u8]) -> Result<usize, SdError> {
+    pub fn read_console(&self, console: u32, out: &mut [u8]) -> Result<usize, SdioError> {
         let mut log = [0u8; 12];
         self.read_bulk(console + 8, &mut log)?;
         let buf = u32::from_le_bytes(log[0..4].try_into().unwrap());
         let size = u32::from_le_bytes(log[4..8].try_into().unwrap());
         let idx = u32::from_le_bytes(log[8..12].try_into().unwrap());
         if buf == 0 || size == 0 || size > 0x1_0000 || idx > size {
-            return Err(SdError::NotReady);
+            return Err(SdioError::NotReady);
         }
         let n = (idx as usize).min(out.len());
         self.read_bulk(buf, &mut out[..n])?;

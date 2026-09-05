@@ -2,7 +2,9 @@
 //! blob, the escan request, and the two parsers the scan path relies on.
 
 use super::wlan::{escan_request, parse_escan_hit, Event};
-use super::build_nvram;
+use super::{build_nvram, Backplane};
+use crate::sd::scripted::ScriptedHost;
+use std::vec::Vec;
 
 #[test]
 fn nvram_drops_comments_terminates_pads_and_closes_with_the_length_token() {
@@ -78,4 +80,49 @@ fn a_scan_hit_yields_ssid_and_bssid_from_the_fixed_offsets() {
 
     data[10..12].copy_from_slice(&0u16.to_le_bytes());
     assert!(parse_escan_hit(&data).is_none(), "an empty result carries no BSS");
+}
+
+/// CMD52 arguments as (write, function, address, value).
+fn cmd52(arg: u32) -> (bool, u32, u32, u8) {
+    (arg >> 31 != 0, arg >> 28 & 0x7, arg >> 9 & 0x1_ffff, arg as u8)
+}
+
+#[test]
+fn the_backplane_moves_its_window_only_when_the_base_changes() {
+    let host = ScriptedHost::new(|_, _, _| Ok(0));
+    let bp = Backplane::new(&host);
+    bp.read32(0x1800_0000).expect("read");
+    bp.read32(0x1800_0004).expect("read in the same window");
+    bp.read32(0x1800_8000).expect("read in the next window");
+    let window_writes: Vec<u32> = host
+        .args_of(52)
+        .into_iter()
+        .filter(|a| matches!(cmd52(*a), (true, 1, 0x1000a..=0x1000c, _)))
+        .collect();
+    assert_eq!(window_writes.len(), 6, "three window registers, written twice");
+    let reads = host.transfers.borrow();
+    assert_eq!(reads.len(), 3);
+    for (idx, arg, _, len, _) in reads.iter() {
+        assert_eq!(*idx, 53);
+        assert_eq!(*len, 4);
+        assert!(arg >> 9 & 0x8000 != 0, "the 4-byte access flag rides in the address");
+    }
+}
+
+#[test]
+fn a_block_size_that_does_not_read_back_is_an_error() {
+    // The card ignores the write: every FBR byte reads as zero.
+    let host = ScriptedHost::new(|_, _, _| Ok(0));
+    let bp = Backplane::new(&host);
+    assert!(bp.set_block_size(2, 512).is_err());
+    let ok_host = ScriptedHost::new(|idx, arg, _| {
+        if idx == 52 {
+            let (write, _, addr, _) = cmd52(arg);
+            if !write {
+                return Ok(if addr == 0x210 { 0x00 } else { 0x02 }); // 512 = 0x0200
+            }
+        }
+        Ok(0)
+    });
+    assert!(Backplane::new(&ok_host).set_block_size(2, 512).is_ok());
 }

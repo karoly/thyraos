@@ -76,6 +76,12 @@ The one description of a board's wiring, compiled into constants and a
 device tree blob. It says what hardware exists.
 _Avoid_: dts, board config, pin map
 
+**SD host**:
+The bus controller under an eMMC, SD card or SDIO function: command and
+data phases, clock and bus width. The card protocols are written once
+above it.
+_Avoid_: SD controller (ambiguous with the card), SDIO driver
+
 **Device registry**:
 The list of devices that actually came up in a running image, by class
 and name. It says what is running, and subsystems ask it for a class,

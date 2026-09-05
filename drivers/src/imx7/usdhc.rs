@@ -10,13 +10,14 @@
 //! PIO at 25 MHz handles in well under a second. DMA can join when a
 //! throughput number demands it.
 //!
-//! The card side implements just enough of the SDIO spec to enumerate
-//! a function and move bytes: CMD5 (IO_SEND_OP_COND), CMD3/CMD7
-//! (address and select), CMD52 (IO_RW_DIRECT) and byte-mode CMD53
-//! (IO_RW_EXTENDED). Verified against the SD Physical/SDIO simplified
-//! specifications and the i.MX7D reference manual register tables.
+//! The card side (SDIO enumeration, CMD52, CMD53) lives in
+//! `crate::sd::sdio` over the [`SdHost`] this file implements. Verified
+//! against the SD Physical/SDIO simplified specifications and the
+//! i.MX7D reference manual register tables.
 
 use core::ptr::{read_volatile, write_volatile};
+
+use thyra_hal::{SdDir, SdHost, SdResponse};
 
 // Register offsets (RM 10.3.7).
 const BLK_ATT: usize = 0x04;
@@ -62,23 +63,28 @@ pub enum SdError {
     /// Response or data arrived broken (CRC, end bit, index).
     Signal,
     DataTimeout,
-    /// The card's R5 flags reported an error.
-    CardStatus(u8),
-    /// Enumeration gave up (OCR never signalled ready).
-    NotReady,
-    /// The CIS did not yield the tuple asked for.
-    NoTuple,
+}
+
+/// Only the two timeouts are "never completed".
+impl thyra_hal::BlockError for SdError {
+    fn is_timeout(&self) -> bool {
+        matches!(self, SdError::CmdTimeout | SdError::DataTimeout)
+    }
 }
 
 /// Response shapes the uSDHC distinguishes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rsp {
+    /// No response (CMD0).
+    None,
     /// 48-bit with CRC and index check (R1, R5, R6).
     Checked,
     /// 48-bit, CRC and index ignored (R4: its CRC field is all-ones).
     Loose,
     /// 48-bit with busy (R1b).
     CheckedBusy,
+    /// 136-bit (R2), CRC checked.
+    Long,
 }
 
 /// One CMD53 data phase: `buf` split into `block_len`-byte blocks
@@ -154,17 +160,6 @@ impl Usdhc {
         let _ = self.spin(PRES_STATE, SDSTB, true, 1_000_000);
     }
 
-    /// Full-speed operation once the card is enumerated: 24.5 MHz
-    /// (196.36 MHz / 8), safely inside every card's 25 MHz.
-    pub fn clock_full_speed(&self) {
-        self.set_clock(0x02, 1);
-    }
-
-    /// 4-bit bus (the card side is switched via CCCR separately).
-    pub fn bus_width_4(&self) {
-        self.w(PROT_CTRL, (self.r(PROT_CTRL) & !(0x3 << 1)) | 0x1 << 1);
-    }
-
     fn command(&self, index: u32, arg: u32, rsp: Rsp, data: Option<Xfer>) -> Result<u32, SdError> {
         self.spin(PRES_STATE, CIHB | CDIHB, false, 1_000_000)?;
         self.w(INT_STATUS, 0xffff_ffff);
@@ -172,9 +167,11 @@ impl Usdhc {
 
         let mut xfr = index << 24;
         xfr |= match rsp {
+            Rsp::None => 0,
             Rsp::Loose => 0x2 << 16,
             Rsp::Checked => 0x2 << 16 | 1 << 19 | 1 << 20,
             Rsp::CheckedBusy => 0x3 << 16 | 1 << 19 | 1 << 20,
+            Rsp::Long => 0x1 << 16 | 1 << 19,
         };
         if let Some(x) = &data {
             let blk = x.block_len as u32;
@@ -256,143 +253,58 @@ impl Usdhc {
         self.w(SYS_CTRL, self.r(SYS_CTRL) | 1 << 25 | 1 << 26); // RSTC | RSTD
         let _ = self.spin(SYS_CTRL, 1 << 25 | 1 << 26, false, 1_000_000);
     }
-
-    // ---- SDIO protocol ------------------------------------------------
-
-    /// CMD52: one byte, `write` stores `val`. R5 flags are checked.
-    pub fn io_rw_direct(&self, func: u32, addr: u32, write: Option<u8>) -> Result<u8, SdError> {
-        let mut arg = func << 28 | (addr & 0x1_ffff) << 9;
-        if let Some(v) = write {
-            arg |= 1 << 31 | v as u32;
-        }
-        let r5 = self.command(52, arg, Rsp::Checked, None)?;
-        let flags = (r5 >> 8) as u8;
-        // Error flags: COM_CRC, ILLEGAL_CMD, general ERROR, FUNC/RFU.
-        if flags & 0xcb != 0 {
-            return Err(SdError::CardStatus(flags));
-        }
-        Ok(r5 as u8)
-    }
-
-    /// CMD53 in byte mode, `buf.len()` bytes (multiple of 4, at most
-    /// 512), incrementing address.
-    pub fn io_rw_extended(
-        &self,
-        func: u32,
-        addr: u32,
-        buf: &mut [u8],
-        write: bool,
-    ) -> Result<(), SdError> {
-        debug_assert!(buf.len() % 4 == 0 && buf.len() <= 512);
-        let count = buf.len() as u32 & 0x1ff; // 512 encodes as 0
-        let block_len = buf.len();
-        self.cmd53(func, addr, buf, write, count, block_len)
-    }
-
-    /// CMD53 in block mode: `buf` is a whole number of `block_len`
-    /// blocks (the card side must have that block size programmed in
-    /// its FBR), incrementing address.
-    pub fn io_rw_blocks(
-        &self,
-        func: u32,
-        addr: u32,
-        buf: &mut [u8],
-        write: bool,
-        block_len: usize,
-    ) -> Result<(), SdError> {
-        debug_assert!(block_len % 4 == 0 && block_len <= 512 && buf.len() % block_len == 0);
-        let count = (buf.len() / block_len) as u32;
-        self.cmd53(func, addr, buf, write, 1 << 27 | count, block_len)
-    }
-
-    fn cmd53(
-        &self,
-        func: u32,
-        addr: u32,
-        buf: &mut [u8],
-        write: bool,
-        count_field: u32,
-        block_len: usize,
-    ) -> Result<(), SdError> {
-        let mut arg = func << 28 | 1 << 26 | (addr & 0x1_ffff) << 9 | (count_field & 0x0800_01ff);
-        if write {
-            arg |= 1 << 31;
-        }
-        let read = !write;
-        let r5 = self.command(53, arg, Rsp::Checked, Some(Xfer { read, buf, block_len }))?;
-        let flags = (r5 >> 8) as u8;
-        if flags & 0xcb != 0 {
-            return Err(SdError::CardStatus(flags));
-        }
-        Ok(())
-    }
 }
 
-/// What SDIO enumeration learned about the card.
-pub struct SdioCard {
-    pub ocr: u32,
-    pub functions: u32,
-    pub rca: u16,
-    pub cccr_rev: u8,
-    pub vendor: u16,
-    pub device: u16,
-}
+impl SdHost for Usdhc {
+    type Error = SdError;
 
-/// Bring an SDIO card from powered to selected and identified:
-/// CMD5 handshake, CMD3 address, CMD7 select, then CCCR and the
-/// manufacturer tuple out of the CIS.
-pub fn enumerate(host: &Usdhc) -> Result<SdioCard, SdError> {
-    // Probe the OCR, then accept it back until the card reports ready.
-    // A fresh-out-of-reset card typically answers ready immediately.
-    let ocr = host.command(5, 0, Rsp::Loose, None)?;
-    let mut ready = ocr;
-    let mut rounds = 100;
-    while ready & 1 << 31 == 0 {
-        rounds -= 1;
-        if rounds == 0 {
-            return Err(SdError::NotReady);
-        }
-        ready = host.command(5, ocr & 0x00ff_8000, Rsp::Loose, None)?;
-    }
-    let functions = ready >> 28 & 0x7;
-
-    let r6 = host.command(3, 0, Rsp::Checked, None)?;
-    let rca = (r6 >> 16) as u16;
-    host.command(7, (rca as u32) << 16, Rsp::CheckedBusy, None)?;
-
-    let cccr_rev = host.io_rw_direct(0, 0x00, None)?;
-    // CIS pointer, little-endian 24 bits at CCCR 0x09..0x0b.
-    let mut cis = 0u32;
-    for (i, off) in [0x09u32, 0x0a, 0x0b].iter().enumerate() {
-        cis |= (host.io_rw_direct(0, *off, None)? as u32) << (8 * i);
+    fn reset(&self) -> Result<(), SdError> {
+        self.init()
     }
 
-    // Walk the tuple chain for CISTPL_MANFID (0x20).
-    let mut p = cis;
-    for _ in 0..64 {
-        let code = host.io_rw_direct(0, p, None)?;
-        if code == 0xff {
-            break;
-        }
-        let link = host.io_rw_direct(0, p + 1, None)?;
-        if code == 0x20 && link >= 4 {
-            let mut b = [0u8; 4];
-            for (i, s) in b.iter_mut().enumerate() {
-                *s = host.io_rw_direct(0, p + 2 + i as u32, None)?;
-            }
-            return Ok(SdioCard {
-                ocr: ready,
-                functions,
-                rca,
-                cccr_rev,
-                vendor: u16::from_le_bytes([b[0], b[1]]),
-                device: u16::from_le_bytes([b[2], b[3]]),
-            });
-        }
-        if link == 0xff {
-            break;
-        }
-        p += 2 + link as u32;
+    fn delay_ms(&self, ms: u32) {
+        thyra_kernel::sched::sleep_ms(ms);
     }
-    Err(SdError::NoTuple)
+
+    fn command(&self, idx: u8, arg: u32, resp: SdResponse) -> Result<u32, SdError> {
+        let rsp = match resp {
+            SdResponse::None => Rsp::None,
+            SdResponse::Short => Rsp::Checked,
+            SdResponse::ShortNoCrc => Rsp::Loose,
+            SdResponse::ShortBusy => Rsp::CheckedBusy,
+            SdResponse::Long => Rsp::Long,
+        };
+        self.command(idx as u32, arg, rsp, None)
+    }
+
+    /// CMD_RSP0..3 hold bits [127:8] SDHCI-style; shift into spec layout.
+    fn long_response(&self) -> [u32; 4] {
+        let full = ((self.r(CMD_RSP0 + 12) as u128) << 96
+            | (self.r(CMD_RSP0 + 8) as u128) << 64
+            | (self.r(CMD_RSP0 + 4) as u128) << 32
+            | self.r(CMD_RSP0) as u128)
+            << 8;
+        [(full >> 96) as u32, (full >> 64) as u32, (full >> 32) as u32, full as u32]
+    }
+
+    fn transfer(&self, idx: u8, arg: u32, dir: SdDir, buf: &mut [u8], block_len: usize) -> Result<u32, SdError> {
+        let read = dir == SdDir::Read;
+        self.command(idx as u32, arg, Rsp::Checked, Some(Xfer { read, buf, block_len }))
+    }
+
+    /// Two rates: the identification clock, or 24.5 MHz (196.36 MHz /
+    /// 8), safely inside every card's 25 MHz.
+    fn set_clock(&self, hz: u32) {
+        if hz >= 20_000_000 {
+            self.set_clock(0x02, 1);
+        } else {
+            self.set_clock(0x80, 1);
+        }
+    }
+
+    /// 4-bit bus (the card side is switched via CCCR separately).
+    fn set_bus_width(&self, four: bool) {
+        let dtw = if four { 0x1 } else { 0x0 };
+        self.w(PROT_CTRL, (self.r(PROT_CTRL) & !(0x3 << 1)) | dtw << 1);
+    }
 }

@@ -10,6 +10,7 @@
 //! here too and go through the registry's own handles.
 
 use board_current as board;
+use thyra_drivers::sd::{CardError, SdCard};
 use thyra_drivers::spinor::{self, BlockNor, SpiNor};
 use thyra_drivers::xmc4::usic_spi::UsicSpi;
 use thyra_drivers::xmc4::{gpio, sdmmc};
@@ -19,19 +20,23 @@ use thyra_kernel::kprintln;
 
 // ---- microSD slot ----------------------------------------------------------
 
-fn sd_up() -> Result<sdmmc::SdCard, sdmmc::Error> {
+/// The microSD: the card protocol from `thyra_drivers::sd` over this
+/// board's SDHCI host.
+type SdDev = SdCard<sdmmc::Sdmmc>;
+type SdErr = CardError<sdmmc::Error>;
+
+fn sd_up() -> Result<SdDev, SdErr> {
     for p in board::SD_PINS {
         gpio::Pin::from_ref(p).hardware_control();
     }
-    sdmmc::SdCard::init()
+    SdCard::identify(sdmmc::Sdmmc)
 }
 
 /// Write policy comes from the board tree (`thyra,read-only` on the
 /// sdmmc node): this board declares the slot read-only, since the card
 /// in it is the user's own. The handle refuses writes with Nack, which
 /// the shell reports as "device is read-only".
-static SD: LazyBlock<sdmmc::SdCard, sdmmc::Error> =
-    LazyBlock::with_policy(sd_up, board::SDMMC_READ_ONLY);
+static SD: LazyBlock<SdDev, SdErr> = LazyBlock::with_policy(sd_up, board::SDMMC_READ_ONLY);
 
 static SD_DEVICE: dev::Device = dev::Device {
     name: "sd0",

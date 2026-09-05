@@ -215,37 +215,29 @@ mod link {
 #[cfg(feature = "wifi-bcm43xx")]
 mod link {
     use core::cell::UnsafeCell;
-    use core::sync::atomic::{AtomicUsize, Ordering};
-    use thyra_drivers::bcm43xx::wifi::{Wifi, WifiEth};
+    use thyra_drivers::bcm43xx::wifi::{WifiDevice, WifiEth};
+    use thyra_kernel::sync::Mutex;
 
     pub type Dev = WifiEth;
 
-    /// The image's WiFi module, once attached. A plain address: the
-    /// module is a static, and `fn` hooks cannot carry a reference.
-    static WIFI: AtomicUsize = AtomicUsize::new(0);
+    /// The image's WiFi module, once attached; host type erased, so
+    /// this crate never names an SD controller.
+    static WIFI: Mutex<Option<&'static dyn WifiDevice>> = Mutex::new(None);
 
     /// Hand the IP stack the board's WiFi module. Called once at boot;
     /// `net` then runs on it after `wifi join`.
-    pub fn attach(w: &'static Wifi) {
-        WIFI.store(w as *const Wifi as usize, Ordering::Release);
-    }
-
-    fn attached() -> Option<&'static Wifi> {
-        match WIFI.load(Ordering::Acquire) {
-            0 => None,
-            // SAFETY: stored by `attach` from a `&'static Wifi`.
-            p => Some(unsafe { &*(p as *const Wifi) }),
-        }
+    pub fn attach(w: &'static dyn WifiDevice) {
+        *WIFI.lock() = Some(w);
     }
 
     /// The link is up once the module has joined and holds keys.
     pub fn up() -> Result<(Dev, [u8; 6]), &'static str> {
-        let w = attached().ok_or("no WiFi module attached to this image")?;
+        let w = (*WIFI.lock()).ok_or("no WiFi module attached to this image")?;
         let s = w.status();
         if !s.joined {
             return Err("WiFi not joined (run `wifi join <ssid> <passphrase>`)");
         }
-        Ok((w.eth(), s.mac))
+        Ok((WifiEth(w), s.mac))
     }
 
     struct Scratch<T>(UnsafeCell<T>);

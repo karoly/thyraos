@@ -267,7 +267,8 @@ fn wifi_power(on: bool) {
 
 /// The module as one device. Attached to the platform's IP stack at
 /// boot; `net` runs on it after `wifi join`.
-static WIFI: thyra_drivers::bcm43xx::wifi::Wifi = thyra_drivers::bcm43xx::wifi::Wifi::new(
+static WIFI: thyra_drivers::bcm43xx::wifi::Wifi<thyra_drivers::imx7::usdhc::Usdhc> =
+    thyra_drivers::bcm43xx::wifi::Wifi::new(
     &WIFI_HOST,
     wifi_route_pads_and_clocks,
     wifi_power,
