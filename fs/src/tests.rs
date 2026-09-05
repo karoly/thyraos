@@ -181,6 +181,31 @@ fn mkdir_rmdir() {
 }
 
 #[test]
+fn write_all_roundtrips_through_a_remount() {
+    let mut v = fresh_volume();
+    let data = pattern(5000);
+    assert_eq!(v.write_all("/blob.bin", &data).unwrap(), 5000);
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/blob.bin"), data);
+}
+
+#[test]
+fn copy_between_two_volumes_streams_the_whole_file() {
+    let mut a = fresh_volume();
+    let mut b = fresh_volume();
+    let data = pattern(3 * 4096 + 77); // several clusters and a ragged tail
+    put(&mut a, "/src.bin", &data);
+    assert_eq!(b.copy_from(&mut a, "/src.bin", "/dst.bin").unwrap(), data.len() as u32);
+    let mut b = remount(b);
+    assert_eq!(read_all(&mut b, "/dst.bin"), data);
+    assert_eq!(read_all(&mut a, "/src.bin"), data, "the source is untouched");
+    assert!(matches!(
+        b.copy_from(&mut a, "/missing", "/x").unwrap_err(),
+        FsError::NotFound
+    ));
+}
+
+#[test]
 fn copy_within_volume() {
     let mut v = fresh_volume();
     let data = pattern(7000);

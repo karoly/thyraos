@@ -1,2 +1,9 @@
 [alias]
 xtask = "run -q -p xtask --"
+
+# The platform crate embeds the two cross-built apps under /rom. xtask
+# sets these to the real images when it builds a target; a host build
+# (cargo test, rust-analyzer) gets an empty file and an empty /rom.
+[env]
+THYRA_TAPP = { value = "platform/empty.tapp", relative = true }
+THYRA_TAPP_TOP = { value = "platform/empty.tapp", relative = true }

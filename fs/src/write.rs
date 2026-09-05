@@ -695,6 +695,37 @@ impl<D: BlockDevice> Volume<D> {
         w.finish(self)
     }
 
+    /// Create `path` holding exactly `data`; returns the byte count.
+    pub fn write_all(&mut self, path: &str, data: &[u8]) -> Result<u32, FsError> {
+        let mut w = self.create(path)?;
+        w.write(self, data)?;
+        w.finish(self)
+    }
+
+    /// Copy `from` on `src` into `to` on this volume, streaming sector
+    /// by sector, so two volumes on two devices never need a buffer
+    /// the size of the file between them.
+    pub fn copy_from<S: BlockDevice>(
+        &mut self,
+        src: &mut Volume<S>,
+        from: &str,
+        to: &str,
+    ) -> Result<u32, FsError> {
+        let mut w = self.create(to)?;
+        let mut werr = None;
+        src.read_with(from, |chunk| match w.write(self, chunk) {
+            Ok(()) => true,
+            Err(e) => {
+                werr = Some(e);
+                false
+            }
+        })?;
+        if let Some(e) = werr {
+            return Err(e);
+        }
+        w.finish(self)
+    }
+
     /// Data clusters in the volume (each [`Volume::cluster_bytes`]).
     pub fn total_data_clusters(&self) -> u32 {
         self.total_clusters

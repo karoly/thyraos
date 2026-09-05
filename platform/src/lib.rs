@@ -18,7 +18,14 @@ use thyra_kernel::prelude::*;
 
 pub mod comm;
 mod amp;
+pub mod mounts;
 pub use amp::{ctl_ask, probe_peer};
+pub use mounts::{mounts, with_volume, RegistryDisk};
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests;
 
 /// Referencing any symbol of this crate pulls its whole object (one
 /// codegen unit), so its command! and #[task] registrations link. An
@@ -182,6 +189,9 @@ fn print_prop(data: &[u8]) {
 // mkfs additionally bakes it into the FAT volume so `run` can load it
 // from disk, the full story.
 
+// xtask points these at the cross-built apps for an image; a host
+// build (`cargo test`, rust-analyzer) gets the empty stand-in from
+// `.cargo/config.toml` and serves an empty `/rom`.
 static HELLO_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
 static TOP_TAPP: &[u8] = include_bytes!(env!("THYRA_TAPP_TOP"));
 
@@ -217,31 +227,12 @@ fn exec_fallback(line: &str) -> bool {
     let explicit = word.contains('/');
     let Some(resolved) = resolve(word) else { return false };
     let path = resolved.as_str();
+    let name_full = path.rsplit('/').next().unwrap_or("app");
     if let Some(data) = rom_file(path) {
         // A built-in app runs straight from the image, no volume needed.
-        let mut ld = thyra_kernel::loader::Loader::new();
-        let name_full = path.rsplit('/').next().unwrap_or("app");
-        if let Err(e) = ld.feed(data) {
-            kprintln!("{word}: not runnable ({e:?})");
-            return true;
-        }
-        let daemon = ld.is_daemon();
-        return match ld.finish(name_full, 2) {
-            Ok(tid) => {
-                if daemon || background {
-                    sched::sleep_ms(200);
-                    kprintln!("{name_full}: running in the background, thread {}", tid.index());
-                } else {
-                    sched::join(tid);
-                    thyra_kernel::loader::reap();
-                }
-                true
-            }
-            Err(e) => {
-                kprintln!("{word}: {e:?}");
-                true
-            }
-        };
+        return run_image(word, name_full, true, background, |ld| {
+            ld.feed(data).map_err(FeedError::Load)
+        });
     }
     if !path.starts_with("/mnt/") {
         return false;
@@ -255,59 +246,86 @@ fn exec_fallback(line: &str) -> bool {
             return false;
         }
     }
-    let name_full = path.rsplit('/').next().unwrap_or("app");
     let name = name_full.split('.').next().unwrap_or(name_full);
+    run_image(word, name, explicit, background, |ld| {
+        let mut ferr = None;
+        let streamed = with_volume(path, |vol, inner| {
+            vol.read_with(inner, |chunk| match ld.feed(chunk) {
+                Ok(()) => true,
+                Err(e) => {
+                    ferr = Some(e);
+                    false
+                }
+            })
+        });
+        match (streamed, ferr) {
+            (Err(msg), _) => Err(FeedError::Volume(msg)),
+            (Ok(Err(e)), _) => Err(FeedError::Fs(e)),
+            (_, Some(e)) => Err(FeedError::Load(e)),
+            (Ok(Ok(_)), None) => Ok(()),
+        }
+    })
+}
+
+/// Why an image could not be fed to the loader. Where the bytes came
+/// from decides whether the user hears about it: a missing file is
+/// only news when the path was explicit, a broken image always is.
+enum FeedError {
+    Volume(&'static str),
+    Fs(thyra_fs::FsError),
+    Load(thyra_kernel::loader::LoadError),
+}
+
+/// Feed an image to a fresh loader and run it as `name`: in the
+/// foreground (the app owns the console until it exits) unless it is
+/// a daemon or `background` asked for `&`. Returns whether the word
+/// was handled, so the shell knows when to say "unknown command".
+fn run_image(
+    word: &str,
+    name: &str,
+    explicit: bool,
+    background: bool,
+    feed: impl FnOnce(&mut thyra_kernel::loader::Loader) -> Result<(), FeedError>,
+) -> bool {
     let mut ld = thyra_kernel::loader::Loader::new();
-    let mut ferr = None;
-    let streamed = with_volume(path, |vol, inner| {
-        vol.read_with(inner, |chunk| match ld.feed(chunk) {
-            Ok(()) => true,
-            Err(e) => {
-                ferr = Some(e);
-                false
-            }
-        })
-    });
-    match (streamed, ferr) {
-        (Err(msg), _) => {
+    match feed(&mut ld) {
+        Err(FeedError::Volume(msg)) => {
             if explicit {
                 kprintln!("{word}: {msg}");
             }
-            explicit
+            return explicit;
         }
-        (Ok(Err(fs_err)), _) => {
+        Err(FeedError::Fs(e)) => {
             if explicit {
-                kprintln!("{word}: {fs_err:?}");
+                kprintln!("{word}: {e:?}");
             }
-            explicit
+            return explicit;
         }
-        (_, Some(e)) => {
+        Err(FeedError::Load(e)) => {
             kprintln!("{word}: not runnable ({e:?})");
+            return true;
+        }
+        Ok(()) => {}
+    }
+    // Daemons (self-declared in the header) never hold the console;
+    // interactive apps do, unless '&' backgrounds.
+    let daemon = ld.is_daemon();
+    match ld.finish(name, 2) {
+        Ok(tid) => {
+            if daemon || background {
+                // Let the app's start-up output land first, so the
+                // prompt returns AFTER it instead of being buried under it.
+                sched::sleep_ms(200);
+                kprintln!("{name}: running in the background, thread {}", tid.index());
+            } else {
+                sched::join(tid);
+                thyra_kernel::loader::reap();
+            }
             true
         }
-        (Ok(Ok(_)), None) => {
-            // Daemons (self-declared in the header) never hold the
-            // console; interactive apps do, unless '&' backgrounds.
-            let daemon = ld.is_daemon();
-            match ld.finish(name, 2) {
-                Ok(tid) => {
-                    if daemon || background {
-                        // Let the app's start-up output land first, so
-                        // the prompt returns AFTER it instead of being
-                        // buried under it.
-                        sched::sleep_ms(200);
-                        kprintln!("{name}: running in the background, thread {}", tid.index());
-                    } else {
-                        sched::join(tid);
-                        thyra_kernel::loader::reap();
-                    }
-                    true
-                }
-                Err(e) => {
-                    kprintln!("{word}: load failed ({e:?})");
-                    true
-                }
-            }
+        Err(e) => {
+            kprintln!("{word}: load failed ({e:?})");
+            true
         }
     }
 }
@@ -320,61 +338,8 @@ fn exec_fallback(line: &str) -> bool {
 // `fsum` dispatch on the first path component; boards contribute by
 // registering devices, nothing here names a driver.
 
-/// A registry block device as a `thyra-fs` disk.
-#[derive(Clone, Copy)]
-pub struct RegistryDisk(&'static dyn thyra_kernel::dev::Block);
-
-impl thyra_hal::BlockDevice for RegistryDisk {
-    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
-        self.0.read(lba, buf)
-    }
-    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
-        self.0.write(lba, buf)
-    }
-    fn blocks(&mut self) -> u32 {
-        self.0.blocks()
-    }
-}
-
-struct MountEntry {
-    name: [u8; 12],
-    name_len: usize,
-    vol: thyra_fs::Volume<RegistryDisk>,
-}
-
-impl MountEntry {
-    fn name(&self) -> &str {
-        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
-    }
-}
-
-static MOUNT_TABLE: Mutex<[Option<MountEntry>; 2]> = Mutex::new([None, None]);
-
-/// Drop every mount (mkfs calls this: a stale mount would read the
-/// old world). Unused on boards without a formatter, hence the allow.
-#[allow(dead_code)]
-fn unmount_all() {
-    *MOUNT_TABLE.lock() = [None, None];
-}
-
-/// Split "/mnt/<name>/rest" and run `f` on that mounted volume.
-pub fn with_volume<R>(
-    path: &str,
-    f: impl FnOnce(&mut thyra_fs::Volume<RegistryDisk>, &str) -> R,
-) -> Result<R, &'static str> {
-    let rest = path.strip_prefix("/mnt/").ok_or("not under /mnt")?;
-    let (name, inner) = match rest.split_once('/') {
-        Some((n, i)) => (n, i),
-        None => (rest, ""),
-    };
-    let mut table = MOUNT_TABLE.lock();
-    let entry = table
-        .iter_mut()
-        .flatten()
-        .find(|e| e.name() == name)
-        .ok_or("no such mount (try `mount`)")?;
-    Ok(f(&mut entry.vol, inner))
-}
+// The mount table itself lives in [`mounts`]; `with_volume` is its
+// one-path convenience, re-exported at the crate root.
 
 fn fdt() -> Option<thyra_fdt::Fdt<'static>> {
     // SAFETY: the address came from the boot register or the embedded
@@ -501,9 +466,9 @@ fn path_complete(line: &str, word: &str, emit: &mut dyn FnMut(&str)) {
             }
         }),
         "umount" => {
-            for e in MOUNT_TABLE.lock().iter().flatten() {
-                if e.name().starts_with(word) {
-                    emit(e.name());
+            for name in mounts().names() {
+                if name.starts_with(word) {
+                    emit(name);
                 }
             }
         }
@@ -551,8 +516,8 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
         }
         "/dev" => thyra_kernel::dev::for_each(|d| push(d.name, false)),
         "/mnt" => {
-            for e in MOUNT_TABLE.lock().iter().flatten() {
-                push(e.name(), true);
+            for name in mounts().names() {
+                push(name, true);
             }
         }
         p if p == "/dt" || p.starts_with("/dt/") => {
@@ -598,46 +563,34 @@ thyra_kernel::command!("mount", "mount [dev]: mount a block device at /mnt/<dev>
     let Some(dev) = dev else {
         return kprintln!("no such block device (see `ls /dev`)");
     };
-    let Some(ops) = dev.block else {
-        return kprintln!("{}: not a block device", dev.name);
-    };
-    let mut table = MOUNT_TABLE.lock();
-    if table.iter().flatten().any(|e| e.name() == dev.name) {
-        return kprintln!("{} is already mounted at /mnt/{}", dev.name, dev.name);
-    }
-    let Some(slot) = table.iter_mut().find(|s| s.is_none()) else {
-        return kprintln!("mount table full");
-    };
-    match thyra_fs::Volume::mount(RegistryDisk(ops)) {
-        Err(e) => kprintln!("mount {}: {e:?}", dev.name),
-        Ok(vol) => {
-            let mut name = [0u8; 12];
-            let len = dev.name.len().min(12);
-            name[..len].copy_from_slice(&dev.name.as_bytes()[..len]);
-            kprintln!(
-                "mounted {} '{}' at /mnt/{} ({} clusters)",
-                match vol.kind() {
-                    thyra_fs::FatKind::Fat16 => "FAT16",
-                    thyra_fs::FatKind::Fat32 => "FAT32",
-                },
-                vol.label(),
-                dev.name,
-                fmt_size(vol.cluster_bytes() as u64)
-            );
-            *slot = Some(MountEntry { name, name_len: len, vol });
+    use mounts::MountError;
+    match mounts().mount(dev) {
+        Err(MountError::NotABlockDevice) => kprintln!("{}: not a block device", dev.name),
+        Err(MountError::AlreadyMounted) => {
+            kprintln!("{} is already mounted at /mnt/{}", dev.name, dev.name)
         }
+        Err(MountError::TableFull) => kprintln!("mount table full"),
+        Err(MountError::NameTooLong) => kprintln!("mount {}: name too long", dev.name),
+        Err(MountError::Fs(e)) => kprintln!("mount {}: {e:?}", dev.name),
+        Ok(vol) => kprintln!(
+            "mounted {} '{}' at /mnt/{} ({} clusters)",
+            match vol.kind() {
+                thyra_fs::FatKind::Fat16 => "FAT16",
+                thyra_fs::FatKind::Fat32 => "FAT32",
+            },
+            vol.label(),
+            dev.name,
+            fmt_size(vol.cluster_bytes() as u64)
+        ),
     }
 });
 
 thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     let name = args.trim();
-    let mut table = MOUNT_TABLE.lock();
-    match table.iter_mut().find(|e| e.as_ref().is_some_and(|e| e.name() == name)) {
-        Some(slot) => {
-            *slot = None;
-            kprintln!("unmounted /mnt/{name}");
-        }
-        None => kprintln!("no such mount"),
+    if mounts().unmount(name) {
+        kprintln!("unmounted /mnt/{name}");
+    } else {
+        kprintln!("no such mount");
     }
 });
 
@@ -663,7 +616,7 @@ thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT16 v
     if blocks == 0 {
         return kprintln!("mkfs {}: device will not state its size", dev.name);
     }
-    unmount_all(); // a stale mount would read the old world
+    mounts().unmount_all(); // a stale mount would read the old world
     match thyra_fs::mkfs::mkfs(&mut RegistryDisk(ops), blocks) {
         Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
         Ok(()) => kprintln!(
@@ -719,31 +672,30 @@ impl core::fmt::Write for SmallCell<'_> {
 }
 
 thyra_kernel::command!("df", "df: free space on every mounted volume", |_| {
-    let mut table = MOUNT_TABLE.lock();
     let (mut n, mut tsize, mut tused) = (0u32, 0u64, 0u64);
     kprintln!("{:<10} {:>6} {:>6} {:>6} {:>4}  mounted on", "volume", "size", "used", "avail", "use%");
-    for e in table.iter_mut().flatten() {
-        let cb = e.vol.cluster_bytes() as u64;
-        let total = e.vol.total_data_clusters() as u64 * cb;
-        let free = match e.vol.free_clusters() {
+    mounts().for_each(|name, vol| {
+        let cb = vol.cluster_bytes() as u64;
+        let total = vol.total_data_clusters() as u64 * cb;
+        let free = match vol.free_clusters() {
             Ok(f) => f as u64 * cb,
-            Err(err) => return kprintln!("df: {}: {err:?}", e.name()),
+            Err(err) => return kprintln!("df: {name}: {err:?}"),
         };
         let used = total - free;
         let pct = if total > 0 { used * 100 / total } else { 0 };
         kprintln!(
             "{:<10} {:>6} {:>6} {:>6} {:>3}%  /mnt/{}",
-            e.name(),
+            name,
             fmt_size(total),
             fmt_size(used),
             fmt_size(free),
             pct,
-            e.name(),
+            name,
         );
         n += 1;
         tsize += total;
         tused += used;
-    }
+    });
     if n == 0 {
         kprintln!("(nothing mounted; try `mount`)");
     } else if n > 1 {
@@ -757,15 +709,6 @@ thyra_kernel::command!("df", "df: free space on every mounted volume", |_| {
         );
     }
 });
-
-/// Volume name + inner path of an `/mnt/...` path.
-fn mnt_split(path: &str) -> Option<(&str, &str)> {
-    let rest = path.strip_prefix("/mnt/")?;
-    Some(match rest.split_once('/') {
-        Some((n, i)) => (n, i),
-        None => (rest, ""),
-    })
-}
 
 /// Copy `src` (an `/mnt` file or a `/rom` built-in) to `dst` under
 /// `/mnt`. A `dst` naming an existing directory receives the file
@@ -792,64 +735,19 @@ fn do_cp(src: &str, dst: &str) -> Result<u32, &'static str> {
     } else {
         dst
     };
-    let (dname, dinner) = mnt_split(dst).ok_or("destination must be under /mnt")?;
+    let (dname, dinner) = mounts::Mounts::split(dst).ok_or("destination must be under /mnt")?;
 
     if let Some(rom) = rom_file(src) {
-        let mut table = MOUNT_TABLE.lock();
-        let e = table
-            .iter_mut()
-            .flatten()
-            .find(|e| e.name() == dname)
-            .ok_or("no such mount (try `mount`)")?;
-        let mut w = e.vol.create(dinner).map_err(copy_err)?;
-        w.write(&mut e.vol, rom).map_err(copy_err)?;
-        return w.finish(&mut e.vol).map_err(copy_err);
+        return mounts().with(dst, |vol, inner| vol.write_all(inner, rom).map_err(copy_err))?;
     }
-
-    let (sname, sinner) = mnt_split(src).ok_or("source must be under /mnt or /rom")?;
-    let mut table = MOUNT_TABLE.lock();
+    let (sname, sinner) = mounts::Mounts::split(src).ok_or("source must be under /mnt or /rom")?;
     if sname == dname {
-        let e = table
-            .iter_mut()
-            .flatten()
-            .find(|e| e.name() == sname)
-            .ok_or("no such mount (try `mount`)")?;
         if sinner.eq_ignore_ascii_case(dinner) {
             return Err("source and destination are the same file");
         }
-        return e.vol.copy(sinner, dinner).map_err(copy_err);
+        return mounts().with(src, |vol, _| vol.copy(sinner, dinner).map_err(copy_err))?;
     }
-    // Different volumes: name the missing one before borrowing both
-    // (a typo'd volume should say so, not shrug about "both").
-    if !table.iter().flatten().any(|e| e.name() == sname) {
-        return Err("source volume is not mounted (see `mount`)");
-    }
-    if !table.iter().flatten().any(|e| e.name() == dname) {
-        return Err("destination volume is not mounted (see `mount`)");
-    }
-    // Split the (two-slot) mount table so both sides are borrowed at
-    // once, and stream reader into writer.
-    let (a, b) = table.split_at_mut(1);
-    let (se, de) = match (a[0].as_mut(), b[0].as_mut()) {
-        (Some(x), Some(y)) if x.name() == sname && y.name() == dname => (x, y),
-        (Some(x), Some(y)) if y.name() == sname && x.name() == dname => (y, x),
-        _ => return Err("volumes must be mounted"),
-    };
-    let mut w = de.vol.create(dinner).map_err(copy_err)?;
-    let mut werr = None;
-    se.vol
-        .read_with(sinner, |chunk| match w.write(&mut de.vol, chunk) {
-            Ok(()) => true,
-            Err(e) => {
-                werr = Some(e);
-                false
-            }
-        })
-        .map_err(copy_err)?;
-    if let Some(e) = werr {
-        return Err(copy_err(e));
-    }
-    w.finish(&mut de.vol).map_err(copy_err)
+    mounts().with_two(src, dst, |s, si, d, di| d.copy_from(s, si, di).map_err(copy_err))?
 }
 
 fn copy_err(e: thyra_fs::FsError) -> &'static str {
@@ -891,13 +789,13 @@ thyra_kernel::command!("mv", "mv <src> <dst>: move or rename a file", |args| {
         return kprintln!("mv: path too long");
     };
     let (src, dst) = (src.as_str(), dst.as_str());
-    let (Some((sname, sinner)), Some((dname, _))) = (mnt_split(src), mnt_split(dst)) else {
+    let (Some((sname, _)), Some((dname, din))) =
+        (mounts::Mounts::split(src), mounts::Mounts::split(dst))
+    else {
         return kprintln!("mv: both paths must be under /mnt");
     };
-    let _ = sinner;
     if sname == dname {
         // Same volume: a rename, no data movement.
-        let din = mnt_split(dst).map(|(_, i)| i).unwrap_or("");
         return match with_volume(src, |vol, sin| vol.rename(sin, din)) {
             Err(msg) => kprintln!("mv: {msg}"),
             Ok(Err(e)) => kprintln!("mv: {}", copy_err(e)),
@@ -977,10 +875,9 @@ thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args|
             }
         }
         "/mnt" => {
-            let table = MOUNT_TABLE.lock();
             let mut n = 0;
-            for e in table.iter().flatten() {
-                kprintln!("  {}/", e.name());
+            for name in mounts().names() {
+                kprintln!("  {name}/");
                 n += 1;
             }
             if n == 0 {

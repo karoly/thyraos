@@ -40,6 +40,19 @@ The context-switch model where scheduling only pends the swap and it runs
 when the pending exception fires, after interrupts re-enable.
 _Avoid_: PendSV model, lazy switch
 
+### Namespace
+
+**Namespace**:
+The one path tree a shell walks: `/dev` for the device registry, `/dt`
+for the board tree, `/mnt` for mounted volumes, `/rom` for the image's
+built-in programs.
+_Avoid_: VFS, filesystem root, path tree
+
+**Volume**:
+A mounted FAT filesystem, reachable under `/mnt/<name>` where the name
+is the block device's registry name.
+_Avoid_: partition, drive, disk (that is the device under it)
+
 ### Devices
 
 **Board tree**:
