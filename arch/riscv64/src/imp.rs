@@ -263,8 +263,10 @@ pub const EXTERNAL_BASE: usize = 0x1000;
 /// covers both with room to spare.
 const MAX_SOURCES: usize = 128;
 
-static EXT_HANDLERS: [AtomicHook<fn()>; MAX_SOURCES] =
-    [const { AtomicHook::new() }; MAX_SOURCES];
+static EXT_HANDLERS: thyra_kernel::irq::HandlerTable<MAX_SOURCES> =
+    thyra_kernel::irq::HandlerTable::new("PLIC source");
+
+static TICK: thyra_kernel::irq::TickSource = thyra_kernel::irq::TickSource { rearm: timer_rearm };
 
 /// The PLIC and the context this hart uses, once a board declares one.
 static PLIC_BASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -327,7 +329,7 @@ pub fn irq_register(line: usize, handler: fn()) {
         thyra_kernel::kprintln!("irq_register: PLIC source {src} out of range (1..{MAX_SOURCES})");
         return;
     }
-    EXT_HANDLERS[src].set(handler);
+    EXT_HANDLERS.set(src, handler);
     // SAFETY: `base` was validated in `init_plic`.
     let plic = unsafe { crate::plic::Plic::new(base) };
     plic.enable(PLIC_CONTEXT.load(Ordering::Acquire), src, 1);
@@ -344,7 +346,7 @@ pub fn irq_handler(line: usize) -> Option<fn()> {
     if line == IRQ_SOFT {
         SOFT_HANDLER.get()
     } else if line >= EXTERNAL_BASE {
-        EXT_HANDLERS.get(line - EXTERNAL_BASE).and_then(|h| h.get())
+        EXT_HANDLERS.get(line - EXTERNAL_BASE)
     } else {
         None
     }
@@ -449,18 +451,19 @@ extern "C" fn riscv_trap_handler() {
         // Clear before dispatching: the handler may raise it again,
         // and clearing afterwards would swallow that.
         pl::soft_clear();
-        thyra_kernel::sched::enter_irq();
-        if let Some(f) = SOFT_HANDLER.get() {
-            f();
-        }
-        thyra_kernel::sched::exit_irq();
-        thyra_kernel::sched::maybe_preempt();
+        thyra_kernel::irq::handler(|| {
+            if let Some(f) = SOFT_HANDLER.get() {
+                f();
+            }
+        });
         return;
     }
     if cause == pl::CAUSE_EXT {
-        thyra_kernel::sched::enter_irq();
-        let base = PLIC_BASE.load(Ordering::Acquire);
-        if base != 0 {
+        thyra_kernel::irq::handler(|| {
+            let base = PLIC_BASE.load(Ordering::Acquire);
+            if base == 0 {
+                return;
+            }
             // SAFETY: validated in `init_plic`.
             let plic = unsafe { crate::plic::Plic::new(base) };
             let ctx = PLIC_CONTEXT.load(Ordering::Acquire);
@@ -468,28 +471,17 @@ extern "C" fn riscv_trap_handler() {
             // pending sources, and leaving one unclaimed would fire
             // this trap forever.
             while let Some(src) = plic.claim(ctx) {
-                if let Some(f) = EXT_HANDLERS.get(src as usize).and_then(|s| s.get()) {
-                    f();
-                } else {
-                    // Report once and mask it: an unhandled source
-                    // that stays enabled is a livelock, not a warning.
-                    thyra_kernel::kprintln!("unhandled PLIC source {src}, masking it");
-                    plic.disable(ctx, src as usize);
-                }
+                EXT_HANDLERS.dispatch(src as usize, |s| plic.disable(ctx, s));
                 // Complete regardless, or the source stays masked.
                 plic.complete(ctx, src);
             }
-        }
-        thyra_kernel::sched::exit_irq();
-        thyra_kernel::sched::maybe_preempt();
+        });
         return;
     }
     if cause == pl::CAUSE_TIMER {
-        timer_rearm();
-        timer::tick();
-        // Timer re-armed first, so a preempted thread's clock keeps
-        // running; if this switches away, we resume right here.
-        thyra_kernel::sched::maybe_preempt();
+        // Re-armed first by the kernel's tick, so a preempted thread's
+        // clock keeps running; if this switches away, we resume here.
+        thyra_kernel::irq::handler(|| thyra_kernel::irq::tick(&TICK));
         return;
     }
 

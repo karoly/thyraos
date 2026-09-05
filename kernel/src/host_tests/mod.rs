@@ -16,6 +16,7 @@
 
 mod dev;
 mod fake_arch;
+mod irq;
 mod registry;
 mod sched;
 mod waitset;
@@ -32,11 +33,16 @@ pub(crate) struct Harness(#[allow(dead_code)] MutexGuard<'static, ()>);
 /// Serialise on the harness lock and reset the kernel to "just booted,
 /// single core, idle running, spawns live".
 pub(crate) fn harness() -> Harness {
+    harness_with(fake_arch::API)
+}
+
+/// As [`harness`], on a chosen arch adapter.
+pub(crate) fn harness_with(api: crate::sched::ArchApi) -> Harness {
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fake_arch::reset();
     crate::timer::reset();
     crate::ipc::reset();
-    crate::sched::testing::reset(fake_arch::API);
+    crate::sched::testing::reset(api);
     Harness(guard)
 }
 

@@ -4,7 +4,6 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use thyra_drivers::gicv2::{GicV2, SPURIOUS};
-use thyra_kernel::hook::AtomicHook;
 use thyra_kernel::{kprintln, timer};
 
 global_asm!(include_str!("boot.s"));
@@ -236,15 +235,16 @@ pub fn unprotect_range(_addr: usize, _len: usize) {}
 /// Registered IRQ handlers, indexed by GIC intid (SGIs and PPIs are
 /// 0..31, SPIs from 32). Same one-slot-per-line model as armv7em.
 const MAX_INTID: usize = 160;
-static HANDLERS: [AtomicHook<fn()>; MAX_INTID] = [const { AtomicHook::new() }; MAX_INTID];
+static HANDLERS: thyra_kernel::irq::HandlerTable<MAX_INTID> =
+    thyra_kernel::irq::HandlerTable::new("INTID");
 
 pub fn irq_register(intid: usize, handler: fn()) {
-    if intid >= MAX_INTID {
-        return;
+    if HANDLERS.set(intid, handler) {
+        gic().enable(intid as u32);
     }
-    HANDLERS[intid].set(handler);
-    gic().enable(intid as u32);
 }
+
+static TICK: thyra_kernel::irq::TickSource = thyra_kernel::irq::TickSource { rearm: timer_rearm };
 
 /// Pend a software-generated interrupt at THIS core (GICD_SGIR,
 /// target-list filter 0b10 = requesting CPU only). The suite's
@@ -260,29 +260,19 @@ pub fn sgi_self(intid: u32) {
 
 #[no_mangle]
 extern "C" fn armv7a_irq_handler() {
-    thyra_kernel::sched::enter_irq();
-    let gic = gic();
-    let iar = gic.ack();
-    let intid = iar & 0x3ff;
-    if intid == TIMER_INTID_S || intid == TIMER_INTID_NS {
-        timer_rearm();
-        timer::tick();
-    } else if intid < SPURIOUS {
-        match HANDLERS.get(intid as usize).and_then(|h| h.get()) {
-            Some(f) => f(),
-            None => {
-                if (intid as usize) < MAX_INTID {
-                    kprintln!("\nspurious IRQ, intid {intid} with no handler; masking it");
-                }
-                gic.disable(intid);
-            }
+    thyra_kernel::irq::handler(|| {
+        let gic = gic();
+        let iar = gic.ack();
+        let intid = iar & 0x3ff;
+        if intid == TIMER_INTID_S || intid == TIMER_INTID_NS {
+            thyra_kernel::irq::tick(&TICK);
+        } else if intid < SPURIOUS {
+            HANDLERS.dispatch(intid as usize, |i| gic.disable(i as u32));
         }
-    }
-    if intid < SPURIOUS {
-        gic.eoi(iar);
-    }
-    thyra_kernel::sched::exit_irq();
-    thyra_kernel::sched::maybe_preempt();
+        if intid < SPURIOUS {
+            gic.eoi(iar);
+        }
+    });
 }
 
 /// Names for the eight ARMv7-A vector entries.

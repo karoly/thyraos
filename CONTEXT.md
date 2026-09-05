@@ -20,6 +20,11 @@ schedule, leave the critical section, then retry the condition in a fresh
 one. Timed waits obey the same rule with a deadline.
 _Avoid_: mark-and-poll, sleep-poll, spin-wait
 
+**Tick**:
+The kernel's one unit of time, advanced by core 0's timer interrupt at
+a fixed rate; every deadline, sleep and time slice counts in it.
+_Avoid_: jiffy, systick (that is one board's timer, not the unit)
+
 **Critical section**:
 The kernel's unit of mutual exclusion: interrupts masked on this core and,
 on a multi-core image, the big kernel lock held. Proven by a token that

@@ -63,7 +63,10 @@ discovered later. The numbers are in [testing.md](testing.md).
   takes MemManage/Bus/Usage faults as themselves rather than escalating);
   aarch64 names its 16 vector-table entries; riscv64 decodes `scause` into
   a readable cause. An interrupt with no registered handler is reported
-  **and masked**: one diagnostic beats a livelock. CPU policy (VTOR, CCR)
+  **and masked**: one diagnostic beats a livelock. That policy, the
+  handler table, the bracket around a handler and what a tick means
+  all live in the kernel's `irq` module; an arch supplies acknowledge,
+  end-of-interrupt and its timer's re-arm. CPU policy (VTOR, CCR)
   is established in the first statement of `kmain`, because "whichever
   code runs first" is not a dependency worth having.
 - **Fault containment (Cortex-M)**: every task stack has a 256-byte

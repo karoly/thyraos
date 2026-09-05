@@ -52,3 +52,8 @@ pub(crate) const API: ArchApi = ArchApi {
     unprotect_stack,
     unprotect_range,
 };
+
+/// The same adapter reporting the direct-switch model, for the rules
+/// that only apply there (a wake inside an ISR must not switch until
+/// the handler tail). The switch itself is still a recorded no-op.
+pub(crate) const API_DIRECT: ArchApi = ArchApi { deferred_switch: false, ..API };

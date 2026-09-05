@@ -8,7 +8,6 @@
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
-use thyra_kernel::hook::AtomicHook;
 use thyra_kernel::{kprintln, timer};
 
 // PendSV performs every context switch (deferred model): it stacks the
@@ -177,12 +176,14 @@ pub const NUM_IRQS: usize = 150; // the H745's NVIC has 150 lines (HSEM sits at 
 #[used]
 static IRQ_VECTORS: [Vector; NUM_IRQS] = [Vector { handler: irq_dispatch }; NUM_IRQS];
 
-static IRQ_HANDLERS: [AtomicHook<fn()>; NUM_IRQS] = [const { AtomicHook::new() }; NUM_IRQS];
+static IRQ_HANDLERS: thyra_kernel::irq::HandlerTable<NUM_IRQS> =
+    thyra_kernel::irq::HandlerTable::new("NVIC IRQ");
 
 /// Install a handler for NVIC interrupt `irq` (also unmasks it).
 pub fn irq_register(irq: usize, handler: fn()) {
-    IRQ_HANDLERS[irq].set(handler);
-    irq_enable(irq);
+    if IRQ_HANDLERS.set(irq, handler) {
+        irq_enable(irq);
+    }
 }
 
 const NVIC_ISER: usize = 0xE000_E100;
@@ -198,23 +199,22 @@ pub fn irq_enable(irq: usize) {
 
 const NVIC_ICER: usize = 0xE000_E180;
 
-unsafe extern "C" fn irq_dispatch() {
-    let irq = active_exception() - 16;
-    if let Some(handler) = IRQ_HANDLERS.get(irq).and_then(|h| h.get()) {
-        handler();
-    } else {
-        // Nobody owns this line. Returning would just re-enter forever
-        // (the peripheral still asserts), so report it and mask the line:
-        // one diagnostic beats a livelock, and the rest of the system
-        // keeps running.
-        kprintln!("\nspurious IRQ {irq} with no handler; masking that line");
+fn irq_disable(irq: usize) {
+    unsafe {
         write_volatile(
             (NVIC_ICER + 4 * (irq / 32)) as *mut u32,
             1 << (irq % 32),
         );
     }
-    // Handlers commonly wake threads; act on it before returning.
-    thyra_kernel::sched::maybe_preempt();
+}
+
+/// Every NVIC line lands here; the kernel's bracket runs the owner (or
+/// masks an orphan) and pends PendSV for any wake it caused.
+unsafe extern "C" fn irq_dispatch() {
+    let irq = active_exception() - 16;
+    thyra_kernel::irq::handler(|| {
+        IRQ_HANDLERS.dispatch(irq, irq_disable);
+    });
 }
 
 /// Default handler for any vector without a dedicated one. Reports what
@@ -368,10 +368,14 @@ pub unsafe fn context_switch(_save: *mut *mut u8, _load: *mut u8) {
     asm!("dsb", "isb");
 }
 
+/// SysTick reloads itself, so the tick source has nothing to re-arm.
+fn no_rearm() {}
+
+static TICK: thyra_kernel::irq::TickSource = thyra_kernel::irq::TickSource { rearm: no_rearm };
+
 unsafe extern "C" fn systick() {
-    timer::tick();
     // A reschedule request pends PendSV, which tail-chains after us.
-    thyra_kernel::sched::maybe_preempt();
+    thyra_kernel::irq::handler(|| thyra_kernel::irq::tick(&TICK));
 }
 
 const MPU_RNR: usize = 0xE000_ED98;

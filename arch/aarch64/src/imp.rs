@@ -5,7 +5,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use thyra_drivers::gicv2::{GicV2, SPURIOUS};
 use thyra_drivers::gicv3::GicV3;
-use thyra_kernel::hook::AtomicHook;
 use thyra_kernel::{kprintln, timer};
 
 global_asm!(include_str!("boot.s"));
@@ -518,13 +517,13 @@ pub fn unprotect_range(addr: usize, len: usize) {
 /// Handlers by INTID (SGIs and PPIs live below 32, SPIs above). The
 /// dispatch below owns the timer; everything else comes from here.
 const MAX_INTID: usize = 256;
-static HANDLERS: [AtomicHook<fn()>; MAX_INTID] = [const { AtomicHook::new() }; MAX_INTID];
+static HANDLERS: thyra_kernel::irq::HandlerTable<MAX_INTID> =
+    thyra_kernel::irq::HandlerTable::new("INTID");
 
 pub fn irq_register(intid: usize, handler: fn()) {
-    if intid >= MAX_INTID {
+    if !HANDLERS.set(intid, handler) {
         return;
     }
-    HANDLERS[intid].set(handler);
     if GIC_GEN.load(Ordering::Relaxed) == 3 {
         gicv3().enable(intid as u32);
     } else {
@@ -532,15 +531,16 @@ pub fn irq_register(intid: usize, handler: fn()) {
     }
 }
 
-fn run_handler(intid: u32) -> bool {
-    match HANDLERS.get(intid as usize).and_then(|h| h.get()) {
-        Some(f) => {
-            f();
-            true
-        }
-        None => false,
+/// Mask `intid` on whichever GIC generation this board has.
+fn irq_disable(intid: usize) {
+    if GIC_GEN.load(Ordering::Relaxed) == 3 {
+        gicv3().disable(intid as u32);
+    } else {
+        gic().disable(intid as u32);
     }
 }
+
+static TICK: thyra_kernel::irq::TickSource = thyra_kernel::irq::TickSource { rearm: timer_rearm };
 
 /// Send a software-generated interrupt to THIS core: the measurable
 /// stand-in for a hardware event, so interrupt latency is timed
@@ -673,28 +673,18 @@ fn gicv3_cpu_interface_on() {
 /// / `ICC_EOIR0_EL1` rather than the Group 1 pair.
 #[no_mangle]
 extern "C" fn aarch64_fiq_handler() {
-    thyra_kernel::sched::enter_irq();
-    let iar = icc_iar0();
-    let intid = iar & 0x3ff;
-    if intid == timer_intid() {
-        timer_rearm();
-        // The generic timer is per-core, but the kernel's tick is one
-        // clock: only core 0 advances it, while every core reschedules
-        // (that is what makes a secondary preempt into work).
-        if thyra_kernel::sched::core_id() == 0 {
-            timer::tick();
+    thyra_kernel::irq::handler(|| {
+        let iar = icc_iar0();
+        let intid = iar & 0x3ff;
+        if intid == timer_intid() {
+            thyra_kernel::irq::tick(&TICK);
+        } else if intid < SPURIOUS {
+            HANDLERS.dispatch(intid as usize, |i| gicv3().disable(i as u32));
         }
-    } else if intid < SPURIOUS && run_handler(intid) {
-        // Handled by a registered owner.
-    } else if intid < SPURIOUS {
-        kprintln!("\nspurious FIQ, intid {intid} with no handler: masking it");
-        gicv3().disable(intid);
-    }
-    if intid < SPURIOUS {
-        icc_eoir0(iar);
-    }
-    thyra_kernel::sched::exit_irq();
-    thyra_kernel::sched::maybe_preempt();
+        if intid < SPURIOUS {
+            icc_eoir0(iar);
+        }
+    });
 }
 
 fn icc_iar0() -> u32 {
@@ -833,46 +823,27 @@ fn timer_rearm() {
 
 #[no_mangle]
 extern "C" fn aarch64_irq_handler() {
-    // Mark handler context so a driver that releases a semaphore from
-    // its ISR defers the switch to maybe_preempt (after EOI) instead of
-    // switching here, and so a fault inside this handler is recognized
-    // as unrecoverable rather than killing an innocent thread.
-    thyra_kernel::sched::enter_irq();
-    let v3 = GIC_GEN.load(Ordering::Relaxed) == 3;
-    // v3 acknowledges through ICC_IAR1_EL1 rather than an MMIO register.
-    let iar = if v3 { icc_iar1() } else { gic().ack() };
-    let intid = iar & 0x3ff;
-    if intid == timer_intid() {
-        timer_rearm();
-        // See the FIQ path: one kernel tick, driven by core 0 only.
-        if thyra_kernel::sched::core_id() == 0 {
-            timer::tick();
+    // The kernel's bracket marks handler context (a wake from an ISR
+    // defers its switch past EOI) and reschedules once at the tail; if
+    // that switches away, we resume right here when switched back.
+    thyra_kernel::irq::handler(|| {
+        let v3 = GIC_GEN.load(Ordering::Relaxed) == 3;
+        // v3 acknowledges through ICC_IAR1_EL1 rather than an MMIO register.
+        let iar = if v3 { icc_iar1() } else { gic().ack() };
+        let intid = iar & 0x3ff;
+        if intid == timer_intid() {
+            thyra_kernel::irq::tick(&TICK);
+        } else if intid < SPURIOUS {
+            HANDLERS.dispatch(intid as usize, irq_disable);
         }
-    } else if intid < SPURIOUS && run_handler(intid) {
-        // Handled by a registered owner.
-    } else if intid < SPURIOUS {
-        // No owner: report and mask, otherwise the source keeps
-        // re-asserting and the CPU never leaves the handler.
-        kprintln!("\nspurious IRQ, intid {intid} with no handler: masking it");
-        if v3 {
-            gicv3().disable(intid);
-        } else {
-            gic().disable(intid);
+        if intid < SPURIOUS {
+            if v3 {
+                icc_eoir1(iar);
+            } else {
+                gic().eoi(iar);
+            }
         }
-    }
-    if intid < SPURIOUS {
-        if v3 {
-            icc_eoir1(iar);
-        } else {
-            gic().eoi(iar);
-        }
-    }
-    // Leave handler context BEFORE the intended switch point, so the
-    // one reschedule at the IRQ tail is not itself deferred.
-    thyra_kernel::sched::exit_irq();
-    // After EOI so a preempted thread parks with its interrupt retired;
-    // if this switches away, we resume right here when switched back.
-    thyra_kernel::sched::maybe_preempt();
+    });
 }
 
 /// Human-readable name for each of the 16 EL1 vector-table entries.
