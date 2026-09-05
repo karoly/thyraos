@@ -11,7 +11,9 @@
 //! by page. Slow and honest; NOR is not a disk, and the shell-driven
 //! writes this serves are rare.
 
-use thyra_hal::{BusError, OutputPin, SpiBus};
+use core::cell::UnsafeCell;
+
+use thyra_hal::{BlockDevice, BusError, OutputPin, SpiBus};
 
 const CMD_RDID: u8 = 0x9F;
 const CMD_READ: u8 = 0x03;
@@ -30,6 +32,7 @@ pub struct SpiNor<B: SpiBus, CS: OutputPin> {
     cs: CS,
     /// Device size in bytes, from the JEDEC capacity byte.
     pub size: usize,
+    id: [u8; 3],
 }
 
 impl<B: SpiBus, CS: OutputPin> SpiNor<B, CS> {
@@ -39,7 +42,7 @@ impl<B: SpiBus, CS: OutputPin> SpiNor<B, CS> {
     /// floats (0x00/0xFF in every position).
     pub fn probe(bus: B, mut cs: CS) -> Option<(Self, [u8; 3])> {
         cs.set_high();
-        let mut nor = SpiNor { bus, cs, size: 0 };
+        let mut nor = SpiNor { bus, cs, size: 0, id: [0; 3] };
         let mut id = [0u8; 3];
         nor.txn(&[CMD_RDID], &mut id).ok()?;
         if id == [0, 0, 0] || id == [0xFF, 0xFF, 0xFF] {
@@ -51,7 +54,13 @@ impl<B: SpiBus, CS: OutputPin> SpiNor<B, CS> {
             return None;
         }
         nor.size = 1usize << id[2];
+        nor.id = id;
         Some((nor, id))
+    }
+
+    /// The (manufacturer, type, capacity) triple `probe` read.
+    pub fn jedec_id(&self) -> [u8; 3] {
+        self.id
     }
 
     /// One CS-framed transaction: write `tx`, then clock `rx` in.
@@ -157,5 +166,67 @@ impl<B: SpiBus, CS: OutputPin> SpiNor<B, CS> {
             self.program_page(base + page * PAGE, &scratch[page * PAGE..(page + 1) * PAGE])?;
         }
         Ok(())
+    }
+}
+
+
+/// One subsector of RAM for [`BlockNor`]'s rewrite path, declared as a
+/// `static` by the board. Its own static on purpose: a 4 KiB value
+/// materializing on a task stack on its way into a handle was a hard
+/// fault on the XMC4700 (the MPU guard slots were exhausted, so the
+/// overflow faulted raw instead of being caught).
+pub struct Scratch(UnsafeCell<[u8; SUBSECTOR]>);
+
+// SAFETY: a `Scratch` is only reached through the one `BlockNor` built
+// over it, and that lives behind a single lock (the device registry's
+// handle), so no two paths touch the buffer at once.
+unsafe impl Sync for Scratch {}
+
+impl Scratch {
+    pub const fn new() -> Self {
+        Self(UnsafeCell::new([0; SUBSECTOR]))
+    }
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A [`SpiNor`] as a [`BlockDevice`]: the driver plus the scratch its
+/// read-modify-write needs, so a caller sees plain 512-byte blocks.
+pub struct BlockNor<B: SpiBus, CS: OutputPin> {
+    nor: SpiNor<B, CS>,
+    scratch: &'static Scratch,
+}
+
+impl<B: SpiBus, CS: OutputPin> BlockNor<B, CS> {
+    /// Pair a probed chip with its scratch. One `BlockNor` per
+    /// `Scratch`, and reach it through one lock (see [`Scratch`]).
+    pub fn new(nor: SpiNor<B, CS>, scratch: &'static Scratch) -> Self {
+        Self { nor, scratch }
+    }
+
+    /// The chip itself, for diagnostics (`flashid`).
+    pub fn nor(&mut self) -> &mut SpiNor<B, CS> {
+        &mut self.nor
+    }
+}
+
+impl<B: SpiBus, CS: OutputPin> BlockDevice for BlockNor<B, CS> {
+    fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError> {
+        self.nor.read_block(lba, buf)
+    }
+
+    fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError> {
+        // SAFETY: exclusive by construction (see `Scratch`); `&mut self`
+        // proves no other borrow of this BlockNor is live.
+        let scratch = unsafe { &mut *self.scratch.0.get() };
+        self.nor.write_block(lba, buf, scratch)
+    }
+
+    fn blocks(&mut self) -> u32 {
+        self.nor.blocks()
     }
 }

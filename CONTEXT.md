@@ -34,3 +34,16 @@ thread context or the tail of an interrupt handler.
 The context-switch model where scheduling only pends the swap and it runs
 when the pending exception fires, after interrupts re-enable.
 _Avoid_: PendSV model, lazy switch
+
+### Devices
+
+**Board tree**:
+The one description of a board's wiring, compiled into constants and a
+device tree blob. It says what hardware exists.
+_Avoid_: dts, board config, pin map
+
+**Device registry**:
+The list of devices that actually came up in a running image, by class
+and name. It says what is running, and subsystems ask it for a class,
+never for a driver.
+_Avoid_: driver table, /dev list

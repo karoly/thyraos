@@ -136,7 +136,7 @@ The loader is part of the portable kernel; an image needs three things
 to run apps from disk:
 
 1. **A block device + filesystem**: register your storage in
-   `kernel::dev` (a `BlockOps` pair) and mount it; the examples' shell
+   `kernel::dev` (a `LazyBlock` over your driver) and mount it; the examples' shell
    does this for the DISCO eMMC and XMC microSD, and its command
    fallback resolves bare words against `/mnt` so apps execute by name.
 2. **The ABI hooks you want apps to have**: `api::set_led_hook` gives

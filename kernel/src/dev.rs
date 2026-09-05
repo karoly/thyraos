@@ -4,6 +4,17 @@
 //! device"), never a driver, which is what keeps e.g. the filesystem
 //! code board-agnostic; and it is the layer bus enumeration (USB, an
 //! SD card appearing) will feed into later.
+//!
+//! Block storage registers through one type, [`LazyBlock`]: the board
+//! says how its driver comes up, and the handle owns everything the
+//! boards used to copy by hand: bringing the driver up on first use,
+//! the lock, dropping it on error so the next operation re-initialises,
+//! the read-only policy, and the error classification. A CRC failure
+//! reaches the filesystem as [`BusError::Bus`] and an absent card as
+//! [`BusError::Timeout`], by the rule in [`thyra_hal::BlockError`],
+//! whichever board registered the device.
+
+use thyra_hal::{BlockDevice, BlockError, BusError};
 
 use crate::sync::Mutex;
 
@@ -26,15 +37,88 @@ impl Class {
     }
 }
 
-/// Block-device operations as plain fns: the registrant owns its state
-/// (lazy bring-up, locking, error recovery) behind them, so the
-/// registry needs no allocation and no dyn plumbing.
-pub struct BlockOps {
-    pub read: fn(lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError>,
-    pub write: fn(lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError>,
+/// What a registered block device can do, through a shared reference:
+/// the registry hands these out as `&'static dyn Block`, so the handle
+/// behind one must lock for itself. [`LazyBlock`] is the implementation
+/// every board uses; the trait exists so the filesystem side never
+/// names a driver type.
+pub trait Block: Sync {
+    fn read(&self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError>;
+    fn write(&self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError>;
     /// Capacity in 512-byte blocks; 0 when the device cannot say
     /// (formatting tools refuse rather than guess).
-    pub blocks: fn() -> u32,
+    fn blocks(&self) -> u32;
+}
+
+/// A block device brought up on first use and re-brought-up after any
+/// error, behind one lock. A board declares one per storage device:
+///
+/// ```ignore
+/// fn emmc_up() -> Result<Emmc, sdmmc::Error> { /* pins, then init */ }
+/// static EMMC: LazyBlock<Emmc, sdmmc::Error> = LazyBlock::new(emmc_up);
+/// ```
+///
+/// and points its [`Device`] at it. Diagnostics reach the same driver
+/// instance through [`LazyBlock::with`], so nothing in an image ever
+/// holds a second handle to a device the filesystem is using.
+pub struct LazyBlock<D: BlockDevice + Send, E: BlockError> {
+    up: fn() -> Result<D, E>,
+    dev: Mutex<Option<D>>,
+    read_only: bool,
+}
+
+impl<D: BlockDevice + Send, E: BlockError> LazyBlock<D, E> {
+    /// A read-write device that `up` brings up.
+    pub const fn new(up: fn() -> Result<D, E>) -> Self {
+        Self::with_policy(up, false)
+    }
+
+    /// As [`new`](Self::new), with the board tree's write policy: a
+    /// read-only device refuses every write with [`BusError::Nack`]
+    /// without touching the hardware, and the shell reports it as
+    /// "device is read-only".
+    pub const fn with_policy(up: fn() -> Result<D, E>, read_only: bool) -> Self {
+        Self { up, dev: Mutex::new(None), read_only }
+    }
+
+    /// Run `f` against the driver, bringing it up first if needed. A
+    /// bring-up failure is classified by the driver's own error; an
+    /// `Err` from `f` drops the handle, so the next call starts from a
+    /// fresh bring-up (which is where a wedged host gets its reset).
+    pub fn with<R>(&self, f: impl FnOnce(&mut D) -> Result<R, BusError>) -> Result<R, BusError> {
+        let mut guard = self.dev.lock();
+        if guard.is_none() {
+            *guard = Some((self.up)().map_err(thyra_hal::to_bus_error)?);
+        }
+        let r = f(guard.as_mut().expect("just brought up"));
+        if r.is_err() {
+            *guard = None;
+        }
+        r
+    }
+
+    /// Forget the driver so the next operation brings it up again (a
+    /// card was swapped, a test wants a fresh start).
+    pub fn reset(&self) {
+        *self.dev.lock() = None;
+    }
+}
+
+impl<D: BlockDevice + Send, E: BlockError> Block for LazyBlock<D, E> {
+    fn read(&self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError> {
+        self.with(|d| d.read_block(lba, buf))
+    }
+
+    fn write(&self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError> {
+        if self.read_only {
+            return Err(BusError::Nack);
+        }
+        self.with(|d| d.write_block(lba, buf))
+    }
+
+    fn blocks(&self) -> u32 {
+        self.with(|d| Ok(d.blocks())).unwrap_or(0)
+    }
 }
 
 pub struct Device {
@@ -42,7 +126,7 @@ pub struct Device {
     pub class: Class,
     /// One human sentence for `cat /dev/<name>` ("4 GB eMMC on SDMMC1").
     pub info: &'static str,
-    pub block: Option<&'static BlockOps>,
+    pub block: Option<&'static dyn Block>,
 }
 
 const SLOTS: usize = 8;

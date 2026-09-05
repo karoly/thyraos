@@ -69,6 +69,8 @@ pub struct Emmc {
     rca: u32,
     /// OCR bit 30: the device is sector-addressed (every card > 2 GB).
     sector_mode: bool,
+    /// The raw 128-bit CID from identification (see [`decode_cid`]).
+    cid: [u32; 4],
 }
 
 fn reg(a: usize) -> u32 {
@@ -128,8 +130,9 @@ fn command(idx: u32, arg: u32, resp: u32, data: bool) -> Result<u32, Error> {
 
 impl Emmc {
     /// Power the bus, identify the device (CMD0/1/2/3), select it and
-    /// set 512-byte blocks. Returns the raw 128-bit CID alongside.
-    pub fn init() -> Result<(Emmc, [u32; 4]), Error> {
+    /// set 512-byte blocks. The CID read on the way stays with the
+    /// handle ([`Emmc::cid`]).
+    pub fn init() -> Result<Emmc, Error> {
         rcc::enable(rcc::AHB3ENR, 16); // SDMMC1EN
         // Fresh IP state every init: a transfer wedged by a past error
         // leaves DPSMACT stuck, and only a block reset clears it.
@@ -165,7 +168,12 @@ impl Emmc {
         set(CLKCR, clkdiv(25_000_000));
         command(16, 512, RESP_SHORT, false)?; // SET_BLOCKLEN
 
-        Ok((Emmc { rca, sector_mode }, cid))
+        Ok(Emmc { rca, sector_mode, cid })
+    }
+
+    /// The raw 128-bit CID from identification.
+    pub fn cid(&self) -> [u32; 4] {
+        self.cid
     }
 
     /// The 512-byte EXT_CSD register block (CMD8 with a data phase).
@@ -343,6 +351,10 @@ impl thyra_hal::BlockDevice for Emmc {
 
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
         Emmc::write_block(self, lba, buf).map_err(thyra_hal::to_bus_error)
+    }
+
+    fn blocks(&mut self) -> u32 {
+        self.capacity_blocks().unwrap_or(0)
     }
 }
 

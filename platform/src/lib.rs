@@ -322,14 +322,17 @@ fn exec_fallback(line: &str) -> bool {
 
 /// A registry block device as a `thyra-fs` disk.
 #[derive(Clone, Copy)]
-pub struct RegistryDisk(&'static thyra_kernel::dev::BlockOps);
+pub struct RegistryDisk(&'static dyn thyra_kernel::dev::Block);
 
 impl thyra_hal::BlockDevice for RegistryDisk {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), thyra_hal::BusError> {
-        (self.0.read)(lba, buf)
+        self.0.read(lba, buf)
     }
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
-        (self.0.write)(lba, buf)
+        self.0.write(lba, buf)
+    }
+    fn blocks(&mut self) -> u32 {
+        self.0.blocks()
     }
 }
 
@@ -656,7 +659,7 @@ thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT16 v
     if confirm != Some("yes") {
         return kprintln!("this overwrites {} entirely. `mkfs {} yes` if you mean it", dev.name, dev.name);
     }
-    let blocks = (ops.blocks)();
+    let blocks = ops.blocks();
     if blocks == 0 {
         return kprintln!("mkfs {}: device will not state its size", dev.name);
     }

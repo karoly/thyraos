@@ -171,6 +171,23 @@ pub trait I2cBus {
 pub trait BlockDevice {
     fn read_block(&mut self, lba: u32, buf: &mut [u8; 512]) -> Result<(), BusError>;
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), BusError>;
+    /// Capacity in 512-byte blocks; 0 when the device cannot say, and
+    /// formatting tools then refuse rather than guess.
+    fn blocks(&mut self) -> u32 {
+        0
+    }
+}
+
+/// "Nothing answered": the bring-up error for a probe that found no
+/// device at all (a floating bus, an empty slot). Classified as a
+/// timeout, because nothing completed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NoDevice;
+
+impl BlockError for NoDevice {
+    fn is_timeout(&self) -> bool {
+        true
+    }
 }
 
 /// A clause-22 MDIO station-management bus: the two-wire management

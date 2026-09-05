@@ -299,4 +299,8 @@ impl thyra_hal::BlockDevice for SdCard {
     fn write_block(&mut self, lba: u32, buf: &[u8; 512]) -> Result<(), thyra_hal::BusError> {
         SdCard::write_block(self, lba, buf).map_err(thyra_hal::to_bus_error)
     }
+
+    fn blocks(&mut self) -> u32 {
+        self.capacity_blocks()
+    }
 }

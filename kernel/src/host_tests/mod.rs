@@ -14,6 +14,7 @@
 //! lock and starts from a reset table; cargo may run cases on as many
 //! threads as it likes.
 
+mod dev;
 mod fake_arch;
 mod registry;
 mod sched;
