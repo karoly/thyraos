@@ -196,6 +196,72 @@ fn an_unknown_fsinfo_count_is_repaired_by_the_first_scan() {
 }
 
 #[test]
+fn a_very_big_device_gets_exfat_and_any_size_can_ask_for_it() {
+    // 40 GiB: exFAT by size, 128 KiB clusters.
+    let blocks = 40u32 * 2 * 1024 * 1024;
+    let mut d = SparseDisk::new(blocks as usize);
+    assert_eq!(mkfs(&mut d, blocks).unwrap(), Kind::ExFat);
+    let mut v = Volume::mount(d).unwrap();
+    assert_eq!(v.kind(), Kind::ExFat);
+    assert_eq!(v.cluster_bytes(), 128 * 1024);
+    assert_eq!(v.label(), "THYRAOS");
+    assert!(v.total_data_clusters() > 300_000);
+    assert_eq!(v.free_clusters().unwrap(), v.count_free_clusters().unwrap());
+    assert!(v.total_data_clusters() - v.free_clusters().unwrap() <= 4, "bitmap, table, root");
+    // The 4 MiB NOR shape asked to be exFAT: 32 KiB clusters, few of them.
+    let mut d = SparseDisk::new(BLOCKS);
+    assert_eq!(crate::mkfs::mkfs_as(&mut d, BLOCKS as u32, Kind::ExFat).unwrap(), Kind::ExFat);
+    let mut v = Volume::mount(d).unwrap();
+    assert_eq!(v.kind(), Kind::ExFat);
+    put(&mut v, "/small.txt", b"on a tiny exfat");
+    let mut v = Volume::mount(v.into_device()).unwrap();
+    assert_eq!(read_all(&mut v, "/small.txt"), b"on a tiny exfat");
+}
+
+#[test]
+fn an_exfat_volume_we_format_takes_files_through_a_remount() {
+    let blocks = 8u32 * 2 * 1024 * 1024; // 8 GiB
+    let mut d = SparseDisk::new(blocks as usize);
+    crate::mkfs::mkfs_as(&mut d, blocks, Kind::ExFat).unwrap();
+    let mut v = Volume::mount(d).unwrap();
+    let data = pattern(3 * 32 * 1024 + 17);
+    put(&mut v, "/blob.bin", &data);
+    v.mkdir("/dir").unwrap();
+    put(&mut v, "/dir/nested name.txt", b"nested");
+    let free = v.free_clusters().unwrap();
+    let mut v = Volume::mount(v.into_device()).unwrap();
+    assert_eq!(read_all(&mut v, "/blob.bin"), data);
+    assert_eq!(read_all(&mut v, "/DIR/Nested Name.TXT"), b"nested");
+    assert_eq!(v.free_clusters().unwrap(), free);
+    assert_eq!(v.count_free_clusters().unwrap(), free);
+}
+
+/// `cargo test -p thyra-fs dump_image_exfat -- --ignored` writes a
+/// sparse 8 GiB exFAT image for hdiutil and fsck_exfat.
+#[test]
+#[ignore]
+fn dump_image_exfat() {
+    use std::io::{Seek, SeekFrom, Write};
+    let blocks = 8u32 * 2 * 1024 * 1024;
+    let mut d = SparseDisk::new(blocks as usize);
+    crate::mkfs::mkfs_as(&mut d, blocks, Kind::ExFat).unwrap();
+    let mut v = Volume::mount(d).unwrap();
+    put(&mut v, "/readme.txt", b"written by thyra-fs on exFAT it formatted\n");
+    v.mkdir("/docs").unwrap();
+    put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
+    put(&mut v, "/pattern.bin", &pattern(100_000));
+    let mut f = std::fs::File::create("../target/thyra-fs-exfat.img").unwrap();
+    f.set_len(blocks as u64 * 512).unwrap();
+    let dev = v.into_device();
+    let mut lbas: Vec<&u32> = dev.written.keys().collect();
+    lbas.sort();
+    for lba in lbas {
+        f.seek(SeekFrom::Start(*lba as u64 * 512)).unwrap();
+        f.write_all(&dev.written[lba]).unwrap();
+    }
+}
+
+#[test]
 fn the_fat16_and_fat32_split_sits_at_two_gib() {
     // Just under: 32 KiB clusters keep FAT16 under its roof.
     let under = 2048 + 65_524 * 64;

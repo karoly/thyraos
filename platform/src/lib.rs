@@ -595,14 +595,21 @@ thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     }
 });
 
-thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT volume (DESTROYS it)", |args| {
+thyra_kernel::command!("mkfs", "mkfs <dev> yes [fat16|fat32|exfat]: format <dev> empty (DESTROYS it)", |args| {
     // The target is always named: a board with an SD slot AND a NOR
     // flash must never guess which one dies. Write policy stays with
-    // the device: a read-only registration (the XMC's sd0) refuses the
-    // first block and mkfs reports it.
+    // the device: a read-only registration refuses the first block and
+    // mkfs reports it. Without a kind, the size decides.
     let mut words = args.split_whitespace();
     let (Some(name), confirm) = (words.next(), words.next()) else {
-        return kprintln!("usage: mkfs <dev> yes (see `ls /dev`)");
+        return kprintln!("usage: mkfs <dev> yes [fat16|fat32|exfat] (see `ls /dev`)");
+    };
+    let kind = match words.next() {
+        None => None,
+        Some("fat16") => Some(thyra_fs::Kind::Fat16),
+        Some("fat32") => Some(thyra_fs::Kind::Fat32),
+        Some("exfat") => Some(thyra_fs::Kind::ExFat),
+        Some(other) => return kprintln!("mkfs: unknown kind '{other}' (fat16, fat32 or exfat)"),
     };
     let Some(dev) = thyra_kernel::dev::by_name(name) else {
         return kprintln!("no such device '{name}' (see `ls /dev`)");
@@ -618,7 +625,12 @@ thyra_kernel::command!("mkfs", "mkfs <dev> yes: format <dev> as an empty FAT vol
         return kprintln!("mkfs {}: device will not state its size", dev.name);
     }
     mounts().unmount_all(); // a stale mount would read the old world
-    match thyra_fs::mkfs::mkfs(&mut RegistryDisk(ops), blocks) {
+    let mut disk = RegistryDisk(ops);
+    let r = match kind {
+        None => thyra_fs::mkfs::mkfs(&mut disk, blocks),
+        Some(k) => thyra_fs::mkfs::mkfs_as(&mut disk, blocks, k),
+    };
+    match r {
         Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
         Ok(kind) => kprintln!(
             "empty {} volume on {} ({} blocks); `mount {}`, then `cp /rom/...` to populate",
