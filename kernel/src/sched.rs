@@ -112,7 +112,7 @@ pub struct ArchApi {
     pub unprotect_range: fn(addr: usize, len: usize),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum State {
     Free,
     Ready,
@@ -1331,5 +1331,74 @@ pub(crate) unsafe fn schedule_locked() {
         // travels with execution, so the lock's owner follows.
         lock_reown(hot_core_id().min(MAX_CORES - 1));
         // ...much later, this thread is switched back to and resumes here.
+    }
+}
+
+// ---- host-test seam --------------------------------------------------------
+// The scheduler's state is process-global statics, so host tests need a
+// way to start each case from a known table and to speak as a chosen
+// thread. Both live here, next to the statics they touch, and compile
+// only under `cfg(test)`. Nothing in the module above knows they exist.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Forget every thread and every per-core flag, then bring the
+    /// scheduler up again single-core on `api` with the boot context
+    /// already idle and spawns live (as they are once `kmain` hands
+    /// over), so a test's first spawn preempts like a runtime one.
+    pub(crate) fn reset(api: ArchApi) {
+        unsafe {
+            *POOL.0.get() = [FREE_TCB; MAX_THREADS];
+            *ARCH.0.get() = None;
+        }
+        READY_MASK.store(0, Ordering::Relaxed);
+        INITED.store(false, Ordering::Relaxed);
+        CORES.store(1, Ordering::Relaxed);
+        for c in 0..MAX_CORES {
+            CURRENT[c].store(0, Ordering::Relaxed);
+            PREV[c].store(0, Ordering::Relaxed);
+            SWITCH_PENDING[c].store(false, Ordering::Relaxed);
+            NEED_RESCHED[c].store(false, Ordering::Relaxed);
+            IN_IRQ[c].store(0, Ordering::Relaxed);
+        }
+        LOCK_OWNER.store(NO_OWNER, Ordering::Relaxed);
+        LOCK_DEPTH.store(0, Ordering::Relaxed);
+        LOCK_ENTRIES.store(0, Ordering::Relaxed);
+        LOCK_SPINS.store(0, Ordering::Relaxed);
+        LIVE.store(false, Ordering::Relaxed);
+        init_smp(api, 1);
+        set_live();
+    }
+
+    /// Make `slot` the running thread on core 0 without a switch: the
+    /// host never swaps stacks, so a test that wants to act as a given
+    /// thread says so. The previous thread goes back to Ready if it was
+    /// Running; any pended deferred switch is forgotten.
+    pub(crate) fn set_current(slot: usize) {
+        with_irqs_off(|cs| {
+            let cur = CURRENT[0].load(Ordering::Relaxed);
+            let pool = cs.pool();
+            if cur != slot && pool[cur].state == State::Running {
+                set_state_in(pool, cur, State::Ready);
+                pool[cur].on_core = NO_CORE;
+            }
+            set_state_in(pool, slot, State::Running);
+            pool[slot].on_core = 0;
+            CURRENT[0].store(slot, Ordering::Relaxed);
+            PREV[0].store(slot, Ordering::Relaxed);
+            SWITCH_PENDING[0].store(false, Ordering::Relaxed);
+        });
+    }
+
+    /// Put `slot` into `s` directly, mask kept in step. For states a
+    /// host test cannot reach through the public interface (a thread
+    /// cannot `exit` on the host: it never runs).
+    pub(crate) fn force_state(slot: usize, s: State) {
+        with_irqs_off(|cs| set_state_in(cs.pool(), slot, s));
+    }
+
+    pub(crate) fn state_of(slot: usize) -> State {
+        with_irqs_off(|cs| cs.tcb_ref(slot).state)
     }
 }

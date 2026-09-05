@@ -37,6 +37,12 @@ pub fn ticks() -> u32 {
     TICKS.load(Ordering::Relaxed)
 }
 
+/// Host tests start every case from tick zero.
+#[cfg(test)]
+pub(crate) fn reset() {
+    TICKS.store(0, Ordering::Relaxed);
+}
+
 /// True once counter value `now` has reached or passed `deadline`,
 /// correct across the u32 wrap (deadlines are built with `wrapping_add`).
 /// Clock-agnostic: `now`/`deadline` may be ticks or any monotonic u32.

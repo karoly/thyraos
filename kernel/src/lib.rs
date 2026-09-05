@@ -10,6 +10,9 @@
 /// The `#[task]` attribute: annotate a function to declare it as a task.
 pub use thyra_macros::task;
 
+#[cfg(test)]
+extern crate std;
+
 pub mod api;
 pub mod cmd;
 pub mod console;
@@ -28,6 +31,9 @@ pub mod shell;
 pub mod sync;
 pub mod task;
 pub mod timer;
+
+#[cfg(test)]
+mod host_tests;
 
 /// One-stop imports for application code:
 /// `use thyra_kernel::prelude::*;`
