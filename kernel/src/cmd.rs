@@ -25,7 +25,8 @@ pub struct Command {
 macro_rules! command {
     ($name:literal, $help:literal, $run:expr) => {
         const _: () = {
-            #[link_section = ".thyra_commands"]
+            #[cfg_attr(not(target_os = "macos"), link_section = ".thyra_commands")]
+            #[cfg_attr(target_os = "macos", link_section = "__DATA,thyra_commands")]
             #[used]
             static COMMAND: $crate::cmd::Command = $crate::cmd::Command {
                 name: $name,
@@ -39,7 +40,9 @@ macro_rules! command {
 /// Every command linked into this image, in section order.
 pub fn registry() -> &'static [Command] {
     extern "C" {
+        #[cfg_attr(target_os = "macos", link_name = "\x01section$start$__DATA$thyra_commands")]
         static __thyra_commands_start: u8;
+        #[cfg_attr(target_os = "macos", link_name = "\x01section$end$__DATA$thyra_commands")]
         static __thyra_commands_end: u8;
     }
     unsafe {

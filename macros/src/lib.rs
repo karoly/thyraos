@@ -72,7 +72,8 @@ const _: () = {{
             {spawn_call}.expect(concat!("spawn ", {display_name}));
         }}
     }}
-    #[link_section = ".thyra_tasks"]
+    #[cfg_attr(not(target_os = "macos"), link_section = ".thyra_tasks")]
+    #[cfg_attr(target_os = "macos", link_section = "__DATA,thyra_tasks")]
     #[used]
     static REGISTRATION: fn(thyra_kernel::task::CoreId, thyra_kernel::task::ClusterId) = spawn_hook;
 }};

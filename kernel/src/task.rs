@@ -379,7 +379,9 @@ type SpawnHook = fn(CoreId, ClusterId);
 /// Spawn every `#[task]`-annotated function registered in this image.
 pub fn spawn_registered(core: CoreId, cluster: ClusterId) {
     extern "C" {
+        #[cfg_attr(target_os = "macos", link_name = "\x01section$start$__DATA$thyra_tasks")]
         static __thyra_tasks_start: u8;
+        #[cfg_attr(target_os = "macos", link_name = "\x01section$end$__DATA$thyra_tasks")]
         static __thyra_tasks_end: u8;
     }
     unsafe {

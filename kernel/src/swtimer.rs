@@ -110,6 +110,7 @@ fn spawn_hook(_core: CoreId, _cluster: ClusterId) {
         .expect("spawn swtimer");
 }
 
-#[link_section = ".thyra_tasks"]
+#[cfg_attr(not(target_os = "macos"), link_section = ".thyra_tasks")]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,thyra_tasks")]
 #[used]
 static REGISTRATION: fn(CoreId, ClusterId) = spawn_hook;

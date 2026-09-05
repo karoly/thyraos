@@ -777,6 +777,7 @@ fn spawn_hook(core: CoreId, cluster: ClusterId) {
     }
 }
 
-#[link_section = ".thyra_tasks"]
+#[cfg_attr(not(target_os = "macos"), link_section = ".thyra_tasks")]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,thyra_tasks")]
 #[used]
 static REGISTRATION: fn(CoreId, ClusterId) = spawn_hook;
