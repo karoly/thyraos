@@ -17,12 +17,15 @@
 //! the volume at mount instead.
 
 mod read;
+mod write;
 #[cfg(test)]
 mod tests;
 
+pub use write::FileWriter;
+
 use thyra_hal::BlockDevice;
 
-use crate::{Entry, FsError, NAME_MAX};
+use crate::{Entry, NAME_MAX};
 
 pub(crate) const ENTRY_BITMAP: u8 = 0x81;
 pub(crate) const ENTRY_UPCASE: u8 = 0x82;
@@ -47,9 +50,6 @@ pub(crate) struct Extent {
 
 pub struct Volume<D: BlockDevice> {
     pub(crate) dev: D,
-    /// Partition start, absolute (the writer's boot-sector edits).
-    #[allow(dead_code)]
-    pub(crate) lba: u32,
     /// The active FAT, absolute.
     pub(crate) fat_start: u32,
     /// The cluster heap, absolute; cluster 2 starts here.
@@ -68,9 +68,6 @@ pub struct Volume<D: BlockDevice> {
     #[cfg(feature = "exfat-upcase-ram")]
     upcase_ram: [u16; 65536],
 }
-
-/// Placeholder until the writer lands.
-pub struct FileWriter;
 
 pub(crate) fn u64le(b: &[u8], off: usize) -> u64 {
     let mut v = [0u8; 8];
@@ -98,36 +95,6 @@ impl<D: BlockDevice> Volume<D> {
     pub(crate) fn set_label(&mut self, name: &[u8; NAME_MAX], len: usize) {
         self.label = *name;
         self.label_len = len;
-    }
-
-    // ---- writes: the next commit ------------------------------------------
-
-    pub fn create(&mut self, _path: &str) -> Result<FileWriter, FsError> {
-        Err(FsError::Unsupported("exFAT write"))
-    }
-    pub fn remove(&mut self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::Unsupported("exFAT write"))
-    }
-    pub fn rename(&mut self, _from: &str, _to: &str) -> Result<(), FsError> {
-        Err(FsError::Unsupported("exFAT write"))
-    }
-    pub fn mkdir(&mut self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::Unsupported("exFAT write"))
-    }
-    pub fn rmdir(&mut self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::Unsupported("exFAT write"))
-    }
-    pub fn copy(&mut self, _from: &str, _to: &str) -> Result<u32, FsError> {
-        Err(FsError::Unsupported("exFAT write"))
-    }
-}
-
-impl FileWriter {
-    pub fn write<D: BlockDevice>(&mut self, _vol: &mut Volume<D>, _data: &[u8]) -> Result<(), FsError> {
-        Err(FsError::Unsupported("exFAT write"))
-    }
-    pub fn finish<D: BlockDevice>(self, _vol: &mut Volume<D>) -> Result<u32, FsError> {
-        Err(FsError::Unsupported("exFAT write"))
     }
 }
 

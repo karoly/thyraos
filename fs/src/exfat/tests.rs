@@ -71,6 +71,39 @@ fn reference_image() -> Option<Vec<u8>> {
     Some(std::fs::read(IMG).unwrap())
 }
 
+/// Hand an image to macOS: its checker must pass it, and its driver
+/// must read every file in `expect` with the given contents (`None`
+/// means the path must not exist). Skipped without the tools.
+fn macos_judges(tag: &str, img: &[u8], expect: &[(&str, Option<&[u8]>)]) {
+    if !Path::new("/sbin/fsck_exfat").exists() {
+        return;
+    }
+    let path = format!("../target/ours-exfat-{tag}.img");
+    std::fs::write(&path, img).unwrap();
+    let raw = sh("hdiutil", &["attach", "-imagekey", "diskimage-class=CRawDiskImage", "-nomount", &path]);
+    let dev = raw.split_whitespace().next().unwrap().to_string();
+    let rdev = dev.replace("/dev/disk", "/dev/rdisk");
+    let fsck = Command::new("fsck_exfat").args(["-n", &rdev]).output().unwrap();
+    let report = format!("{}{}", String::from_utf8_lossy(&fsck.stdout), String::from_utf8_lossy(&fsck.stderr));
+    sh("hdiutil", &["detach", &dev]);
+    assert!(fsck.status.success(), "fsck_exfat rejected our {tag} image:\n{report}");
+    let mounted = sh("hdiutil", &["attach", "-imagekey", "diskimage-class=CRawDiskImage", "-readonly", &path]);
+    let mp = mounted.lines().last().unwrap();
+    let mp = mp[mp.find("/Volumes/").expect("mount point")..].trim().to_string();
+    for (name, want) in expect {
+        let got = std::fs::read(format!("{mp}/{name}"));
+        match want {
+            Some(bytes) => assert_eq!(got.as_deref().ok(), Some(*bytes), "macOS reading {name}"),
+            None => assert!(got.is_err(), "{name} should be gone"),
+        }
+    }
+    sh("hdiutil", &["detach", &mp]);
+}
+
+fn count_in(mp_free: &mut Volume<RamDisk>, dir: &str, prefix: &str) -> usize {
+    names(mp_free, dir).iter().filter(|g| g.0.starts_with(prefix)).count()
+}
+
 fn mounted() -> Option<Volume<RamDisk>> {
     let img = reference_image()?;
     Some(Volume::mount(RamDisk(img)).expect("mount"))
@@ -161,4 +194,118 @@ fn free_space_comes_from_the_bitmap() {
     let used_bytes = (total - free) as u64 * v.cluster_bytes() as u64;
     assert!(used_bytes >= 100_000 + MANY as u64, "at least the data we wrote");
     assert!(used_bytes < 32 * 1024 * 1024, "and not half the volume");
+}
+
+// ---- the writer ----------------------------------------------------------
+
+#[test]
+fn files_we_write_read_back_here_and_on_macos() {
+    let Some(mut v) = mounted() else { return };
+    let big = pattern(150_000);
+    assert_eq!(v.write_all("/ours.txt", b"written by thyra-fs\n").unwrap(), 20);
+    assert_eq!(v.write_all("/Our Long Name Here.bin", &big).unwrap(), 150_000);
+    assert_eq!(v.write_all("/nothing.bin", b"").unwrap(), 0);
+    v.mkdir("/ours").unwrap();
+    v.write_all("/ours/inner.txt", b"inner\n").unwrap();
+    let before = v.free_clusters().unwrap();
+    assert_eq!(before, v.count_free_clusters().unwrap());
+
+    let mut v = Volume::mount(v.into_device()).unwrap();
+    assert_eq!(read_all(&mut v, "/ours.txt"), b"written by thyra-fs\n");
+    assert_eq!(read_all(&mut v, "/our long name here.BIN"), big);
+    assert!(read_all(&mut v, "/nothing.bin").is_empty());
+    assert_eq!(read_all(&mut v, "/ours/inner.txt"), b"inner\n");
+    assert_eq!(v.free_clusters().unwrap(), before, "the bitmap survived the remount");
+
+    let img = v.into_device().0;
+    macos_judges("write", &img, &[
+        ("ours.txt", Some(b"written by thyra-fs\n")),
+        ("Our Long Name Here.bin", Some(&big)),
+        ("nothing.bin", Some(b"")),
+        ("ours/inner.txt", Some(b"inner\n")),
+        ("readme.txt", Some(b"hello exfat\n")),
+    ]);
+}
+
+#[test]
+fn remove_rename_and_replace_are_honoured() {
+    let Some(mut v) = mounted() else { return };
+    let total_free = v.free_clusters().unwrap();
+    v.remove("/readme.txt").unwrap();
+    v.rename("/A Long File Name With Spaces.bin", "/renamed.bin").unwrap();
+    v.rename("/renamed.bin", "/docs").unwrap(); // into a directory, same name
+    v.write_all("/empty.bin", b"not empty now\n").unwrap(); // replace in place
+    assert!(matches!(v.remove("/docs"), Err(crate::FsError::IsADirectory)));
+    assert!(matches!(v.rmdir("/docs"), Err(crate::FsError::NotEmpty)));
+    assert!(matches!(v.read_with("/readme.txt", |_| true), Err(crate::FsError::NotFound)));
+
+    let mut v = Volume::mount(v.into_device()).unwrap();
+    assert_eq!(read_all(&mut v, "/docs/renamed.bin"), pattern(100_000));
+    assert_eq!(read_all(&mut v, "/empty.bin"), b"not empty now\n");
+    let free = v.free_clusters().unwrap();
+    assert_eq!(free, v.count_free_clusters().unwrap());
+    assert_eq!(free, total_free, "readme's cluster came back, empty.bin took one, the move cost none");
+
+    let img = v.into_device().0;
+    macos_judges("remove", &img, &[
+        ("readme.txt", None),
+        ("A Long File Name With Spaces.bin", None),
+        ("docs/renamed.bin", Some(&pattern(100_000))),
+        ("empty.bin", Some(b"not empty now\n")),
+    ]);
+}
+
+#[test]
+fn a_directory_we_fill_grows_into_a_chain() {
+    let Some(mut v) = mounted() else { return };
+    v.mkdir("/big").unwrap();
+    // Take the cluster after the directory's, so growing it cannot stay
+    // contiguous and must convert to a FAT chain.
+    v.write_all("/neighbour.bin", b"x").unwrap();
+    const N: usize = 700;
+    for i in 0..N {
+        v.write_all(&format!("/big/entry-{i:04}.txt"), b"e").unwrap();
+    }
+    let mut v = Volume::mount(v.into_device()).unwrap();
+    assert_eq!(count_in(&mut v, "/big", "entry-"), N);
+    assert_eq!(read_all(&mut v, "/big/entry-0699.txt"), b"e");
+    assert!(matches!(v.rmdir("/big"), Err(crate::FsError::NotEmpty)));
+    for i in 0..N {
+        v.remove(&format!("/big/entry-{i:04}.txt")).unwrap();
+    }
+    v.rmdir("/big").unwrap();
+    assert!(matches!(v.list("/big", |_| ()), Err(crate::FsError::NotFound)));
+    assert_eq!(v.free_clusters().unwrap(), v.count_free_clusters().unwrap());
+
+    // Grow again, this time leave it for macOS to count.
+    v.mkdir("/big2").unwrap();
+    v.write_all("/neighbour2.bin", b"x").unwrap();
+    for i in 0..N {
+        v.write_all(&format!("/big2/e{i:04}"), b"e").unwrap();
+    }
+    let img = v.into_device().0;
+    macos_judges("grow", &img, &[("big2/e0000", Some(b"e")), ("big2/e0699", Some(b"e"))]);
+    if Path::new("/sbin/fsck_exfat").exists() {
+        let mounted = sh("hdiutil", &["attach", "-imagekey", "diskimage-class=CRawDiskImage", "-readonly", "../target/ours-exfat-grow.img"]);
+        let mp = mounted.lines().last().unwrap();
+        let mp = mp[mp.find("/Volumes/").unwrap()..].trim().to_string();
+        let n = std::fs::read_dir(format!("{mp}/big2")).unwrap().count();
+        sh("hdiutil", &["detach", &mp]);
+        assert_eq!(n, N, "macOS sees every entry of the grown directory");
+    }
+}
+
+#[test]
+fn copy_within_the_volume_and_across_formats() {
+    let Some(mut v) = mounted() else { return };
+    assert_eq!(v.copy("/A Long File Name With Spaces.bin", "/copy.bin").unwrap(), 100_000);
+    assert_eq!(read_all(&mut v, "/copy.bin"), pattern(100_000));
+    // Across formats: an exFAT file into a FAT16 RAM volume and back.
+    let mut fat = crate::tests::fresh_fat_volume();
+    assert_eq!(fat.copy_from(&mut v, "/copy.bin", "/from-exfat.bin").unwrap(), 100_000);
+    assert_eq!(v.copy_from(&mut fat, "/from-exfat.bin", "/back.bin").unwrap(), 100_000);
+    let mut v = Volume::mount(v.into_device()).unwrap();
+    assert_eq!(read_all(&mut v, "/back.bin"), pattern(100_000));
+    let img = v.into_device().0;
+    macos_judges("copy", &img, &[("copy.bin", Some(&pattern(100_000))), ("back.bin", Some(&pattern(100_000)))]);
 }

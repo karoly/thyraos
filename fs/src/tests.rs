@@ -9,7 +9,7 @@
 use super::*;
 use crate::mkfs::mkfs;
 
-struct RamDisk(Vec<u8>);
+pub(crate) struct RamDisk(pub(crate) Vec<u8>);
 
 impl RamDisk {
     fn new(blocks: usize) -> RamDisk {
@@ -61,6 +61,11 @@ impl BlockDevice for SparseDisk {
 
 /// The QSPI flash's shape: 4 MiB, so 1-sector clusters.
 const BLOCKS: usize = 8192;
+
+/// A formatted FAT16 RAM volume for other test modules.
+pub(crate) fn fresh_fat_volume() -> Volume<RamDisk> {
+    fresh_volume()
+}
 
 fn fresh_volume() -> Volume<RamDisk> {
     let mut disk = RamDisk::new(BLOCKS);

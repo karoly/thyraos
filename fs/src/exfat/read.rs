@@ -10,18 +10,35 @@ use super::{
 use crate::{u16le, u32le, Entry, FsError, NAME_MAX};
 
 /// What the walker found, alongside the [`Entry`] it hands out.
-#[allow(dead_code)] // the writer edits sets in place through `at`
 pub(crate) struct Found {
     pub extent: Extent,
     pub attrs: u16,
-    /// Cluster and sector of the file entry, and the entry's index in
-    /// that sector: where the writer edits or erases the set.
-    pub at: (u32, u32, usize),
+    /// Where the set's file entry sits: the writer edits or erases
+    /// sets in place from here.
+    pub at: Pos,
     pub secondaries: u8,
 }
 
+/// One 32-byte directory slot: the cluster it is in, the sector within
+/// that cluster, and the slot within that sector.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Pos {
+    pub cluster: u32,
+    pub sector: u32,
+    pub index: usize,
+}
+
+/// A directory as the writer needs it: its extent, and where its own
+/// entry set lives in its parent (`None` for the root), so growing it
+/// can update its recorded length.
+#[derive(Clone, Copy)]
+pub(crate) struct DirRef {
+    pub ext: Extent,
+    pub set: Option<Pos>,
+}
+
 pub(crate) enum Located {
-    Dir(Extent),
+    Dir(DirRef),
     File(Extent),
 }
 
@@ -56,7 +73,6 @@ impl<D: BlockDevice> Volume<D> {
         let none = Extent { first: 0, len: 0, nofat: true };
         let mut v = Volume {
             dev,
-            lba,
             fat_start: lba + fat_offset + active * fat_length,
             heap_start: lba + heap_offset,
             spc_shift,
@@ -266,7 +282,7 @@ impl<D: BlockDevice> Volume<D> {
         let mut left: u8 = 0; // secondaries still to come
         let mut attrs = 0u16;
         let mut extent = Extent { first: 0, len: 0, nofat: true };
-        let mut set_at = (0u32, 0u32, 0usize);
+        let mut set_at = Pos { cluster: 0, sector: 0, index: 0 };
         let mut set_secondaries = 0u8;
         let mut in_set = false;
         loop {
@@ -310,7 +326,7 @@ impl<D: BlockDevice> Volume<D> {
                             attrs = u16le(e, 4);
                             have = 0;
                             want_units = 0;
-                            set_at = (c, sec, n);
+                            set_at = Pos { cluster: c, sector: sec, index: n };
                         }
                         ENTRY_STREAM if in_set => {
                             extent = Extent {
@@ -374,27 +390,57 @@ impl<D: BlockDevice> Volume<D> {
         Ok(true)
     }
 
+    pub(crate) fn root_dir(&self) -> DirRef {
+        DirRef { ext: self.root_extent(), set: None }
+    }
+
+    /// Find `name` (up-cased by this call) in `dir`.
+    pub(crate) fn find_in(&mut self, dir: DirRef, name: &str) -> Result<Option<Found>, FsError> {
+        let mut wanted = [0u16; NAME_UNITS];
+        let n = super::str_to_units(name, &mut wanted).ok_or(FsError::NotFound)?;
+        self.upcase_units(&mut wanted[..n])?;
+        let mut found = None;
+        self.walk_dir(dir.ext, Some(&wanted[..n]), |_, f, matched| {
+            if matched {
+                found = Some(Found { extent: f.extent, attrs: f.attrs, at: f.at, secondaries: f.secondaries });
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        Ok(found)
+    }
+
     pub(crate) fn resolve(&mut self, path: &str) -> Result<Located, FsError> {
-        let mut here = Located::Dir(self.root_extent());
+        let mut here = Located::Dir(self.root_dir());
         for comp in path.split('/').filter(|c| !c.is_empty()) {
             let dir = match here {
                 Located::Dir(d) => d,
                 Located::File(_) => return Err(FsError::NotADirectory),
             };
-            let mut wanted = [0u16; NAME_UNITS];
-            let n = super::str_to_units(comp, &mut wanted).ok_or(FsError::NotFound)?;
-            self.upcase_units(&mut wanted[..n])?;
-            let mut found = None;
-            self.walk_dir(dir, Some(&wanted[..n]), |_, f, matched| {
-                if matched {
-                    found = Some(if f.attrs & ATTR_DIR != 0 { Located::Dir(f.extent) } else { Located::File(f.extent) });
-                    return Ok(false);
-                }
-                Ok(true)
-            })?;
-            here = found.ok_or(FsError::NotFound)?;
+            let f = self.find_in(dir, comp)?.ok_or(FsError::NotFound)?;
+            here = if f.attrs & ATTR_DIR != 0 {
+                Located::Dir(DirRef { ext: f.extent, set: Some(f.at) })
+            } else {
+                Located::File(f.extent)
+            };
         }
         Ok(here)
+    }
+
+    /// Split "/a/b/name" into the directory holding it and "name".
+    pub(crate) fn resolve_parent<'a>(&mut self, path: &'a str) -> Result<(DirRef, &'a str), FsError> {
+        let path = path.trim_end_matches('/');
+        let (parent, base) = match path.rfind('/') {
+            Some(i) => (&path[..i], &path[i + 1..]),
+            None => ("", path),
+        };
+        if base.is_empty() || base == "." || base == ".." {
+            return Err(FsError::NotFound);
+        }
+        match self.resolve(parent)? {
+            Located::Dir(d) => Ok((d, base)),
+            Located::File(_) => Err(FsError::NotADirectory),
+        }
     }
 
     /// List a directory, calling `f` for every entry.
@@ -403,7 +449,7 @@ impl<D: BlockDevice> Volume<D> {
             Located::Dir(d) => d,
             Located::File(_) => return Err(FsError::NotADirectory),
         };
-        self.walk_dir(dir, None, |e, _, _| {
+        self.walk_dir(dir.ext, None, |e, _, _| {
             f(e);
             Ok(true)
         })

@@ -106,7 +106,7 @@ fn a_block_device_mounts_under_its_registry_name() {
     {
         let mut m = mounts();
         let vol = m.mount(&DEV0).expect("mount");
-        assert_eq!(vol.kind(), thyra_fs::FatKind::Fat16);
+        assert_eq!(vol.kind(), thyra_fs::Kind::Fat16);
     }
     assert_eq!(names(), ["ram0"]);
 }
