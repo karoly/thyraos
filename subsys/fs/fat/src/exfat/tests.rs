@@ -28,7 +28,7 @@ fn pattern(len: usize) -> Vec<u8> {
     (0..len as u32).map(|i| (i.wrapping_mul(31) ^ (i >> 8)) as u8).collect()
 }
 
-const IMG: &str = "../../target/ref-exfat.img";
+const IMG: &str = "../../../target/ref-exfat.img";
 const MANY: usize = 1200;
 
 fn sh(cmd: &str, args: &[&str]) -> String {
@@ -78,7 +78,7 @@ fn macos_judges(tag: &str, img: &[u8], expect: &[(&str, Option<&[u8]>)]) {
     if !Path::new("/sbin/fsck_exfat").exists() {
         return;
     }
-    let path = format!("../../target/ours-exfat-{tag}.img");
+    let path = format!("../../../target/ours-exfat-{tag}.img");
     std::fs::write(&path, img).unwrap();
     let raw = sh("hdiutil", &["attach", "-imagekey", "diskimage-class=CRawDiskImage", "-nomount", &path]);
     let dev = raw.split_whitespace().next().unwrap().to_string();
@@ -286,7 +286,7 @@ fn a_directory_we_fill_grows_into_a_chain() {
     let img = v.into_device().0;
     macos_judges("grow", &img, &[("big2/e0000", Some(b"e")), ("big2/e0699", Some(b"e"))]);
     if Path::new("/sbin/fsck_exfat").exists() {
-        let mounted = sh("hdiutil", &["attach", "-imagekey", "diskimage-class=CRawDiskImage", "-readonly", "../../target/ours-exfat-grow.img"]);
+        let mounted = sh("hdiutil", &["attach", "-imagekey", "diskimage-class=CRawDiskImage", "-readonly", "../../../target/ours-exfat-grow.img"]);
         let mp = mounted.lines().last().unwrap();
         let mp = mp[mp.find("/Volumes/").unwrap()..].trim().to_string();
         let n = std::fs::read_dir(format!("{mp}/big2")).unwrap().count();

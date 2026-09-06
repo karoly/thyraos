@@ -56,7 +56,7 @@ impl Flash for RamFlash {
     }
 }
 
-pub(crate) const PY: &str = "../../target/lfs-venv/bin/python";
+pub(crate) const PY: &str = "../../../target/lfs-venv/bin/python";
 
 pub(crate) fn have_reference() -> bool {
     if Path::new(PY).exists() {
@@ -83,7 +83,7 @@ fn reference_image() -> Option<Vec<u8>> {
             if !have_reference() {
                 return None;
             }
-            let img = "../../target/ref-lfs.img";
+            let img = "../../../target/ref-lfs.img";
             reference(&["make", img, &BS.to_string(), &BC.to_string()]);
             Some(std::fs::read(img).unwrap())
         })
@@ -171,7 +171,7 @@ impl Volume<RamFlash> {
 }
 
 fn dump(v: Volume<RamFlash>, name: &str) -> (String, Volume<RamFlash>) {
-    let path = format!("../../target/ours-lfs-{name}.img");
+    let path = format!("../../../target/ours-lfs-{name}.img");
     let dev = v.into_device();
     std::fs::write(&path, &dev.data).unwrap();
     (path, Volume::mount_test(dev).unwrap())

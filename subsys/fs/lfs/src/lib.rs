@@ -41,7 +41,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use thyra_fs::{Entry, FsError, NAME_MAX};
+pub use thyra_fs_core::{Entry, FsError, NAME_MAX};
 pub use write::FileWriter;
 
 use thyra_hal::Flash;

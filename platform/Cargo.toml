@@ -15,8 +15,8 @@ path = "src/lib.rs"
 [dependencies]
 thyra-kernel = { path = "../kernel", features = ["shell"] }
 thyra-hal = { path = "../hal" }
-thyra-fs = { path = "../subsys/fs" }
-thyra-lfs = { path = "../subsys/lfs" }
+thyra-fs = { path = "../subsys/fs/fat" }
+thyra-lfs = { path = "../subsys/fs/lfs" }
 thyra-fdt = { path = "../subsys/fdt" }
 thyra-api = { path = "../api" }
 thyra-net = { path = "../subsys/net", optional = true }

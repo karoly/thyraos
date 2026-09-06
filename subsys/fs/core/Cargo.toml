@@ -1,0 +1,17 @@
+[package]
+name = "thyra-fs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The vocabulary every filesystem in the tree shares: the error type,
+# the directory entry, the name limit, and the on-disk-format tag. The
+# FAT family (thyra-fs) and littlefs (thyra-lfs) both depend on this and
+# neither on the other, so a flash filesystem does not drag the block
+# filesystem in for three types.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-hal = { path = "../../../hal" }

@@ -13,8 +13,9 @@ members = [
     "platform",
     "api",
     # subsystems
-    "subsys/fs",
-    "subsys/lfs",
+    "subsys/fs/core",
+    "subsys/fs/fat",
+    "subsys/fs/lfs",
     "subsys/net",
     "subsys/wpa",
     "subsys/fdt",

@@ -12,7 +12,7 @@ thyra-drivers = { path = "../drivers" }
 thyra-gui = { path = "../subsys/gui" }
 thyra-net = { path = "../subsys/net" }
 thyra-platform = { path = "../platform" }
-thyra-fs = { path = "../subsys/fs" }
+thyra-fs = { path = "../subsys/fs/fat" }
 thyra-fdt = { path = "../subsys/fdt" }
 thyra-api = { path = "../api" }
 thyra-suite-report = { path = "../tools/suite-report" }

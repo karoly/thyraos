@@ -209,6 +209,14 @@ version = "0.1.0"
 name = "thyra-fs"
 version = "0.1.0"
 dependencies = [
+ "thyra-fs-core",
+ "thyra-hal",
+]
+
+[[package]]
+name = "thyra-fs-core"
+version = "0.1.0"
+dependencies = [
  "thyra-hal",
 ]
 
@@ -252,7 +260,7 @@ dependencies = [
 name = "thyra-lfs"
 version = "0.1.0"
 dependencies = [
- "thyra-fs",
+ "thyra-fs-core",
  "thyra-hal",
 ]
 

@@ -6,7 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-thyra-hal = { path = "../../hal" }
+thyra-hal = { path = "../../../hal" }
+thyra-fs-core = { path = "../core" }
 
 [features]
 # Hold exFAT's whole up-case table (128 KiB) in RAM per mounted volume,

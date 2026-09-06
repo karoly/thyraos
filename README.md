@@ -85,8 +85,9 @@ the vendor driver families, `platform/` the shell and the file
 namespace, and `api/` the application ABI. `bsp/<board>/` is a
 `board.dts` plus one image crate per core, with `bsp/current` compiling
 whichever board is selected. `subsys/` holds the subsystems built on
-the tiers: the FAT family and littlefs filesystems, the IP stack, the
-WPA2 supplicant, the device-tree reader and the GUI. `images/` is the
+the tiers: `subsys/fs/` gathers the filesystems, a shared vocabulary
+crate with the FAT family and littlefs beside it; then the IP stack,
+the WPA2 supplicant, the device-tree reader and the GUI. `images/` is the
 validation suite, the shell image and the benches; `apps/` your
 application and the two loadable demo programs; `tools/` the host
 side, the device-tree compiler and the suite-report parser, with

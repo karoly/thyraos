@@ -6,7 +6,9 @@
 //!
 //! One [`Volume`] type fronts both on-disk formats: `mount` reads the
 //! boot sector and picks. [`mkfs`] formats FAT16, FAT32 or exFAT by
-//! the size of the media.
+//! the size of the media. The error, entry, name-limit and format-tag
+//! types are the shared vocabulary from `thyra-fs-core`, re-exported
+//! here so callers keep naming them `thyra_fs::FsError` and so on.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -14,85 +16,9 @@ pub mod exfat;
 pub mod fat;
 pub mod mkfs;
 
-use thyra_hal::{BlockDevice, BusError};
+use thyra_hal::BlockDevice;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FsError {
-    Io(BusError),
-    /// No FAT boot sector or partition found where one was expected.
-    NoFilesystem,
-    /// Recognized but out of scope (FAT12, exFAT, exotic sector size).
-    Unsupported(&'static str),
-    NotFound,
-    NotADirectory,
-    IsADirectory,
-    /// A cluster chain pointed outside the volume (corrupt FAT).
-    Corrupt,
-    /// No free cluster, or no room left in a fixed-size directory.
-    Full,
-    /// A directory being removed still holds entries.
-    NotEmpty,
-}
-
-impl From<BusError> for FsError {
-    fn from(e: BusError) -> FsError {
-        FsError::Io(e)
-    }
-}
-
-/// Which on-disk format a volume speaks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    Fat16,
-    Fat32,
-    ExFat,
-    /// The flash-native log format the `thyra-lfs` crate speaks; named
-    /// here so formatters and mount tables have one vocabulary.
-    LittleFs,
-}
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kind::Fat16 => "FAT16",
-            Kind::Fat32 => "FAT32",
-            Kind::ExFat => "exFAT",
-            Kind::LittleFs => "littlefs",
-        }
-    }
-}
-
-/// Longest name this crate reproduces (FAT's own limit is 255 UTF-16
-/// units; non-ASCII units print as '?').
-pub const NAME_MAX: usize = 64;
-
-/// One directory entry as handed to [`Volume::list`] callbacks.
-pub struct Entry {
-    pub name: [u8; NAME_MAX],
-    pub name_len: usize,
-    /// The 8.3 alias when the display name is a long name (so lookups
-    /// by either spelling work); empty otherwise.
-    pub alias: [u8; 12],
-    pub alias_len: usize,
-    pub is_dir: bool,
-    pub size: u32,
-}
-
-impl Entry {
-    pub fn name(&self) -> &str {
-        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
-    }
-
-    pub(crate) fn matches(&self, wanted: &str) -> bool {
-        if self.name().eq_ignore_ascii_case(wanted) {
-            return true;
-        }
-        self.alias_len > 0
-            && core::str::from_utf8(&self.alias[..self.alias_len])
-                .map(|a| a.eq_ignore_ascii_case(wanted))
-                .unwrap_or(false)
-    }
-}
+pub use thyra_fs_core::{Entry, FsError, Kind, NAME_MAX};
 
 pub(crate) fn u16le(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
