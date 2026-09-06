@@ -22,6 +22,10 @@ enum Run {
     /// the image if no console is attached.
     UBoot {
         load_addr: &'static str,
+        /// Where `cargo xtask install` leaves the image so the board
+        /// boots it with no host attached. `None` means no home for it
+        /// has been verified on this board yet.
+        install: Option<Install>,
     },
     /// Flash over a debug probe (J-Link, else probe-rs).
     Probe {
@@ -48,6 +52,15 @@ enum Run {
     /// open by some process; kflash then talks on the second, which is
     /// also the console. See bsp/maix-amigo/README.md.
     Kflash,
+}
+
+/// The resting place of an installed image: the FAT volume U-Boot
+/// writes it to, and the filename the board's `bootcmd` loads.
+#[derive(Clone, Copy)]
+struct Install {
+    /// Interface and partition exactly as `fatwrite` spells them.
+    volume: &'static str,
+    file: &'static str,
 }
 
 struct Platform {
@@ -111,7 +124,7 @@ const PLATFORMS: &[Platform] = &[
         arch: "duos",
         package: "milkv-duos",
         target: "riscv64gc-unknown-none-elf",
-        run: Run::UBoot { load_addr: "0x80200000" },
+        run: Run::UBoot { load_addr: "0x80200000", install: None },
         // No user LEDs/buttons declared yet, and no SG2000 driver bench.
         console_baud: 115200,
         soft_reboot: false,
@@ -121,7 +134,14 @@ const PLATFORMS: &[Platform] = &[
         arch: "pico",
         package: "pico-pi-imx7",
         target: "armv7a-none-eabi",
-        run: Run::UBoot { load_addr: "0x80800000" },
+        run: Run::UBoot {
+            load_addr: "0x80800000",
+            // The eMMC's only partition, and the name the board's saved
+            // `bootcmd` fatloads. U-Boot itself lives in raw sectors
+            // below it, outside any filesystem, so writing here cannot
+            // touch the bootloader.
+            install: Some(Install { volume: "mmc 0:1", file: "thyra.bin" }),
+        },
         console_baud: 115200,
         soft_reboot: true,
         example_features: &[],
@@ -130,7 +150,7 @@ const PLATFORMS: &[Platform] = &[
         arch: "t3",
         package: "xpressreal-t3",
         target: "aarch64-unknown-none",
-        run: Run::UBoot { load_addr: "0x10000000" },
+        run: Run::UBoot { load_addr: "0x10000000", install: None },
         console_baud: 460800,
         soft_reboot: true,
         example_features: &["rtd16xx-bench", "board-devices"],
@@ -248,7 +268,7 @@ fn main() {
                 Run::Probe { chip, jlink_device, load_addr, peer } => {
                     flash_probe(p, release, chip, jlink_device, load_addr, *peer)
                 }
-                Run::UBoot { load_addr } => uboot_load(p, release, load_addr),
+                Run::UBoot { load_addr, .. } => uboot_load(p, release, load_addr),
                 Run::Kflash => match kflash_load(p, release) {
                     Ok(console) => tail_console(&console, p.console_baud, 0, 12),
                     Err(e) => {
@@ -258,8 +278,32 @@ fn main() {
                 },
             }
         }
+        "install" => {
+            if arch == "all" {
+                eprintln!("`install` needs a single arch");
+                exit(2);
+            }
+            let p = selected[0];
+            match &p.run {
+                Run::UBoot { load_addr, install: Some(inst) } => {
+                    build(p, release, &example, board_app);
+                    uboot_install(p, release, load_addr, inst);
+                }
+                _ => {
+                    eprintln!(
+                        "`install` needs a board with a verified storage home; \
+                         {} has none (try `run`)",
+                        p.arch
+                    );
+                    exit(2);
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: cargo xtask <build|run> <aarch64|riscv64|disco|all> [--release]");
+            eprintln!(
+                "usage: cargo xtask <build|run|install|test> \
+                 <aarch64|riscv64|disco|pico|...|all> [--release]"
+            );
             exit(2);
         }
     }
@@ -529,6 +573,7 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
         println!("    go {load_addr}");
         return;
     };
+    demand_exclusive_console(&tty);
     println!("+ console {tty} @{}, interrupting U-Boot", p.console_baud);
 
     let flag = if cfg!(target_os = "macos") { "-f" } else { "-F" };
@@ -543,13 +588,14 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
     // we branch to it, and stale instruction lines must go. Flush rather
     // than `dcache off`, which also clears SCTLR.M: with the MMU off all
     // memory is Strongly-Ordered, where LDREX/STREX never succeed.
-    let pre_go: &[&str] = if p.target.starts_with("armv7a") {
-        &["dcache flush", "icache off"]
+    let mut after: Vec<String> = if p.target.starts_with("armv7a") {
+        vec!["dcache flush".into(), "icache off".into()]
     } else {
-        &[]
+        Vec::new()
     };
+    after.push(format!("go {load_addr}"));
 
-    match ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud, p.soft_reboot) {
+    match ymodem_to_uboot(&tty, &image, load_addr, &after, p.console_baud, p.soft_reboot) {
         Ok(mut port) => {
             println!("+ transferred; starting at {load_addr}");
             // Tail the boot on the fd ymodem already holds: opening the
@@ -571,6 +617,102 @@ fn uboot_load(p: &Platform, release: bool, load_addr: &str) {
             exit(1);
         }
     }
+}
+
+/// Names of other processes holding the console, if any. Two readers on
+/// one tty split the bytes between them at random, which looks like a
+/// dead board rather than a busy port: `cu` devices carry no lock on
+/// macOS, so nothing else catches this. Best-effort; a missing `lsof`
+/// means no opinion.
+fn port_holders(tty: &str) -> Vec<String> {
+    let Ok(out) = Command::new("lsof").args(["-F", "c", "--", tty]).output() else {
+        return Vec::new();
+    };
+    let me = std::process::id().to_string();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix('c').map(str::to_string))
+        .filter(|c| c != &me)
+        .collect()
+}
+
+/// Refuse to share the console. Interleaving with a terminal emulator
+/// wastes far more time than it saves.
+fn demand_exclusive_console(tty: &str) {
+    let holders = port_holders(tty);
+    if !holders.is_empty() {
+        eprintln!("{tty} is already open by: {}", holders.join(", "));
+        eprintln!("close it first; two readers on one tty split the board's output between them");
+        exit(1);
+    }
+}
+
+/// Put the image where the board boots it from on its own: Y-modem it
+/// into RAM, then have U-Boot write it to the FAT volume its `bootcmd`
+/// reads. Only the console is involved, so this needs no USB gadget, no
+/// root, and no host filesystem leaving its own metadata on the board.
+fn uboot_install(p: &Platform, release: bool, load_addr: &str, inst: &Install) {
+    use std::io::Write;
+
+    let elf = elf_path(p, release);
+    let bin = format!("target/{}.bin", p.package);
+    exec(&mut objcopy_cmd(&llvm_tool("llvm-objcopy"), [&elf, "-O", "binary", &bin]));
+    let image = std::fs::read(&bin).expect("read image");
+    println!(
+        "image: {bin} ({} bytes) -> {} on {}",
+        image.len(),
+        inst.file,
+        inst.volume
+    );
+
+    let Some(tty) = console_port() else {
+        eprintln!("no serial console found; U-Boot is only reachable over it");
+        exit(1);
+    };
+    demand_exclusive_console(&tty);
+    println!("+ console {tty} @{}, interrupting U-Boot", p.console_baud);
+    stty(&tty, p.console_baud);
+
+    let write = format!("fatwrite {} {load_addr} {} {:x}", inst.volume, inst.file, image.len());
+    let mut port =
+        match ymodem_to_uboot(&tty, &image, load_addr, &[write], p.console_baud, p.soft_reboot) {
+            Ok(port) => port,
+            Err(e) => {
+                eprintln!("serial load failed: {e}");
+                exit(1);
+            }
+        };
+
+    // fatwrite names the byte count it committed. Anything else, a full
+    // volume or a partition that is not there, leaves the board booting
+    // its previous image and must not be reported as an install.
+    let reply = read_for(&mut port, 6);
+    print!("{reply}");
+    let _ = std::io::stdout().flush();
+    if !reply.contains("bytes written") {
+        eprintln!("\nfatwrite did not confirm the write; the board still holds its old image");
+        exit(1);
+    }
+
+    // Prove it, by running the same `bootcmd` a cold start runs. Not
+    // `boot` and not `reset`: this U-Boot is built without CMD_BOOTD,
+    // and with no watchdog or sysreset driver its `reset` prints
+    // "resetting ..." and returns to the prompt.
+    println!("+ written; running bootcmd to boot it from storage");
+    let _ = port.write_all(b"run bootcmd\n");
+    let mut seen = String::new();
+    for _ in 0..25 {
+        let chunk = read_for(&mut port, 1);
+        print!("{chunk}");
+        let _ = std::io::stdout().flush();
+        seen.push_str(&chunk);
+        if seen.contains("thyra>") {
+            println!("\n+ booted from {} on {}", inst.file, inst.volume);
+            return;
+        }
+    }
+    eprintln!("\nthe board never reached a ThyraOS prompt; the image is installed but not proven");
+    exit(1);
 }
 
 /// The MAiX Amigo's "Sipeed USB to Dual Uart" bridge: two cu.usbserial
@@ -686,11 +828,14 @@ fn console_port() -> Option<String> {
 ///
 /// Y-modem here is deliberately minimal: one file, 1 KiB data blocks,
 /// CRC-16/XMODEM, and the trailing empty header that ends the batch.
+/// Push `image` into the board's RAM at `load_addr` over U-Boot's
+/// Y-modem receiver, then run `after` at the prompt. The caller decides
+/// what "after" means: branch to the image, or write it to storage.
 fn ymodem_to_uboot(
     tty: &str,
     image: &[u8],
     load_addr: &str,
-    pre_go: &[&str],
+    after: &[String],
     baud: u32,
     soft_reboot: bool,
 ) -> Result<std::fs::File, String> {
@@ -809,13 +954,11 @@ fn ymodem_to_uboot(
     let _ = expect_ack(&mut port);
 
     std::thread::sleep(std::time::Duration::from_millis(300));
-    for c in pre_go {
+    for c in after {
         port.write_all(format!("{c}\n").as_bytes())
             .map_err(|e| e.to_string())?;
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
-    port.write_all(format!("go {load_addr}\n").as_bytes())
-        .map_err(|e| e.to_string())?;
     Ok(port)
 }
 
@@ -1059,7 +1202,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             // turned lossy after a replug (seen on the XMC's J-Link).
             serial_suite(p.console_baud, 8)
         }
-        Run::UBoot { load_addr } => {
+        Run::UBoot { load_addr, .. } => {
             let Some(tty) = console_port() else {
                 return "SKIP (no U-Boot serial console found)".into();
             };
@@ -1077,12 +1220,13 @@ fn test_platform(p: &Platform, release: bool) -> String {
             let mut c = Command::new("stty");
             c.args([flag, &tty, &p.console_baud.to_string(), "raw", "-echo", "min", "0", "time", "5"]);
             let _ = c.status();
-            let pre_go: &[&str] = if p.target.starts_with("armv7a") {
-                &["dcache flush", "icache off"]
+            let mut after: Vec<String> = if p.target.starts_with("armv7a") {
+                vec!["dcache flush".into(), "icache off".into()]
             } else {
-                &[]
+                Vec::new()
             };
-            if let Err(e) = ymodem_to_uboot(&tty, &image, load_addr, pre_go, p.console_baud, p.soft_reboot) {
+            after.push(format!("go {load_addr}"));
+            if let Err(e) = ymodem_to_uboot(&tty, &image, load_addr, &after, p.console_baud, p.soft_reboot) {
                 return format!("SKIP (U-Boot load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(4));

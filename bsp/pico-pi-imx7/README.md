@@ -11,10 +11,42 @@ kernel itself needed no changes.
   and muxed at hand-off; the driver only moves bytes. Transmit waits on
   the FIFO are bounded and drop the byte rather than block forever, so a
   missing character means the TxFIFO stopped draining (see the gotchas).
-- **Boot**: chainloaded by U-Boot 2015.04 over Y-modem.
-  `cargo xtask run pico [--example NAME]` does the whole sequence:
-  `loady 0x80800000`, transfer, `dcache flush`, `icache off`, `go`.
-  Linux stays on eMMC untouched; nothing is flashed.
+- **Boot**: the board owns itself. The vendor Linux is gone and the
+  eMMC carries U-Boot 2024.01 built from source, which loads ThyraOS
+  with no host attached. Two ways in:
+  - `cargo xtask run pico [--example NAME]`: a RAM-only load for the
+    edit/test loop. `loady 0x80800000`, transfer, `dcache flush`,
+    `icache off`, `go`. Storage is untouched, so a power cycle brings
+    back whatever is installed.
+  - `cargo xtask install pico [--board-app]`: the same Y-modem
+    transfer, then `fatwrite` to the eMMC's FAT32 partition as
+    `thyra.bin`, which the saved `bootcmd` loads. Then it resets so the
+    boot chain proves itself. Only the console is used, so this needs
+    no USB gadget and no root.
+- **eMMC layout**: everything the bootloader needs lives in raw sectors
+  below the partition, never as a file inside it.
+
+  | Region | Sector |
+  |---|---|
+  | SPL, IVT magic `d1 00 20 40` | 2 to 79 |
+  | `u-boot.img` | 138 (`0x8a`) to 1190 |
+  | U-Boot environment | 1536 to 1551 |
+  | FAT32 partition, holds `thyra.bin` | 8192 onward |
+
+  Sector 138 is not a choice: this build sets `CONFIG_SPL_FS_FAT` off
+  and `CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x8a`, so the SPL reads
+  the main U-Boot from that raw sector and never looks at a filesystem.
+  Leave U-Boot on the FAT instead and the board prints the SPL banner,
+  then hangs with no serial-download fallback, which reads as dead.
+  Keeping the bootloader out of the filesystem is also what makes the
+  partition safe to reformat: the block device declares those 8192
+  sectors `reserved` and `mkfs` will not cross them.
+- **This U-Boot is a minimal build**, so two commands you would reach
+  for are missing. `CONFIG_CMD_BOOTD` is off, so there is no `boot`;
+  say `run bootcmd`. There is no watchdog or sysreset driver either, so
+  `reset` prints `resetting ...` and returns to the prompt without
+  doing anything. Only ThyraOS can reset this board from software, by
+  driving WDOG1 itself.
 - **Timer**: ARM generic timer, **CNTFRQ = 8 MHz** (measured), driving
   the 100 Hz tick.
 - **Clock**: the A7s run at **792 MHz**. `lscore` measures this rather
@@ -23,9 +55,10 @@ kernel itself needed no changes.
   the core. On silicon that reads **791.99 MHz** against the 792 MHz the
   SoC device tree and U-Boot both state.
 - **Reset**: `reboot` drives WDOG1 (`0x3028_0000`); verified on hardware.
-  It lands back in U-Boot, which autoboots Linux; reload ThyraOS with
-  `cargo xtask run pico`. Handy during bring-up: it removes the need to
-  unplug the USB cable to get back to a `=>` prompt.
+  It lands back in U-Boot, which autoboots the installed `thyra.bin`
+  after a 5 s countdown. Handy during bring-up: hold the console busy
+  during that window and you have a `=>` prompt without unplugging
+  anything.
 - **GIC**: GICv2, distributor `0x3100_1000`, CPU interface `0x3100_2000`.
 
 ## Gotchas found on silicon
