@@ -17,6 +17,7 @@ pub mod api;
 pub mod console;
 pub mod dev;
 pub mod hook;
+pub mod init;
 pub mod ipc;
 pub mod irq;
 pub mod loader;
@@ -192,6 +193,10 @@ pub fn main(boot_info: &BootInfo) -> ! {
         task::ClusterId(boot_info.cluster_id),
     );
     (boot_info.platform_tasks)();
+    init::start(
+        task::CoreId(boot_info.core_id),
+        task::ClusterId(boot_info.cluster_id),
+    );
 
     (boot_info.irq_init)();
     let sched = if boot_info.preemptive {

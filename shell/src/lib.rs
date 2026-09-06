@@ -778,10 +778,10 @@ fn spawn_hook(core: CoreId, cluster: ClusterId) {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), link_section = ".thyra_tasks")]
-#[cfg_attr(target_os = "macos", link_section = "__DATA,thyra_tasks")]
-#[used]
-static REGISTRATION: fn(CoreId, ClusterId) = spawn_hook;
+// The shell is a default app (init), not a service task: the kernel
+// starts it after the services are up, and an image swaps it out by
+// registering a different default app. See ADR 0001.
+thyra_kernel::default_app!("shell", spawn_hook);
 
 /// Reference this from a `#[used]` item in an image that wants the shell
 /// but links nothing that already calls into it (a bare board image),

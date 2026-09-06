@@ -13,7 +13,7 @@ SECTIONS
 
     .rodata : ALIGN(8) { *(.rodata .rodata.*) }
 
-    /* Shell command registry (kernel feature `shell`). */
+    /* Shell command registry (thyra-cmd). */
     .thyra_commands : ALIGN(8) {
         __thyra_commands_start = .;
         KEEP(*(.thyra_commands));
@@ -25,6 +25,13 @@ SECTIONS
         __thyra_tasks_start = .;
         KEEP(*(.thyra_tasks));
         __thyra_tasks_end = .;
+    }
+    /* The default app (init): the one user-facing program the kernel
+       starts after services. See docs/adr/0001. */
+    .thyra_init : ALIGN(8) {
+        __thyra_init_start = .;
+        KEEP(*(.thyra_init));
+        __thyra_init_end = .;
     }
 
     .data : ALIGN(8) { *(.data .data.*) }

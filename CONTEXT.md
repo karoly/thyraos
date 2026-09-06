@@ -95,3 +95,10 @@ that are erased whole and then programmed, never overwritten in place.
 A NOR part registers as both a block device and a flash device; `mount`
 prefers the flash view when a littlefs volume is on it.
 _Avoid_: NOR (the part, not the role), raw device
+
+**Default app (init)**:
+The one user-facing program the kernel starts after its services are up,
+chosen per image: the shell, a GUI shell, or a purpose-built
+application. Registered with `default_app!` into the `.thyra_init`
+section; distinct from system services, which auto-spawn as `#[task]`s.
+_Avoid_: main task, entry point (those are lower-level)

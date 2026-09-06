@@ -36,6 +36,13 @@ SECTIONS
         __thyra_tasks_start = .;
         KEEP(*(.thyra_tasks));
         __thyra_tasks_end = .;
+    }
+    /* The default app (init): the one user-facing program the kernel
+       starts after services. See docs/adr/0001. */
+    .thyra_init : ALIGN(8) {
+        __thyra_init_start = .;
+        KEEP(*(.thyra_init));
+        __thyra_init_end = .;
     } > FLASH
 
     .data : ALIGN(4) {
