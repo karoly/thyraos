@@ -2,16 +2,17 @@
 //! macro that self-registers one into a linker section, and the walk
 //! over that section.
 //!
-//! Always compiled, even without the interactive `shell` feature: a
-//! command is just a `(name, help, fn)` in a linker section, and
-//! placing one costs nothing at runtime. This lets any crate (a
-//! board's device bring-up, an application) declare commands
-//! unconditionally; the interactive session that runs them lives in
-//! [`crate::shell`] and IS gated. Without a shell the entries are
-//! harmless dead data.
+//! A zero-dependency leaf. A command is just a `(name, help, fn)` in a
+//! linker section, and placing one costs nothing at runtime, so any
+//! crate can declare commands unconditionally: a board's device
+//! bring-up, the platform userland, an application. The interactive
+//! session that runs them lives in `thyra-shell`; without it the
+//! entries are harmless dead data. Nothing here touches the kernel.
+
+#![cfg_attr(not(test), no_std)]
 
 /// A registered shell command (placed in the `.thyra_commands` linker
-/// section by [`crate::command!`]).
+/// section by [`command!`]).
 #[repr(C)]
 pub struct Command {
     pub name: &'static str,
@@ -28,7 +29,7 @@ macro_rules! command {
             #[cfg_attr(not(target_os = "macos"), link_section = ".thyra_commands")]
             #[cfg_attr(target_os = "macos", link_section = "__DATA,thyra_commands")]
             #[used]
-            static COMMAND: $crate::cmd::Command = $crate::cmd::Command {
+            static COMMAND: $crate::Command = $crate::Command {
                 name: $name,
                 help: $help,
                 run: $run,
@@ -52,5 +53,18 @@ pub fn registry() -> &'static [Command] {
             start as *const Command,
             (end - start) / core::mem::size_of::<Command>(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // The linker-section walk must work on the host too: proof that the
+    // Mach-O section spelling and ld64's bounds symbols agree.
+    crate::command!("host-test-probe", "exists only to be found", |_| {});
+
+    #[test]
+    fn a_registered_command_is_found_by_the_section_walk() {
+        let found = crate::registry().iter().any(|c| c.name == "host-test-probe");
+        assert!(found, "command section walk found nothing on the host");
     }
 }

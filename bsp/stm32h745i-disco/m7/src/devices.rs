@@ -61,7 +61,7 @@ static RNG_DEVICE: dev::Device = dev::Device {
     flash: None,
 };
 
-thyra_kernel::command!("sdinfo", "identify the on-board eMMC (SDMMC1)", |_| {
+thyra_cmd::command!("sdinfo", "identify the on-board eMMC (SDMMC1)", |_| {
     let r = EMMC.with(|mmc| {
         let (mid, name, psn) = sd::decode_cid(&mmc.cid());
         let name = core::str::from_utf8(&name).unwrap_or("?");
@@ -89,7 +89,7 @@ thyra_kernel::command!("sdinfo", "identify the on-board eMMC (SDMMC1)", |_| {
     }
 });
 
-thyra_kernel::command!("sddiag", "sddiag [hz]: staged eMMC read diagnostics", |args| {
+thyra_cmd::command!("sddiag", "sddiag [hz]: staged eMMC read diagnostics", |args| {
     let hz = args.trim().parse::<u32>().ok();
     let r = EMMC.with(|mmc| {
         if let Some(hz) = hz {
@@ -141,7 +141,7 @@ thyra_kernel::command!("sddiag", "sddiag [hz]: staged eMMC read diagnostics", |a
     }
 });
 
-thyra_kernel::command!("sdread", "sdread [lba]: dump a block's first 64 bytes", |args| {
+thyra_cmd::command!("sdread", "sdread [lba]: dump a block's first 64 bytes", |args| {
     let lba: u32 = match args.trim() {
         "" => 0,
         s => match s.parse() {

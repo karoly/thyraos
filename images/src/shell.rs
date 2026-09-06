@@ -7,7 +7,7 @@
 //! The file/device namespace and the Unix file commands it once held
 //! now live in `thyra-platform`, so any image (not just this example)
 //! gets a usable userland. Everything here registers through
-//! `thyra_kernel::command!`, the same pattern your application uses.
+//! `thyra_cmd::command!`, the same pattern your application uses.
 
 use thyra_kernel::prelude::*;
 
@@ -62,7 +62,7 @@ extern "C" fn app_main(raw: *const thyra_api::ThyraApi) {
     });
 }
 
-thyra_kernel::command!("app", "run the built-in ABI-table proof app", |_| {
+thyra_cmd::command!("app", "run the built-in ABI-table proof app", |_| {
     // The stand-in loader: hand the entry point the table, nothing else.
     let entry: thyra_api::AppEntry = app_main;
     entry(thyra_kernel::api::table());
@@ -119,7 +119,7 @@ mod ptest_cbs {
     }
 }
 
-thyra_kernel::command!("ptest", "self-test the kernel primitives (timers, events, ring, queue, pool, notify)", |_| {
+thyra_cmd::command!("ptest", "self-test the kernel primitives (timers, events, ring, queue, pool, notify)", |_| {
     use core::sync::atomic::Ordering;
     use ptest_cbs::*;
 
@@ -237,7 +237,7 @@ mod rtd16xx_hw {
     use board_current as board;
     use thyra_drivers::rtd16xx::thermal::Thermal;
 
-    thyra_kernel::command!("temp", "die temperature (RTD1619B sensor)", |_| {
+    thyra_cmd::command!("temp", "die temperature (RTD1619B sensor)", |_| {
         // SAFETY: the board declares both blocks and the shell is the
         // only user.
         let t = unsafe { Thermal::new(board::THERMAL.base, board::SCPU_WRAPPER.base) };
@@ -260,7 +260,7 @@ mod xmc_hw {
     use super::*;
     use thyra_drivers::xmc4::{ccu4, dts, fce};
 
-    thyra_kernel::command!("temp", "die temperature (SCU DTS)", |_| {
+    thyra_cmd::command!("temp", "die temperature (SCU DTS)", |_| {
         match dts::measure() {
             None => kprintln!("dts: measurement timeout"),
             Some((raw, milli_c)) => kprintln!(
@@ -271,11 +271,11 @@ mod xmc_hw {
         }
     });
 
-    thyra_kernel::command!("now", "microsecond timebase (CCU4)", |_| {
+    thyra_cmd::command!("now", "microsecond timebase (CCU4)", |_| {
         kprintln!("micros: {}", ccu4::micros()); // started by the platform
     });
 
-    thyra_kernel::command!("crc", "hardware CRC vs soft cross-check (FCE)", |_| {
+    thyra_cmd::command!("crc", "hardware CRC vs soft cross-check (FCE)", |_| {
         let mut c = fce::Crc::new();
         let data = [0x12345678u32, 0x9ABCDEF0, 0xDEADBEEF, 0xC0FFEE00];
         let hw = c.checksum(&data);
@@ -348,7 +348,7 @@ mod nrf_hw {
         }
     }
 
-    thyra_kernel::command!("colorcycle", "colorcycle on|off: 5 s hue wheel on the RGB LED", |args| {
+    thyra_cmd::command!("colorcycle", "colorcycle on|off: 5 s hue wheel on the RGB LED", |args| {
         match args.trim() {
             "on" | "" => {
                 CYCLING.store(true, Ordering::Relaxed);
@@ -374,7 +374,7 @@ mod hw {
     };
     use thyra_hal::I2cBus;
 
-    thyra_kernel::command!("temp", "die temperature + vdda (ADC)", |_| {
+    thyra_cmd::command!("temp", "die temperature + vdda (ADC)", |_| {
         match adc::Adc::new() {
             None => kprintln!("adc: bring-up failed"),
             Some(mut a) => match (a.temperature_mc(), a.vdda_mv()) {
@@ -388,7 +388,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("now", "microsecond timebase (TIM2)", |_| {
+    thyra_cmd::command!("now", "microsecond timebase (TIM2)", |_| {
         static INIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
         if !INIT.swap(true, core::sync::atomic::Ordering::AcqRel) {
             tim::micros_init();
@@ -411,7 +411,7 @@ mod hw {
         i2c::I2c::new(&board::I2C4, i2c::timing_100khz_at_100mhz())
     }
 
-    thyra_kernel::command!("i2cscan", "scan the on-board I2C4 bus", |_| {
+    thyra_cmd::command!("i2cscan", "scan the on-board I2C4 bus", |_| {
         let mut bus = i2c4_up();
         let mut found = 0;
         for addr in 0x08..0x78u8 {
@@ -435,7 +435,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("crc", "hardware CRC vs soft cross-check", |_| {
+    thyra_cmd::command!("crc", "hardware CRC vs soft cross-check", |_| {
         let mut c = crc::Crc::new();
         let data = [0x12345678u32, 0x9ABCDEF0, 0xDEADBEEF, 0xC0FFEE00];
         let hw = c.checksum(&data);
@@ -452,7 +452,7 @@ mod hw {
         );
     });
 
-    thyra_kernel::command!("dmatest", "64 KiB DMA mem-to-mem, verified", |_| {
+    thyra_cmd::command!("dmatest", "64 KiB DMA mem-to-mem, verified", |_| {
         const SRC: usize = 0x2400_0000;
         const DST: usize = 0x2401_0000;
         const WORDS: usize = 16 * 1024;
@@ -480,7 +480,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("pwm", "pwm <0..100>: TIM1_CH1 on PA8 (Arduino D5), self-measured", |args| {
+    thyra_cmd::command!("pwm", "pwm <0..100>: TIM1_CH1 on PA8 (Arduino D5), self-measured", |args| {
         let Ok(duty) = args.trim().parse::<u32>() else {
             return kprintln!("usage: pwm <duty 0..100>");
         };
@@ -509,7 +509,7 @@ mod hw {
         );
     });
 
-    thyra_kernel::command!("dac", "dac [code]: DAC1_OUT1 (PA4) read back via ADC1", |args| {
+    thyra_cmd::command!("dac", "dac [code]: DAC1_OUT1 (PA4) read back via ADC1", |args| {
         let code: u16 = match args.trim() {
             "" => 2048,
             s => match s.parse() {
@@ -544,7 +544,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("date", "date [hh:mm:ss | yyyy-mm-dd]: RTC calendar", |args| {
+    thyra_cmd::command!("date", "date [hh:mm:ss | yyyy-mm-dd]: RTC calendar", |args| {
         let Some((src, kept)) = rtc::init() else {
             return kprintln!("rtc: no oscillator came up");
         };
@@ -594,7 +594,7 @@ mod hw {
         }
     }
 
-    thyra_kernel::command!("wdg", "wdg <1..32>|bite: IWDG1 (unstoppable by design)", |args| {
+    thyra_cmd::command!("wdg", "wdg <1..32>|bite: IWDG1 (unstoppable by design)", |args| {
         if task::current_core().0 != 0 {
             return kprintln!("IWDG1 is the console core's watchdog; run this there");
         }
@@ -619,7 +619,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("resetcause", "why the SoC last reset; `resetcause clear`", |args| {
+    thyra_cmd::command!("resetcause", "why the SoC last reset; `resetcause clear`", |args| {
         const FLAGS: [(u32, &str); 14] = [
             (22, "pin reset"),
             (23, "power-on"),
@@ -655,7 +655,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("hsem", "hsem [take|release <0..31>]: hardware semaphores", |args| {
+    thyra_cmd::command!("hsem", "hsem [take|release <0..31>]: hardware semaphores", |args| {
         let mut w = args.split_whitespace();
         match (w.next(), w.next().and_then(|s| s.parse::<usize>().ok())) {
             (None, _) => {
@@ -698,7 +698,7 @@ mod hw {
         thyra_kernel::ipc::shared_region().map(|base| (base + board::CORE_GATE_OFF) as *mut u32)
     }
 
-    thyra_kernel::command!("core", "core [start|stop|restart]: peer core lifecycle", |args| {
+    thyra_cmd::command!("core", "core [start|stop|restart]: peer core lifecycle", |args| {
         let Some(gate) = gate_slot() else {
             return kprintln!("no peer core on this target");
         };
@@ -708,8 +708,8 @@ mod hw {
                 "gate {}; probe says {}",
                 if open { "open (c1 may run)" } else { "held (c1 parked)" },
                 match thyra_platform::probe_peer(1) {
-                    Some(thyra_kernel::shell::PeerState::Answering { .. }) => "answering",
-                    Some(thyra_kernel::shell::PeerState::Silent) => "silent",
+                    Some(thyra_shell::PeerState::Answering { .. }) => "answering",
+                    Some(thyra_shell::PeerState::Silent) => "silent",
                     None => "n/a",
                 }
             ),
@@ -755,7 +755,7 @@ mod hw {
         }
     }
 
-    thyra_kernel::command!("sdram", "bring up the FMC SDRAM and pattern-test it", |arg| {
+    thyra_cmd::command!("sdram", "bring up the FMC SDRAM and pattern-test it", |arg| {
         sdram_up();
         // Quick pass by default: first 64 KB. `sdram full` sweeps all
         // 8 MB, which also spans every row the refresh timer must keep
@@ -795,7 +795,7 @@ mod hw {
         }
     });
 
-    thyra_kernel::command!("gui", "touch demo: thyra-gui widgets on the panel (EXIT ends it)", |_| {
+    thyra_cmd::command!("gui", "touch demo: thyra-gui widgets on the panel (EXIT ends it)", |_| {
         use thyra_drivers::ft5336;
         use thyra_gui::{ui, Color, Rect, Surface};
 
@@ -1034,7 +1034,7 @@ mod hw {
         );
     });
 
-    thyra_kernel::command!("touch", "poll the FT5336: prints touches for 10 s", |_| {
+    thyra_cmd::command!("touch", "poll the FT5336: prints touches for 10 s", |_| {
         use thyra_drivers::ft5336;
         let mut bus = i2c4_up();
         match ft5336::probe(&mut bus) {
@@ -1104,7 +1104,7 @@ mod hw {
         Some(fb)
     }
 
-    thyra_kernel::command!("lcd", "light the panel: DMA2D color bars + scan check", |_| {
+    thyra_cmd::command!("lcd", "light the panel: DMA2D color bars + scan check", |_| {
         let (w, h) = (board::LCD_WIDTH, board::LCD_HEIGHT);
         let Some(fb) = lcd_up() else {
             return kprintln!("lcd: PLL3 never locked: FAIL");
@@ -1137,7 +1137,7 @@ mod hw {
         );
     });
 
-    thyra_kernel::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
+    thyra_cmd::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
         static ROUTED: AtomicBool = AtomicBool::new(false);
         if !ROUTED.swap(true, Ordering::AcqRel) {
             for p in [board::QSPI_CLK, board::QSPI_NCS, board::QSPI_BK1_IO0, board::QSPI_BK1_IO1] {
@@ -1178,7 +1178,7 @@ mod hw {
         eth::Mdio::new()
     }
 
-    thyra_kernel::command!("eth", "PHY over MDIO: id, link, negotiated mode", |_| {
+    thyra_cmd::command!("eth", "PHY over MDIO: id, link, negotiated mode", |_| {
         use thyra_drivers::phy;
         let mut mdio = mdio_up();
         let Some(addr) = phy::find(&mut mdio, board::ETH_PHY_ADDR) else {

@@ -1,12 +1,14 @@
-//! The interactive console shell (cargo feature `shell`).
+#![no_std]
+
+//! The interactive console shell: line editor, history, tab
+//! completion, the read-execute loop, and the builtins.
 //!
-//! Opt in from your application's manifest:
-//! `thyra-kernel = { path = "../kernel", features = ["shell"] }`
-//!
-//! Commands self-register from any linked crate via [`crate::command!`]:
+//! Link this crate into an image to get a shell; the platform userland
+//! already does. Commands self-register from any linked crate via
+//! [`thyra_cmd::command!`]:
 //!
 //! ```ignore
-//! thyra_kernel::command!("temp", "die temperature", |_args| {
+//! thyra_cmd::command!("temp", "die temperature", |_args| {
 //!     kprintln!("...");
 //! });
 //! ```
@@ -14,15 +16,14 @@
 //! Builtins: help, echo, uptime, ps (this core), free, kill, heartbeat,
 //! overflow (stack-guard recovery test).
 
-use crate::cmd::registry;
-use crate::command;
-use crate::hook::AtomicHook;
-use crate::task::{ClusterId, CoreId, Placement, Task};
-use crate::{console, kprint, kprintln, sched, timer};
+use thyra_cmd::{command, registry};
+use thyra_kernel::hook::AtomicHook;
+use thyra_kernel::task::{ClusterId, CoreId, Placement, Task};
+use thyra_kernel::{console, kprint, kprintln, sched, timer};
 
-// The `Command` type and the `command!` macro live in `crate::cmd`,
-// which is always compiled; this module is the interactive session on
-// top of that registry, gated on the `shell` feature.
+// The Command type and the command! macro live in `thyra-cmd`, a
+// zero-dependency leaf; this crate is the interactive session on top
+// of that registry.
 
 // ---- builtins --------------------------------------------------------------
 
@@ -128,7 +129,7 @@ fn cell(args: core::fmt::Arguments) -> Cell {
 }
 
 command!("lscore", "cores of this SoC, arch and clock", |_| {
-    let p = crate::platform();
+    let p = thyra_kernel::platform();
     if p.cpus.is_empty() {
         kprintln!("lscore: this board has not declared its cores");
         return;
@@ -195,7 +196,7 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
 });
 
 command!("lsmem", "memory map: kind, size and speed", |_| {
-    let p = crate::platform();
+    let p = thyra_kernel::platform();
     if p.memories.is_empty() {
         kprintln!("lsmem: this board has not declared its memories");
     } else {
@@ -218,7 +219,7 @@ command!("lsmem", "memory map: kind, size and speed", |_| {
 
 command!("reboot", "reset the SoC", |_| {
     kprintln!("rebooting…");
-    (crate::platform().reboot)()
+    (thyra_kernel::platform().reboot)()
 });
 
 /// Peer kill, registered alongside [`set_ps_all`] by the transport
@@ -236,7 +237,7 @@ command!("kill", "kill [cN] <id>: terminate a thread (ids from ps)", |args| {
             let (Ok(core), Ok(id)) = (core[1..].parse::<u8>(), id.parse::<u32>()) else {
                 return kprintln!("usage: kill [cN] <id>");
             };
-            if core as usize == crate::task::current_core().0 as usize {
+            if core as usize == thyra_kernel::task::current_core().0 as usize {
                 return kprintln!("that is this core; plain `kill {id}`");
             }
             match PEER_KILL.get() {
@@ -442,12 +443,12 @@ pub const GREET_AFTER_IDLE_S: u32 = 60;
 /// The attachment banner: who this is, what it runs on, and the
 /// one-line core and memory summary (details: `lscore`, `lsmem`).
 pub fn greeting() {
-    let p = crate::platform();
+    let p = thyra_kernel::platform();
     kprintln!("");
     if p.platform.is_empty() {
-        kprintln!("{} v{}", crate::NAME, crate::VERSION);
+        kprintln!("{} v{}", thyra_kernel::NAME, thyra_kernel::VERSION);
     } else {
-        kprintln!("{} v{} on {} ({})", crate::NAME, crate::VERSION, p.platform, p.arch);
+        kprintln!("{} v{} on {} ({})", thyra_kernel::NAME, thyra_kernel::VERSION, p.platform, p.arch);
     }
     if !p.cpus.is_empty() {
         kprint!("cores:");
@@ -781,3 +782,8 @@ fn spawn_hook(core: CoreId, cluster: ClusterId) {
 #[cfg_attr(target_os = "macos", link_section = "__DATA,thyra_tasks")]
 #[used]
 static REGISTRATION: fn(CoreId, ClusterId) = spawn_hook;
+
+/// Reference this from a `#[used]` item in an image that wants the shell
+/// but links nothing that already calls into it (a bare board image),
+/// so the linker keeps the self-registered shell task.
+pub fn anchor() {}

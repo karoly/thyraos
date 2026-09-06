@@ -10,7 +10,8 @@ authors.workspace = true
 # via the non-coherent log ring the A7 pumps.
 [dependencies]
 board-current = { path = "../../current", features = ["pico-pi-imx7"] }
-thyra-kernel = { path = "../../../kernel", features = ["shell"] }
+thyra-kernel = { path = "../../../kernel" }
+thyra-shell = { path = "../../../shell" }
 thyra-drivers = { path = "../../../drivers" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em" }
 thyra-images = { path = "../../../images", optional = true }

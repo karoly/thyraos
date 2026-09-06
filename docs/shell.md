@@ -1,6 +1,6 @@
 # The built-in shell
 
-The interactive console (kernel feature `shell`). It exists to make
+The interactive console (the `thyra-shell` crate). It exists to make
 every kernel and driver claim provable from a serial port: if a feature
 cannot be demonstrated through a command, it is not considered done.
 
@@ -11,7 +11,7 @@ with left/right, Home/End (also Ctrl-A/Ctrl-E), Delete and backspace
 all working mid-line; ESC clears the line. History (up/down) recalls
 the last commands, and a recalled line is editable like any other.
 Tab completion: command names complete natively; arguments complete
-through a pluggable completer (`shell::set_completer`), which the
+through a pluggable completer (`thyra_shell::set_completer`), which the
 examples wire to the path tree so `cat /mnt/em<TAB>` works (a
 mid-line Tab first jumps to the end, so what completes is what you
 see). `exit` closes the session (the next byte reopens it); after

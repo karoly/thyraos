@@ -77,7 +77,7 @@ The API underneath, all in the prelude:
 - **Console**: `kprintln!` out, `console::stdin_read()` in (interrupt-fed).
 - **Interrupts**: `irq::register(line, handler)`, controller-agnostic.
 - **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
-- **Shell** (kernel feature `shell`): the interactive console with
+- **Shell** (the `thyra-shell` crate): the interactive console with
   builtins (`help`, `ps`, `stacks`, `kill [cN]`, `uptime`, `heartbeat`,
   `echo`); line editing with history and tab completion (command
   names natively; arguments through a pluggable completer, which the
@@ -123,7 +123,7 @@ target; each module's doc comment states its expected output):
 | `mutex` | the priority-inversion scenario, survived: watch LOW get boosted past MID |
 | `lifecycle` | tasks exit by returning; join; `Task::release` slot recycling |
 | `channel` | typed request/response with the worker on the other core; throughput demo |
-| `shell` | the kernel shell feature + example commands: the cross-core `ps` view, `prime <n>` (computed by the M4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
+| `shell` | links `thyra-shell` + example commands: the cross-core `ps` view, `prime <n>` (computed by the M4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG; via the board device tree |
 
 Adding one: drop `images/src/yours.rs` with `#[task]` fns, add

@@ -64,19 +64,33 @@ same selection, so placements like `on = cluster(1)` resolve consistently.
 
 ## Adding the shell to your application
 
-The diagnostic shell is a kernel feature. Opt in from
+The diagnostic shell is the `thyra-shell` crate, a client of the
+kernel's public API rather than part of it. Opt in from
 `apps/application/Cargo.toml`:
 
 ```toml
-thyra-kernel = { path = "../../kernel", features = ["shell"] }
+thyra-shell = { path = "../../shell" }
 ```
 
-That alone gives you the console with the builtins (`help`, `ps`,
-`stacks`, `kill`, `uptime`, `heartbeat`, `echo`). Add your own commands
-from anywhere in your code:
+Nothing in a bare application calls into the shell, so anchor its
+self-registered task once, so the linker keeps it:
 
 ```rust
-thyra_kernel::command!("mode", "get/set the operating mode", |args| {
+#[used]
+static _SHELL: fn() = thyra_shell::anchor;
+```
+
+That gives you the console with the builtins (`help`, `ps`, `stacks`,
+`kill`, `uptime`, `heartbeat`, `echo`). To add your own commands, depend
+on the tiny `thyra-cmd` crate (the command registry, no kernel or shell
+pulled in) and declare them from anywhere in your code:
+
+```toml
+thyra-cmd = { path = "../../cmd" }
+```
+
+```rust
+thyra_cmd::command!("mode", "get/set the operating mode", |args| {
     kprintln!("mode: {args}");
 });
 ```

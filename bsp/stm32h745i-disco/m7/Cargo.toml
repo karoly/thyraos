@@ -7,6 +7,7 @@ authors.workspace = true
 
 [dependencies]
 thyra-kernel = { path = "../../../kernel" }
+thyra-cmd = { path = "../../../cmd" }
 # The application linked into this image: the user's app (default) or,
 # via `cargo xtask ... --example NAME`, a demo from images/.
 application = { path = "../../../apps/application", optional = true }

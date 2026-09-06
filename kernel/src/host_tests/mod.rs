@@ -17,7 +17,6 @@
 mod dev;
 mod fake_arch;
 mod irq;
-mod registry;
 mod sched;
 mod waitset;
 

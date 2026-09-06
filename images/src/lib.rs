@@ -17,6 +17,14 @@
 
 #![no_std]
 
+// Every example image carries the interactive shell, as it did when the
+// shell lived in the kernel: the platform dependency turned the kernel's
+// `shell` feature on for all of them. The shell task now self-registers
+// from `thyra-shell`, so anchor it here (a `#[used]` reference the linker
+// cannot drop) to keep that behaviour for images that never call into it.
+#[used]
+static _SHELL_ANCHOR: fn() = thyra_shell::anchor;
+
 #[cfg(feature = "hello")]
 mod hello;
 

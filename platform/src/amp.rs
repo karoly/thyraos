@@ -43,12 +43,12 @@ fn chan_init(_: usize) {
         ctld.reset();
     }
     // lscore's peer state comes from asking, not from the core table.
-    thyra_kernel::shell::set_peer_probe(probe_peer);
+    thyra_shell::set_peer_probe(probe_peer);
     // Apps see peer thread tables through the same query protocol.
     thyra_kernel::api::set_peer_table_hook(peer_table_hook);
     // `ps` shows every reachable core; `kill cN <id>` reaches peers.
-    thyra_kernel::shell::set_ps_all(ps_all);
-    thyra_kernel::shell::set_peer_kill(peer_kill);
+    thyra_shell::set_ps_all(ps_all);
+    thyra_shell::set_peer_kill(peer_kill);
 }
 
 /// The ps channels are one producer/consumer pair, but their client
@@ -60,8 +60,8 @@ static PS_CLIENT: thyra_kernel::sync::Mutex<()> = thyra_kernel::sync::Mutex::new
 /// Ask the peer for its thread table and report only whether it
 /// answered: `lscore`'s evidence, gathered the way `ps` gathers its
 /// rows. Only the console core owns the query direction.
-pub fn probe_peer(_core: u8) -> Option<thyra_kernel::shell::PeerState> {
-    use thyra_kernel::shell::PeerState;
+pub fn probe_peer(_core: u8) -> Option<thyra_shell::PeerState> {
+    use thyra_shell::PeerState;
     if ipc::shared_region().is_none() || task::current_core().0 != 0 {
         return None;
     }
@@ -100,7 +100,7 @@ fn rshell_main(_: usize) {
         crate::comm::key_channel().try_recv()
     }
     loop {
-        thyra_kernel::shell::session("m4> ", read_key, try_key);
+        thyra_shell::session("m4> ", read_key, try_key);
         // `exit` on the remote side closes the tunnel: raise the flag
         // the M7's `connect` loop watches, then wait for the next
         // connection's first keystroke.
@@ -110,7 +110,7 @@ fn rshell_main(_: usize) {
     }
 }
 
-thyra_kernel::command!("connect", "shell into the peer core (exit or ctrl-d closes)", |_| {
+thyra_cmd::command!("connect", "shell into the peer core (exit or ctrl-d closes)", |_| {
     if ipc::shared_region().is_none() {
         return kprintln!("no peer core on this target");
     }
@@ -138,7 +138,7 @@ thyra_kernel::command!("connect", "shell into the peer core (exit or ctrl-d clos
     }
 });
 
-thyra_kernel::command!("prime", "prime <n>: ask the worker core", |args| {
+thyra_cmd::command!("prime", "prime <n>: ask the worker core", |args| {
     let Ok(n) = args.parse::<u64>() else {
         return kprintln!("usage: prime <n>");
     };
@@ -521,7 +521,7 @@ pub fn ctl_ask(op: u8, arg: u32) -> Option<crate::comm::CtlReply> {
     ctlr.recv_timeout(300)
 }
 
-thyra_kernel::command!("spawn", "spawn <path>: run a loadable app on the peer core", |args| {
+thyra_cmd::command!("spawn", "spawn <path>: run a loadable app on the peer core", |args| {
     use crate::comm::*;
     let word = args.trim();
     if word.is_empty() {

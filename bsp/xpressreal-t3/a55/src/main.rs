@@ -49,7 +49,7 @@ fn mpidr_of(core: u64) -> u64 {
     core << 8
 }
 
-thyra_kernel::command!("core", "core [start N|status]: secondary A55 bring-up", |args| {
+thyra_cmd::command!("core", "core [start N|status]: secondary A55 bring-up", |args| {
     let mut w = args.split_whitespace();
     match (w.next(), w.next()) {
         (None, _) | (Some("status"), _) => {
@@ -121,7 +121,7 @@ fn spread_worker() {
     }
 }
 
-thyra_kernel::command!("spread", "run 4 unpinned spinners; report their cores", |_| {
+thyra_cmd::command!("spread", "run 4 unpinned spinners; report their cores", |_| {
     let mut ids = [None; 4];
     for (i, t) in SPREAD.iter().enumerate() {
         ids[i] = t.spawn("spread", 2, spread_worker).ok();
@@ -143,7 +143,7 @@ thyra_kernel::command!("spread", "run 4 unpinned spinners; report their cores", 
     }
 });
 
-thyra_kernel::command!("pin", "pin <core>: run a spinner pinned to that core", |args| {
+thyra_cmd::command!("pin", "pin <core>: run a spinner pinned to that core", |args| {
     let Ok(n) = args.trim().parse::<usize>() else {
         return thyra_kernel::kprintln!("usage: pin <0..3>");
     };

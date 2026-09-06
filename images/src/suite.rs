@@ -1970,7 +1970,7 @@ fn daemon_note(blob: &[u8]) -> bool {
 
 // ---- memory latency probe --------------------------------------------------
 
-thyra_kernel::command!("memlat", "memlat <hex-addr> <hex-len>: dependent-read cyc/access", |args| {
+thyra_cmd::command!("memlat", "memlat <hex-addr> <hex-len>: dependent-read cyc/access", |args| {
     let mut w = args.split_whitespace();
     let (Some(a), Some(l)) = (w.next(), w.next()) else {
         return kprintln!("usage: memlat <hex-addr> <hex-len> (WRITES to that region)");
@@ -2107,7 +2107,7 @@ fn suite_main(_: usize) {
 // and stream into the void; the shell reruns it for whoever is
 // attached now, by waking the suite thread rather than calling into
 // the suite on its own much shallower stack.
-thyra_kernel::command!("suite", "run the validation suite ('suite soak': 60 s soak)", |args| {
+thyra_cmd::command!("suite", "run the validation suite ('suite soak': 60 s soak)", |args| {
     let tid = SUITE_TID.load(Ordering::Acquire);
     if tid == usize::MAX {
         kprintln!("suite: the suite task is not running");

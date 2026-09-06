@@ -41,7 +41,7 @@ pub use net::attach_wifi;
 
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
-thyra_kernel::command!("peek", "peek <hexaddr> [words]: read memory (faults kill the shell)", |args| {
+thyra_cmd::command!("peek", "peek <hexaddr> [words]: read memory (faults kill the shell)", |args| {
     let mut it = args.trim().split_whitespace();
     let addr = it
         .next()
@@ -57,7 +57,7 @@ thyra_kernel::command!("peek", "peek <hexaddr> [words]: read memory (faults kill
     }
 });
 
-thyra_kernel::command!("poke", "poke <hexaddr> <hexval>: write one word (no seatbelt)", |args| {
+thyra_cmd::command!("poke", "poke <hexaddr> <hexval>: write one word (no seatbelt)", |args| {
     let mut it = args.trim().split_whitespace();
     let addr = it
         .next()
@@ -73,7 +73,7 @@ thyra_kernel::command!("poke", "poke <hexaddr> <hexval>: write one word (no seat
     kprintln!("  {a:#010x} <- {v:08x} (reads back {back:08x})");
 });
 
-thyra_kernel::command!("dt", "dt [ls|cat <path>]: the firmware-passed device tree", |args| {
+thyra_cmd::command!("dt", "dt [ls|cat <path>]: the firmware-passed device tree", |args| {
     let Some(addr) = thyra_kernel::dtb_addr() else {
         return kprintln!("no device tree was passed to this kernel");
     };
@@ -437,7 +437,7 @@ fn check_dir(path: &str) -> Result<(), &'static str> {
     }
 }
 
-thyra_kernel::command!("cd", "cd [path]: change directory (.. and relative paths work)", |args| {
+thyra_cmd::command!("cd", "cd [path]: change directory (.. and relative paths work)", |args| {
     let target = args.trim();
     let resolved = match resolve(if target.is_empty() { "/" } else { target }) {
         Some(r) => r,
@@ -449,7 +449,7 @@ thyra_kernel::command!("cd", "cd [path]: change directory (.. and relative paths
     }
 });
 
-thyra_kernel::command!("pwd", "print the working directory", |_| {
+thyra_cmd::command!("pwd", "print the working directory", |_| {
     kprintln!("{}", CWD.lock().as_str());
 });
 
@@ -554,11 +554,11 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
 /// M4's remote shell completes too.
 #[task(name = "tabcomp", prio = 1, stack = 2048, on = cores(0, 1))]
 fn tabcomp(_: usize) {
-    thyra_kernel::shell::set_completer(path_complete);
-    thyra_kernel::shell::set_command_fallback(exec_fallback);
+    thyra_shell::set_completer(path_complete);
+    thyra_shell::set_command_fallback(exec_fallback);
 }
 
-thyra_kernel::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>", |args| {
+thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>", |args| {
     use thyra_kernel::dev;
     let dev = match args.trim() {
         "" => dev::first(dev::Class::Block),
@@ -586,7 +586,7 @@ thyra_kernel::command!("mount", "mount [dev]: mount a storage device at /mnt/<de
     }
 });
 
-thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
+thyra_cmd::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     let name = args.trim();
     if mounts().unmount(name) {
         kprintln!("unmounted /mnt/{name}");
@@ -595,7 +595,7 @@ thyra_kernel::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     }
 });
 
-thyra_kernel::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format <dev> empty (DESTROYS it)", |args| {
+thyra_cmd::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format <dev> empty (DESTROYS it)", |args| {
     // The target is always named: a board with an SD slot AND a NOR
     // flash must never guess which one dies. Write policy stays with
     // the device: a read-only registration refuses the first block and
@@ -712,7 +712,7 @@ impl core::fmt::Write for SmallCell<'_> {
     }
 }
 
-thyra_kernel::command!("df", "df: free space on every mounted volume", |_| {
+thyra_cmd::command!("df", "df: free space on every mounted volume", |_| {
     let (mut n, mut tsize, mut tused) = (0u32, 0u64, 0u64);
     kprintln!("{:<10} {:>6} {:>6} {:>6} {:>4}  mounted on", "volume", "size", "used", "avail", "use%");
     mounts().for_each(|name, vol| {
@@ -807,7 +807,7 @@ fn copy_err(e: thyra_fs::FsError) -> &'static str {
     }
 }
 
-thyra_kernel::command!("cp", "cp <src> <dst>: copy a file (/rom or /mnt to /mnt)", |args| {
+thyra_cmd::command!("cp", "cp <src> <dst>: copy a file (/rom or /mnt to /mnt)", |args| {
     let mut w = args.split_whitespace();
     let (Some(s), Some(d), None) = (w.next(), w.next(), w.next()) else {
         return kprintln!("usage: cp <src> <dst>");
@@ -821,7 +821,7 @@ thyra_kernel::command!("cp", "cp <src> <dst>: copy a file (/rom or /mnt to /mnt)
     }
 });
 
-thyra_kernel::command!("mv", "mv <src> <dst>: move or rename a file", |args| {
+thyra_cmd::command!("mv", "mv <src> <dst>: move or rename a file", |args| {
     let mut w = args.split_whitespace();
     let (Some(s), Some(d), None) = (w.next(), w.next(), w.next()) else {
         return kprintln!("usage: mv <src> <dst>");
@@ -854,7 +854,7 @@ thyra_kernel::command!("mv", "mv <src> <dst>: move or rename a file", |args| {
     }
 });
 
-thyra_kernel::command!("rm", "rm <file>: delete a file", |args| {
+thyra_cmd::command!("rm", "rm <file>: delete a file", |args| {
     let Some(p) = resolve(args.trim()) else {
         return kprintln!("rm: path too long");
     };
@@ -866,7 +866,7 @@ thyra_kernel::command!("rm", "rm <file>: delete a file", |args| {
     }
 });
 
-thyra_kernel::command!("mkdir", "mkdir <dir>: create a directory", |args| {
+thyra_cmd::command!("mkdir", "mkdir <dir>: create a directory", |args| {
     let Some(p) = resolve(args.trim()) else {
         return kprintln!("mkdir: path too long");
     };
@@ -877,7 +877,7 @@ thyra_kernel::command!("mkdir", "mkdir <dir>: create a directory", |args| {
     }
 });
 
-thyra_kernel::command!("rmdir", "rmdir <dir>: remove an empty directory", |args| {
+thyra_cmd::command!("rmdir", "rmdir <dir>: remove an empty directory", |args| {
     let Some(p) = resolve(args.trim()) else {
         return kprintln!("rmdir: path too long");
     };
@@ -888,7 +888,7 @@ thyra_kernel::command!("rmdir", "rmdir <dir>: remove an empty directory", |args|
     }
 });
 
-thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
+thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
     let Some(resolved) = resolve(args.trim()) else {
         return kprintln!("ls: path too long");
     };
@@ -949,7 +949,7 @@ thyra_kernel::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args|
     }
 });
 
-thyra_kernel::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
+thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
     if args.trim().is_empty() {
         return kprintln!("usage: cat </dev/x | /dt/node | /mnt/vol/file>");
     }
@@ -1002,7 +1002,7 @@ thyra_kernel::command!("cat", "cat <path>: a file, a device, a tree node", |args
     }
 });
 
-thyra_kernel::command!("fsum", "fsum <file>: FNV-1a checksum (under /mnt)", |args| {
+thyra_cmd::command!("fsum", "fsum <file>: FNV-1a checksum (under /mnt)", |args| {
     if args.trim().is_empty() {
         return kprintln!("usage: fsum /mnt/<vol>/<file>");
     }

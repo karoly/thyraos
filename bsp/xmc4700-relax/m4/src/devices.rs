@@ -57,7 +57,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     flash: None,
 };
 
-thyra_kernel::command!("sdinfo", "identify the card in the microSD slot", |_| {
+thyra_cmd::command!("sdinfo", "identify the card in the microSD slot", |_| {
     match SD.with(|c| Ok((c.name(), c.capacity_blocks(), c.block_addressed()))) {
         Err(_) => kprintln!("sd: no card answered (slot empty?)"),
         Ok((name, cap, ccs)) => kprintln!(
@@ -69,7 +69,7 @@ thyra_kernel::command!("sdinfo", "identify the card in the microSD slot", |_| {
     }
 });
 
-thyra_kernel::command!("sddiag", "sddiag [blocks]: bulk-read soak with progress", |args| {
+thyra_cmd::command!("sddiag", "sddiag [blocks]: bulk-read soak with progress", |args| {
     let count: u32 = args.trim().parse().unwrap_or(1024);
     let mut buf = [0u8; 512];
     let mut sum: u32 = 0x811c_9dc5;
@@ -136,7 +136,7 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     flash: Some(&FLASH),
 };
 
-thyra_kernel::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
+thyra_cmd::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
     let r = FLASH.with(|f| {
         let id = f.nor().jedec_id();
         kprintln!(

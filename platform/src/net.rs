@@ -364,7 +364,7 @@ fn civil(secs: u32) -> (u16, u8, u8, u8, u8, u8) {
 
 // ---- shell commands ---------------------------------------------------------
 
-thyra_kernel::command!("net", "net [sniff|renew]: DHCP bring-up, status, sniffer", |args| {
+thyra_cmd::command!("net", "net [sniff|renew]: DHCP bring-up, status, sniffer", |args| {
     match args.trim() {
         "sniff" => {
             if let Err(e) = link_up() {
@@ -455,7 +455,7 @@ pub fn net_up() -> Result<(), &'static str> {
     Ok(())
 }
 
-thyra_kernel::command!("ntp", "ntp [server]: SNTP time, sets the RTC (UTC)", |args| {
+thyra_cmd::command!("ntp", "ntp [server]: SNTP time, sets the RTC (UTC)", |args| {
     let host = if args.trim().is_empty() { "pool.ntp.org" } else { args.trim() };
     let mut guard = NET.lock();
     let Some(n) = guard.as_mut().filter(|n| n.bound()) else {
@@ -483,7 +483,7 @@ thyra_kernel::command!("ntp", "ntp [server]: SNTP time, sets the RTC (UTC)", |ar
     }
 });
 
-thyra_kernel::command!("http", "http <host>[/path]: GET a page, print the body", |args| {
+thyra_cmd::command!("http", "http <host>[/path]: GET a page, print the body", |args| {
     let arg = args.trim();
     let arg = if arg.is_empty() { "example.com/" } else { arg };
     let (host, path) = match arg.find('/') {
@@ -628,7 +628,7 @@ fn print_rate(dir: &str, bytes: u32, ms: u32, got: u32, sent: u32) {
     );
 }
 
-thyra_kernel::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/speedtest-peer.py", |args| {
+thyra_cmd::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/speedtest-peer.py", |args| {
     let want = thyra_net::parse_ip(args.trim());
     let mut guard = NET.lock();
     let Some(n) = guard.as_mut().filter(|n| n.bound()) else {

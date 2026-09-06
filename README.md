@@ -81,8 +81,11 @@ the whole table precisely because it once was. See
 The tiers sit at the top level: `kernel/` is the portable core,
 `arch/*` supplies boot, vectors and the context switch per instruction
 set, `hal/` holds the traits and the device-tree vocabulary, `drivers/`
-the vendor driver families, `platform/` the shell and the file
-namespace, and `api/` the application ABI. `bsp/<board>/` is a
+the vendor driver families, `platform/` the file and device namespace
+with the Unix file commands, `api/` the application ABI, and the shell
+in two crates: `cmd/` the command registry (a zero-dependency leaf any
+crate uses to declare a command) and `shell/` the interactive console
+built on it. `bsp/<board>/` is a
 `board.dts` plus one image crate per core, with `bsp/current` compiling
 whichever board is selected. `subsys/` holds the subsystems built on
 the tiers: `subsys/fs/` gathers the filesystems, a shared vocabulary

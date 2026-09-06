@@ -59,7 +59,7 @@ fn platform_tasks() {
     M4_PUMP.spawn("m4-pump", 3, m4_pump).unwrap();
 }
 
-thyra_kernel::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_| {
+thyra_cmd::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_| {
     // Re-run the entropy-delay search in case it did not validate at
     // boot, then draw twice and confirm the draws differ.
     let ok = CAAM.init();
@@ -149,7 +149,7 @@ fn m4_stop() {
 // restart`): the DISCO drives its M4 through a shared-SRAM boot gate,
 // this board drives its M4 through the SRC. One UX, per-board
 // mechanism.
-thyra_kernel::command!("core", "core [start|stop|restart]: peer core lifecycle", |args| {
+thyra_cmd::command!("core", "core [start|stop|restart]: peer core lifecycle", |args| {
     match args.trim() {
         "" => thyra_kernel::kprintln!(
             "M4 {} (image {} bytes)",
@@ -276,7 +276,7 @@ static WIFI: thyra_drivers::bcm43xx::wifi::Wifi<thyra_drivers::imx7::usdhc::Usdh
     WIFI_NVRAM_TXT,
 );
 
-thyra_kernel::command!(
+thyra_cmd::command!(
     "wifi",
     "wifi [scan | join <ssid> <pass> | status]: BCM4339 WiFi",
     |args| {

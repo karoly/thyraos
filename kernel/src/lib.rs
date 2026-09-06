@@ -14,7 +14,6 @@ pub use thyra_macros::task;
 extern crate std;
 
 pub mod api;
-pub mod cmd;
 pub mod console;
 pub mod dev;
 pub mod hook;
@@ -26,8 +25,6 @@ pub mod queue;
 pub mod ring;
 pub mod sched;
 pub mod swtimer;
-#[cfg(feature = "shell")]
-pub mod shell;
 pub mod sync;
 pub mod task;
 pub mod timer;
@@ -63,17 +60,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// cores must not depend on a human shell being compiled in. Set once
 /// from [`main`] before any task runs, read-only thereafter, so a
 /// plain static needs no lock.
-pub(crate) struct Platform {
+pub struct Platform {
     pub cpus: &'static [thyra_hal::dt::CpuNode],
     // memories/arch are read only by the shell's lsmem/banner; a
     // shell-less build records them but never reads them.
-    #[cfg_attr(not(feature = "shell"), allow(dead_code))]
     pub memories: &'static [thyra_hal::dt::MemNode],
     pub reboot: fn() -> !,
     pub measure_cpu_hz: fn() -> u32,
     pub core_id: u8,
     pub platform: &'static str,
-    #[cfg_attr(not(feature = "shell"), allow(dead_code))]
     pub arch: &'static str,
 }
 
@@ -87,7 +82,7 @@ pub(crate) static mut PLATFORM: Platform = Platform {
     arch: "",
 };
 
-pub(crate) fn platform() -> &'static Platform {
+pub fn platform() -> &'static Platform {
     // SAFETY: written once in `main` before the scheduler starts; every
     // later access is a read.
     unsafe { &*core::ptr::addr_of!(PLATFORM) }

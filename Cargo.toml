@@ -5,6 +5,8 @@ members = [
     "kernel",
     "macros",
     "hal",
+    "cmd",
+    "shell",
     "arch/aarch64",
     "arch/armv7a",
     "arch/armv7em",

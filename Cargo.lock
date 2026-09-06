@@ -26,6 +26,7 @@ dependencies = [
  "application",
  "board-current",
  "thyra-arch-armv7em",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-hal",
  "thyra-images",
@@ -82,6 +83,7 @@ dependencies = [
  "application",
  "board-current",
  "thyra-arch-armv7a",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-hal",
  "thyra-images",
@@ -100,6 +102,7 @@ dependencies = [
  "thyra-drivers",
  "thyra-images",
  "thyra-kernel",
+ "thyra-shell",
 ]
 
 [[package]]
@@ -133,6 +136,7 @@ dependencies = [
  "application",
  "board-current",
  "thyra-arch-armv7em",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-hal",
  "thyra-images",
@@ -183,6 +187,10 @@ version = "0.1.0"
 dependencies = [
  "thyra-kernel",
 ]
+
+[[package]]
+name = "thyra-cmd"
+version = "0.1.0"
 
 [[package]]
 name = "thyra-drivers"
@@ -236,6 +244,7 @@ dependencies = [
  "thyra-api",
  "thyra-arch-aarch64",
  "thyra-arch-riscv64",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-fdt",
  "thyra-fs",
@@ -244,6 +253,7 @@ dependencies = [
  "thyra-kernel",
  "thyra-net",
  "thyra-platform",
+ "thyra-shell",
  "thyra-suite-report",
 ]
 
@@ -281,6 +291,7 @@ version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-api",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-fdt",
  "thyra-fs",
@@ -288,6 +299,15 @@ dependencies = [
  "thyra-kernel",
  "thyra-lfs",
  "thyra-net",
+ "thyra-shell",
+]
+
+[[package]]
+name = "thyra-shell"
+version = "0.1.0"
+dependencies = [
+ "thyra-cmd",
+ "thyra-kernel",
 ]
 
 [[package]]
@@ -312,6 +332,7 @@ dependencies = [
  "application",
  "board-current",
  "thyra-arch-armv7em",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-hal",
  "thyra-images",
@@ -325,6 +346,7 @@ dependencies = [
  "application",
  "board-current",
  "thyra-arch-aarch64",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-images",
  "thyra-kernel",

@@ -7,6 +7,7 @@
 //! to prove the reader against foreign formatters.
 
 use super::*;
+use thyra_hal::BusError;
 use crate::mkfs::mkfs;
 
 pub(crate) struct RamDisk(pub(crate) Vec<u8>);

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 thyra-kernel = { path = "../../../kernel" }
+thyra-cmd = { path = "../../../cmd" }
 application = { path = "../../../apps/application", optional = true }
 thyra-images = { path = "../../../images", optional = true }
 board-current = { path = "../../current", features = ["xpressreal-t3"] }

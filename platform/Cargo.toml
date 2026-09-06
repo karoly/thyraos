@@ -13,7 +13,9 @@ authors.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-thyra-kernel = { path = "../kernel", features = ["shell"] }
+thyra-kernel = { path = "../kernel" }
+thyra-cmd = { path = "../cmd" }
+thyra-shell = { path = "../shell" }
 thyra-hal = { path = "../hal" }
 thyra-fs = { path = "../subsys/fs/fat" }
 thyra-lfs = { path = "../subsys/fs/lfs" }

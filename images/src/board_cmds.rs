@@ -73,7 +73,7 @@ fn install_led_hook(_: usize) {
     thyra_kernel::api::set_led_hook(led_hook);
 }
 
-thyra_kernel::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
+thyra_cmd::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
     let mut w = args.split_whitespace();
     let (which, action) = (w.next(), w.next());
 
@@ -104,7 +104,7 @@ thyra_kernel::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
     kprintln!("{}: {}", board::LED_NAMES[idx], action.unwrap_or("toggle"));
 });
 
-thyra_kernel::command!("button", "button [<id>|<name>]: read its state", |args| {
+thyra_cmd::command!("button", "button [<id>|<name>]: read its state", |args| {
     fn list() {
         kprintln!("buttons (silkscreen names):");
         for (i, n) in board::BUTTON_NAMES.iter().enumerate() {

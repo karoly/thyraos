@@ -1,0 +1,19 @@
+[package]
+name = "thyra-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The interactive console shell: the line editor, history, tab
+# completion and the read-execute loop, plus the builtins that report
+# the running system (help, ps, reboot, ...). A client of the kernel's
+# public API, not part of it: link this crate into an image to get a
+# shell. Commands come from thyra-cmd's registry, wherever in the tree
+# they were declared.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-kernel = { path = "../kernel" }
+thyra-cmd = { path = "../cmd" }

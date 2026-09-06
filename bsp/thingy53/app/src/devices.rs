@@ -53,7 +53,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     flash: None,
 };
 
-thyra_kernel::command!("flashid", "JEDEC id of the on-board NOR flash", |_| {
+thyra_cmd::command!("flashid", "JEDEC id of the on-board NOR flash", |_| {
     let r = FLASH.with(|f| {
         let id = f.nor().jedec_id();
         kprintln!(
