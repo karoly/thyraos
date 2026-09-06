@@ -323,3 +323,227 @@ fn a_flash_device_mounts_as_littlefs_and_copies_both_ways_with_fat() {
     let free = mounts().with("/mnt/flash0", |vol, _| vol.free_clusters().unwrap()).unwrap();
     assert_eq!(free, FBLOCKS as u32 - 2, "everything came back");
 }
+
+/// Build the same small tree everywhere the walk tests need one:
+///
+/// ```text
+/// <root>/a.txt          "aaa"
+/// <root>/sub/b.txt      "bbbb"
+/// <root>/sub/deep/c.txt "ccccc"
+/// ```
+/// Empty a mounted volume. The test disks are formatted once and keep
+/// whatever the previous test wrote, so a walk test that asserts on a
+/// whole volume has to start from a known-empty one.
+fn wipe(volume: &str) {
+    loop {
+        let mut first = None;
+        mounts()
+            .with(volume, |vol, inner| {
+                vol.list(inner, |e| {
+                    if first.is_none() {
+                        first = Some(std::string::String::from(e.name()));
+                    }
+                })
+            })
+            .unwrap()
+            .unwrap();
+        let Some(name) = first else { return };
+        mounts()
+            .with(volume, |vol, _| crate::tree::remove_tree(vol, &name))
+            .unwrap()
+            .unwrap();
+    }
+}
+
+fn make_tree(root: &str) {
+    let mkdir = |p: &str| mounts().with(p, |vol, inner| vol.mkdir(inner)).unwrap().unwrap();
+    let write = |p: &str, d: &[u8]| {
+        mounts().with(p, |vol, inner| vol.write_all(inner, d)).unwrap().unwrap();
+    };
+    mkdir(root);
+    write(&std::format!("{root}/a.txt"), b"aaa");
+    mkdir(&std::format!("{root}/sub"));
+    write(&std::format!("{root}/sub/b.txt"), b"bbbb");
+    mkdir(&std::format!("{root}/sub/deep"));
+    write(&std::format!("{root}/sub/deep/c.txt"), b"ccccc");
+}
+
+/// Every path under `root`, depth first and sorted, directories marked
+/// with a trailing slash. Written the obvious recursive way, which the
+/// walk under test deliberately is not.
+fn tree_paths(root: &str) -> Vec<std::string::String> {
+    let mut out = Vec::new();
+    let mut here = Vec::new();
+    mounts()
+        .with(root, |vol, inner| {
+            vol.list(inner, |e| here.push((std::string::String::from(e.name()), e.is_dir)))
+        })
+        .unwrap()
+        .unwrap();
+    for (name, is_dir) in here {
+        let child = std::format!("{root}/{name}");
+        if is_dir {
+            out.push(std::format!("{name}/"));
+            for deeper in tree_paths(&child) {
+                out.push(std::format!("{name}/{deeper}"));
+            }
+        } else {
+            out.push(name);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_tree_copies_within_one_volume() {
+    let _h = harness();
+    mounts().mount(&DEV0).expect("mount");
+    wipe("/mnt/ram0");
+    make_tree("/mnt/ram0/src");
+
+    let n = mounts()
+        .with("/mnt/ram0", |vol, _| {
+            crate::tree::copy_tree(&mut crate::tree::Tree::Same(vol), "src", "dst")
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.files, n.dirs, n.bytes), (3, 3, 12), "three files, src/sub/deep, 3+4+5 bytes");
+
+    assert_eq!(tree_paths("/mnt/ram0/dst"), tree_paths("/mnt/ram0/src"));
+    assert_eq!(read_all("/mnt/ram0/dst/sub/deep/c.txt"), b"ccccc");
+    wipe("/mnt/ram0");
+}
+
+#[test]
+fn a_tree_copies_across_volumes() {
+    let _h = harness();
+    mounts().mount(&DEV0).expect("mount 0");
+    mounts().mount(&DEV1).expect("mount 1");
+    wipe("/mnt/ram0");
+    wipe("/mnt/ram1");
+    make_tree("/mnt/ram0/src");
+
+    let n = mounts()
+        .with_two("/mnt/ram0", "/mnt/ram1", |s, _, d, _| {
+            crate::tree::copy_tree(&mut crate::tree::Tree::Cross { src: s, dst: d }, "src", "copy")
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.files, n.dirs), (3, 3));
+    assert_eq!(tree_paths("/mnt/ram1/copy"), tree_paths("/mnt/ram0/src"));
+    assert_eq!(read_all("/mnt/ram1/copy/sub/b.txt"), b"bbbb");
+    wipe("/mnt/ram0");
+    wipe("/mnt/ram1");
+}
+
+#[test]
+fn removing_a_tree_takes_every_level_with_it() {
+    let _h = harness();
+    mounts().mount(&DEV0).expect("mount");
+    wipe("/mnt/ram0");
+    let free_before = mounts().with("/mnt/ram0", |vol, _| vol.free_clusters().unwrap()).unwrap();
+    make_tree("/mnt/ram0/src");
+
+    let n = mounts()
+        .with("/mnt/ram0", |vol, _| crate::tree::remove_tree(vol, "src"))
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.files, n.dirs), (3, 3), "src, sub and deep all went");
+    assert!(tree_paths("/mnt/ram0").is_empty(), "nothing left behind");
+    let free_after = mounts().with("/mnt/ram0", |vol, _| vol.free_clusters().unwrap()).unwrap();
+    assert_eq!(free_after, free_before, "every cluster came back");
+}
+
+#[test]
+fn removing_a_plain_file_needs_no_walk() {
+    let _h = harness();
+    mounts().mount(&DEV0).expect("mount");
+    wipe("/mnt/ram0");
+    mounts().with("/mnt/ram0/one.txt", |vol, inner| vol.write_all(inner, b"x")).unwrap().unwrap();
+    let n = mounts()
+        .with("/mnt/ram0", |vol, _| crate::tree::remove_tree(vol, "one.txt"))
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.files, n.dirs), (1, 0));
+}
+
+#[test]
+fn a_copy_into_its_own_subtree_is_refused_before_it_starts() {
+    let _h = harness();
+    mounts().mount(&DEV0).expect("mount");
+    wipe("/mnt/ram0");
+    make_tree("/mnt/ram0/src");
+    assert_eq!(
+        crate::do_cp("/mnt/ram0/src", "/mnt/ram0/src/sub/inner", true).unwrap_err(),
+        "destination is inside the source"
+    );
+    // The volume root contains everything, including any destination.
+    assert_eq!(
+        crate::do_cp("/mnt/ram0", "/mnt/ram0/anywhere", true).unwrap_err(),
+        "destination is inside the source"
+    );
+    wipe("/mnt/ram0");
+}
+
+#[test]
+fn a_tree_copies_from_fat_onto_littlefs() {
+    let _h = harness();
+    mounts().mount(&DEV0).expect("mount fat");
+    mounts().mount(&FLASH0).expect("mount flash");
+    wipe("/mnt/ram0");
+    wipe("/mnt/flash0");
+    make_tree("/mnt/ram0/src");
+
+    let n = mounts()
+        .with_two("/mnt/ram0", "/mnt/flash0", |s, _, d, _| {
+            crate::tree::copy_tree(&mut crate::tree::Tree::Cross { src: s, dst: d }, "src", "onto")
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!((n.files, n.dirs, n.bytes), (3, 3, 12));
+    assert_eq!(tree_paths("/mnt/flash0/onto"), tree_paths("/mnt/ram0/src"));
+    assert_eq!(read_all("/mnt/flash0/onto/sub/deep/c.txt"), b"ccccc");
+
+    // And back off it again, which is the same walk with the volumes
+    // swapped and a different on-disk format at each end.
+    let back = mounts()
+        .with_two("/mnt/flash0", "/mnt/ram0", |s, _, d, _| {
+            crate::tree::copy_tree(&mut crate::tree::Tree::Cross { src: s, dst: d }, "onto", "back")
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!((back.files, back.dirs), (3, 3));
+    assert_eq!(tree_paths("/mnt/ram0/back"), tree_paths("/mnt/ram0/src"));
+    wipe("/mnt/ram0");
+    wipe("/mnt/flash0");
+}
+
+#[test]
+fn the_recursive_flag_is_only_a_flag_when_it_stands_alone() {
+    use crate::recursive_flag;
+    assert_eq!(recursive_flag("-r a b"), (true, "a b"));
+    assert_eq!(recursive_flag("-R a b"), (true, "a b"));
+    assert_eq!(recursive_flag("  -r   a b  "), (true, "a b"));
+    assert_eq!(recursive_flag("-r"), (true, ""));
+    assert_eq!(recursive_flag("a b"), (false, "a b"));
+    // A name that merely starts with the flag is a name.
+    assert_eq!(recursive_flag("-rf a"), (false, "-rf a"));
+    assert_eq!(recursive_flag("-report.txt b"), (false, "-report.txt b"));
+}
+
+#[test]
+fn inside_knows_a_subtree_from_a_lookalike_sibling() {
+    use crate::inside;
+    assert!(inside("src", "src/sub"));
+    assert!(inside("src", "src/a/b"));
+    assert!(inside("SRC", "src/sub"), "paths here are case-insensitive");
+    // The volume root holds everything, and nothing holds itself.
+    assert!(inside("", "anything"));
+    assert!(!inside("", ""));
+    assert!(!inside("src", "src"));
+    // "srcback" is not inside "src", however it sorts.
+    assert!(!inside("src", "srcback"));
+    assert!(!inside("src", "srcback/deep"));
+    assert!(!inside("src/sub", "src"));
+}

@@ -20,6 +20,7 @@ pub mod comm;
 mod amp;
 pub mod mounts;
 mod fsabi;
+mod tree;
 pub use amp::{ctl_ask, probe_peer};
 pub use mounts::{mounts, with_volume, RegistryDisk};
 
@@ -772,8 +773,9 @@ thyra_cmd::command!("df", "df: free space on every mounted volume", |_| {
 
 /// Copy `src` (an `/mnt` file or a `/rom` built-in) to `dst` under
 /// `/mnt`. A `dst` naming an existing directory receives the file
-/// under its source name, like Unix cp.
-fn do_cp(src: &str, dst: &str) -> Result<u32, &'static str> {
+/// under its source name, like Unix cp. With `recursive`, a directory
+/// source is mirrored whole.
+fn do_cp(src: &str, dst: &str, recursive: bool) -> Result<tree::Count, &'static str> {
     // Resolve "into a directory" up front: append the source's base
     // name when dst is a directory (or a volume root).
     let mut joined = [0u8; PATH_MAX];
@@ -798,16 +800,86 @@ fn do_cp(src: &str, dst: &str) -> Result<u32, &'static str> {
     let (dname, dinner) = mounts::Mounts::split(dst).ok_or("destination must be under /mnt")?;
 
     if let Some(rom) = rom_file(src) {
-        return mounts().with(dst, |vol, inner| vol.write_all(inner, rom).map_err(copy_err))?;
+        let bytes = mounts().with(dst, |vol, inner| vol.write_all(inner, rom).map_err(copy_err))??;
+        return Ok(tree::Count { files: 1, dirs: 0, bytes });
+    }
+    // `/rom` is a flat table of built-ins, not a volume, so a recursive
+    // copy of it is a loop rather than a walk. It is the one way to get
+    // every built-in app onto storage in a single command.
+    if recursive && src.trim_end_matches('/') == "/rom" {
+        let mut n = tree::Count::default();
+        mounts().with(dst, |vol, inner| {
+            vol.mkdir(inner).map_err(copy_err)?;
+            n.dirs += 1;
+            for (name, data) in ROM_FILES {
+                let mut p = [0u8; PATH_MAX];
+                let mut l = 0;
+                for part in [inner, "/", name] {
+                    if l + part.len() > PATH_MAX {
+                        return Err("path too long");
+                    }
+                    p[l..l + part.len()].copy_from_slice(part.as_bytes());
+                    l += part.len();
+                }
+                let path = core::str::from_utf8(&p[..l]).map_err(|_| "bad path")?;
+                n.bytes += vol.write_all(path.trim_start_matches('/'), data).map_err(copy_err)?;
+                n.files += 1;
+            }
+            Ok(())
+        })??;
+        return Ok(n);
     }
     let (sname, sinner) = mounts::Mounts::split(src).ok_or("source must be under /mnt or /rom")?;
     if sname == dname {
         if sinner.eq_ignore_ascii_case(dinner) {
             return Err("source and destination are the same file");
         }
-        return mounts().with(src, |vol, _| vol.copy(sinner, dinner).map_err(copy_err))?;
+        // Mirroring a tree into its own subtree would copy what it just
+        // wrote, for ever.
+        if recursive && inside(sinner, dinner) {
+            return Err("destination is inside the source");
+        }
+        if recursive {
+            return mounts().with(src, |vol, _| {
+                tree::copy_tree(&mut tree::Tree::Same(vol), sinner, dinner).map_err(copy_err)
+            })?;
+        }
+        let bytes = mounts().with(src, |vol, _| vol.copy(sinner, dinner).map_err(copy_err))??;
+        return Ok(tree::Count { files: 1, dirs: 0, bytes });
     }
-    mounts().with_two(src, dst, |s, si, d, di| d.copy_from(s, si, di).map_err(copy_err))?
+    if recursive {
+        return mounts().with_two(src, dst, |s, si, d, di| {
+            tree::copy_tree(&mut tree::Tree::Cross { src: s, dst: d }, si, di).map_err(copy_err)
+        })?;
+    }
+    let bytes =
+        mounts().with_two(src, dst, |s, si, d, di| d.copy_from(s, si, di).map_err(copy_err))??;
+    Ok(tree::Count { files: 1, dirs: 0, bytes })
+}
+
+/// Whether `inner` sits below `outer`, both being paths inside one
+/// volume. An empty `outer` is that volume's root, which contains
+/// everything.
+fn inside(outer: &str, inner: &str) -> bool {
+    if outer.is_empty() {
+        return !inner.is_empty();
+    }
+    inner.len() > outer.len()
+        && inner.as_bytes()[outer.len()] == b'/'
+        && inner[..outer.len()].eq_ignore_ascii_case(outer)
+}
+
+/// Strip a leading `-r` (or `-R`) from a command's arguments.
+fn recursive_flag(args: &str) -> (bool, &str) {
+    let a = args.trim();
+    for f in ["-r", "-R"] {
+        if let Some(rest) = a.strip_prefix(f) {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return (true, rest.trim());
+            }
+        }
+    }
+    (false, a)
 }
 
 fn copy_err(e: thyra_fs::FsError) -> &'static str {
@@ -822,28 +894,41 @@ fn copy_err(e: thyra_fs::FsError) -> &'static str {
         // card; see the board README).
         thyra_fs::FsError::Io(thyra_hal::BusError::Nack) => "device is read-only",
         thyra_fs::FsError::Io(_) => "I/O error",
+        // These carry a written reason: "already exists", "path too
+        // long", a format the driver will not touch. Say it.
+        thyra_fs::FsError::Unsupported(m) => m,
         _ => "filesystem error",
     }
 }
 
-thyra_cmd::command!("cp", "cp <src> <dst>: copy a file (/rom or /mnt to /mnt)", |args| {
-    let mut w = args.split_whitespace();
+thyra_cmd::command!("cp", "cp [-r] <src> <dst>: copy a file, or a tree with -r", |args| {
+    let (recursive, rest) = recursive_flag(args);
+    let mut w = rest.split_whitespace();
     let (Some(s), Some(d), None) = (w.next(), w.next(), w.next()) else {
-        return kprintln!("usage: cp <src> <dst>");
+        return kprintln!("usage: cp [-r] <src> <dst>");
     };
     let (Some(src), Some(dst)) = (resolve(s), resolve(d)) else {
         return kprintln!("cp: path too long");
     };
-    match do_cp(src.as_str(), dst.as_str()) {
+    match do_cp(src.as_str(), dst.as_str(), recursive) {
         Err(e) => kprintln!("cp: {e}"),
-        Ok(bytes) => kprintln!("{bytes} bytes copied"),
+        Ok(n) if n.dirs == 0 => kprintln!("{} bytes copied", n.bytes),
+        Ok(n) => kprintln!(
+            "{} file{}, {} director{}, {} bytes copied",
+            n.files,
+            if n.files == 1 { "" } else { "s" },
+            n.dirs,
+            if n.dirs == 1 { "y" } else { "ies" },
+            n.bytes,
+        ),
     }
 });
 
-thyra_cmd::command!("mv", "mv <src> <dst>: move or rename a file", |args| {
-    let mut w = args.split_whitespace();
+thyra_cmd::command!("mv", "mv [-r] <src> <dst>: move or rename; -r moves a tree", |args| {
+    let (recursive, rest) = recursive_flag(args);
+    let mut w = rest.split_whitespace();
     let (Some(s), Some(d), None) = (w.next(), w.next(), w.next()) else {
-        return kprintln!("usage: mv <src> <dst>");
+        return kprintln!("usage: mv [-r] <src> <dst>");
     };
     let (Some(src), Some(dst)) = (resolve(s), resolve(d)) else {
         return kprintln!("mv: path too long");
@@ -855,31 +940,72 @@ thyra_cmd::command!("mv", "mv <src> <dst>: move or rename a file", |args| {
         return kprintln!("mv: both paths must be under /mnt");
     };
     if sname == dname {
-        // Same volume: a rename, no data movement.
-        return match with_volume(src, |vol, sin| vol.rename(sin, din)) {
-            Err(msg) => kprintln!("mv: {msg}"),
-            Ok(Err(e)) => kprintln!("mv: {}", copy_err(e)),
-            Ok(Ok(())) => {}
-        };
+        // Same volume: a rename moves no data. Only a directory needs
+        // more, because no filesystem here renames one.
+        match with_volume(src, |vol, sin| vol.rename(sin, din)) {
+            Err(msg) => return kprintln!("mv: {msg}"),
+            Ok(Ok(())) => return,
+            Ok(Err(thyra_fs::FsError::IsADirectory)) if !recursive => {
+                return kprintln!("mv: is a directory (try -r)")
+            }
+            Ok(Err(thyra_fs::FsError::IsADirectory)) => {}
+            Ok(Err(e)) => return kprintln!("mv: {}", copy_err(e)),
+        }
     }
-    // Cross-volume: copy, then delete the source.
-    match do_cp(src, dst) {
-        Err(e) => kprintln!("mv: {e}"),
-        Ok(_) => match with_volume(src, |vol, inner| vol.remove(inner)) {
-            Err(msg) => kprintln!("mv: copied, but: {msg}"),
-            Ok(Err(e)) => kprintln!("mv: copied, but: {}", copy_err(e)),
-            Ok(Ok(())) => {}
-        },
+    // Either volumes differ, or it is a directory this filesystem will
+    // not rename: copy it across and drop the original.
+    let moved = match do_cp(src, dst, recursive) {
+        Err(e) => return kprintln!("mv: {e}"),
+        Ok(n) => n,
+    };
+    let gone = if recursive {
+        with_volume(src, |vol, inner| tree::remove_tree(vol, inner).map(|_| ()))
+    } else {
+        with_volume(src, |vol, inner| vol.remove(inner))
+    };
+    match gone {
+        Err(msg) => kprintln!("mv: copied, but: {msg}"),
+        Ok(Err(e)) => kprintln!("mv: copied, but: {}", copy_err(e)),
+        Ok(Ok(())) if moved.dirs > 0 => kprintln!(
+            "{} file{}, {} director{} moved",
+            moved.files,
+            if moved.files == 1 { "" } else { "s" },
+            moved.dirs,
+            if moved.dirs == 1 { "y" } else { "ies" },
+        ),
+        Ok(Ok(())) => {}
     }
 });
 
-thyra_cmd::command!("rm", "rm <file>: delete a file", |args| {
-    let Some(p) = resolve(args.trim()) else {
+thyra_cmd::command!("rm", "rm [-r] <path>: delete a file, or a tree with -r", |args| {
+    let (recursive, rest) = recursive_flag(args);
+    let Some(p) = resolve(rest) else {
         return kprintln!("rm: path too long");
     };
-    match with_volume(p.as_str(), |vol, inner| vol.remove(inner)) {
+    let p = p.as_str();
+    if recursive {
+        // A volume root is not a directory anyone can remove, and
+        // emptying one wholesale is what `mkfs` is for.
+        if mounts::Mounts::split(p).is_some_and(|(_, inner)| inner.is_empty()) {
+            return kprintln!("rm: refusing to empty a whole volume (use mkfs)");
+        }
+        return match with_volume(p, |vol, inner| tree::remove_tree(vol, inner)) {
+            Err(msg) => kprintln!("rm: {msg}"),
+            Ok(Err(e)) => kprintln!("rm: {}", copy_err(e)),
+            Ok(Ok(n)) => kprintln!(
+                "{} file{}, {} director{} removed",
+                n.files,
+                if n.files == 1 { "" } else { "s" },
+                n.dirs,
+                if n.dirs == 1 { "y" } else { "ies" },
+            ),
+        };
+    }
+    match with_volume(p, |vol, inner| vol.remove(inner)) {
         Err(msg) => kprintln!("rm: {msg}"),
-        Ok(Err(thyra_fs::FsError::IsADirectory)) => kprintln!("rm: is a directory (try rmdir)"),
+        Ok(Err(thyra_fs::FsError::IsADirectory)) => {
+            kprintln!("rm: is a directory (try rmdir, or rm -r)")
+        }
         Ok(Err(e)) => kprintln!("rm: {}", copy_err(e)),
         Ok(Ok(())) => {}
     }
