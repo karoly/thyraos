@@ -27,8 +27,37 @@ const VOLUME_ID: u32 = 0x7A17_05C1;
 /// above (the SD card association's own rule for SDXC). Destroys
 /// everything the device held. Returns the kind written.
 pub fn mkfs<D: BlockDevice>(dev: &mut D, total_blocks: u32) -> Result<Kind, FsError> {
-    let (_, part_sectors) = partition(total_blocks)?;
-    let kind = if part_sectors >= 67_108_864 {
+    mkfs_with(dev, total_blocks, None, 0)
+}
+
+/// Format as a named kind, whatever the size (within each format's
+/// own limits). A user who wants FAT32 on a 64 GB card for an old
+/// camera, or exFAT on a small one for files over 4 GiB, says so.
+pub fn mkfs_as<D: BlockDevice>(dev: &mut D, total_blocks: u32, kind: Kind) -> Result<Kind, FsError> {
+    mkfs_with(dev, total_blocks, Some(kind), 0)
+}
+
+/// The real formatter: an explicit `kind` or one chosen by size, and
+/// the first `reserved` sectors left untouched. Some
+/// media carry a bootloader in front of the first partition (the pico's
+/// eMMC holds U-Boot from LBA 2), and formatting over it bricks the
+/// board. The partition starts at whichever is later, the customary
+/// alignment or the end of that reserve.
+pub fn mkfs_with<D: BlockDevice>(
+    dev: &mut D,
+    total_blocks: u32,
+    kind: Option<Kind>,
+    reserved: u32,
+) -> Result<Kind, FsError> {
+    let (mut part_lba, _) = partition(total_blocks)?;
+    if reserved > part_lba {
+        part_lba = reserved;
+    }
+    if total_blocks <= part_lba {
+        return Err(FsError::Unsupported("media too small"));
+    }
+    let part_sectors = total_blocks - part_lba;
+    let kind = kind.unwrap_or(if part_sectors >= 67_108_864 {
         Kind::ExFat
     } else if part_sectors / 64 > 65_524 {
         // FAT16 as long as 32 KiB clusters keep the count under its
@@ -36,15 +65,7 @@ pub fn mkfs<D: BlockDevice>(dev: &mut D, total_blocks: u32) -> Result<Kind, FsEr
         Kind::Fat32
     } else {
         Kind::Fat16
-    };
-    mkfs_as(dev, total_blocks, kind)
-}
-
-/// Format as a named kind, whatever the size (within each format's
-/// own limits). A user who wants FAT32 on a 64 GB card for an old
-/// camera, or exFAT on a small one for files over 4 GiB, says so.
-pub fn mkfs_as<D: BlockDevice>(dev: &mut D, total_blocks: u32, kind: Kind) -> Result<Kind, FsError> {
-    let (part_lba, part_sectors) = partition(total_blocks)?;
+    });
     match kind {
         Kind::Fat16 => fat16(dev, part_lba, part_sectors),
         Kind::Fat32 => fat32(dev, part_lba, part_sectors),

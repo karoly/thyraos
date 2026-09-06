@@ -45,6 +45,7 @@ static EMMC_DEVICE: dev::Device = dev::Device {
     info: "4 GB eMMC on SDMMC1 (1-bit, 25 MHz)",
     block: Some(&EMMC),
     flash: None,
+    reserved: 0,
 };
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
@@ -52,6 +53,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     info: "USART3 via ST-LINK VCP, 460800 8N1",
     block: None,
     flash: None,
+    reserved: 0,
 };
 static RNG_DEVICE: dev::Device = dev::Device {
     name: "rng0",
@@ -59,6 +61,7 @@ static RNG_DEVICE: dev::Device = dev::Device {
     info: "true random number generator",
     block: None,
     flash: None,
+    reserved: 0,
 };
 
 thyra_cmd::command!("sdinfo", "identify the on-board eMMC (SDMMC1)", |_| {

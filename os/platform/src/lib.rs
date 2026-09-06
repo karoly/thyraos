@@ -671,10 +671,9 @@ thyra_cmd::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format
         return kprintln!("mkfs {}: device will not state its size", dev.name);
     }
     let mut disk = RegistryDisk(ops);
-    let r = match kind {
-        None => thyra_fs::mkfs::mkfs(&mut disk, blocks),
-        Some(k) => thyra_fs::mkfs::mkfs_as(&mut disk, blocks, k),
-    };
+    // A device may carry a bootloader in front of the first partition
+    // (the pico's eMMC holds U-Boot); the format starts after it.
+    let r = thyra_fs::mkfs::mkfs_with(&mut disk, blocks, kind, dev.reserved);
     match r {
         Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
         Ok(kind) => kprintln!(

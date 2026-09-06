@@ -244,14 +244,18 @@ fn emmc_up() -> Result<EmmcDev, EmmcErr> {
 }
 
 static EMMC: thyra_kernel::dev::LazyBlock<EmmcDev, EmmcErr> =
-    thyra_kernel::dev::LazyBlock::with_policy(emmc_up, true);
+    thyra_kernel::dev::LazyBlock::new(emmc_up);
 
 static EMMC_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
     name: "emmc0",
     class: thyra_kernel::dev::Class::Block,
-    info: "on-module eMMC on uSDHC3 (carries the vendor Linux; read-only)",
+    info: "on-module eMMC on uSDHC3 (U-Boot lives in the first 4 MiB)",
     block: Some(&EMMC),
     flash: None,
+    // U-Boot's image sits at LBA 2 and the vendor layout keeps
+    // everything below LBA 8192 for it. A format starts after that, or
+    // the board stops booting.
+    reserved: 8192,
 };
 
 static WIFI_HOST: thyra_drivers::imx7::usdhc::Usdhc =

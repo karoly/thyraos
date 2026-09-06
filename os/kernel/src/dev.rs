@@ -170,6 +170,11 @@ pub struct Device {
     /// The same device in its erase-block geometry, when it has one;
     /// `mount` prefers a flash filesystem here and `mkfs` defaults to it.
     pub flash: Option<&'static dyn Flash>,
+    /// Sectors at the start of the medium that carry something else and
+    /// must survive a format: a bootloader ahead of the first partition
+    /// (the pico's eMMC holds U-Boot from LBA 2). `mkfs` starts the
+    /// partition after them. 0 for a device that is ours entirely.
+    pub reserved: u32,
 }
 
 const SLOTS: usize = 8;
