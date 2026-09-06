@@ -55,6 +55,17 @@
         thyra,export = "WDOG1";
     };
 
+    /* uSDHC1: the baseboard's microSD slot (fsl,imx7d-usdhc, GIC SPI
+     * 22, card-detect GPIO), read off the board's own Linux. The eMMC
+     * that carries the vendor Linux sits on uSDHC3 at 0x30b60000 and is
+     * deliberately NOT declared: ThyraOS leaves that install alone. */
+    usdhc@30b40000 {
+        compatible = "thyra,mmio";
+        reg = <0x30b40000 0x10000>;
+        interrupts = <22>;
+        thyra,export = "SD_SDHC";
+    };
+
     /* uSDHC2: the AP6335 (BCM4339) WiFi module's SDIO bus, 4-bit,
      * 3.3 V only. Facts from the vendor device tree read off the
      * board (fsl,imx7d-usdhc, GIC SPI 23, non-removable). */

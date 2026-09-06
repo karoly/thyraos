@@ -587,6 +587,14 @@ thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>"
         }
         Err(MountError::TableFull) => kprintln!("mount table full"),
         Err(MountError::NameTooLong) => kprintln!("mount {}: name too long", dev.name),
+        // An absent card answers nothing, which reaches us as a bus
+        // timeout; say so plainly instead of printing the raw error.
+        Err(MountError::Fs(thyra_fs::FsError::Io(thyra_hal::BusError::Timeout))) => {
+            kprintln!("mount {}: no card, or the device is not answering", dev.name)
+        }
+        Err(MountError::Fs(thyra_fs::FsError::NoFilesystem)) => {
+            kprintln!("mount {}: no filesystem here (`mkfs {} yes` to format)", dev.name, dev.name)
+        }
         Err(MountError::Fs(e)) => kprintln!("mount {}: {e:?}", dev.name),
         Ok(vol) => kprintln!(
             "mounted {} '{}' at /mnt/{} ({} clusters)",
