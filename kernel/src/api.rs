@@ -9,7 +9,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use thyra_api::{AbiSysInfo, AbiThreadInfo, ThyraApi, API_VERSION};
+use thyra_api::{AbiDeviceInfo, AbiSysInfo, AbiThreadInfo, ThyraApi, API_VERSION};
 
 use crate::hook::AtomicHook;
 use crate::sync::{EventFlags, Semaphore};
@@ -291,6 +291,42 @@ extern "C" fn api_key_read() -> i32 {
     }
 }
 
+extern "C" fn api_reboot() -> ! {
+    (crate::platform().reboot)()
+}
+
+extern "C" fn api_device_info(index: u32, out: *mut AbiDeviceInfo) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let mut info = AbiDeviceInfo::default();
+    let mut i = 0u32;
+    let mut found = false;
+    crate::dev::for_each(|d| {
+        if i == index {
+            let n = d.name.len().min(16);
+            info.name[..n].copy_from_slice(&d.name.as_bytes()[..n]);
+            info.name_len = n as u32;
+            let c = d.class.as_str();
+            let cl = c.len().min(12);
+            info.class[..cl].copy_from_slice(&c.as_bytes()[..cl]);
+            info.class_len = cl as u32;
+            let inf = d.info.len().min(64);
+            info.info[..inf].copy_from_slice(&d.info.as_bytes()[..inf]);
+            info.info_len = inf as u32;
+            info.flags = d.block.is_some() as u32 | ((d.flash.is_some() as u32) << 1);
+            found = true;
+        }
+        i += 1;
+    });
+    if !found {
+        return -1;
+    }
+    // SAFETY: the app vouches for `out`.
+    unsafe { *out = info };
+    0
+}
+
 static TABLE: ThyraApi = ThyraApi {
     size: core::mem::size_of::<ThyraApi>() as u32,
     version: API_VERSION,
@@ -312,6 +348,8 @@ static TABLE: ThyraApi = ThyraApi {
     key_read: api_key_read,
     core_info: api_core_info,
     peer_thread_info: api_peer_thread_info,
+    reboot: api_reboot,
+    device_info: api_device_info,
 };
 
 /// The table a loader (or a built-in proof app) hands to an

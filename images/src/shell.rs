@@ -60,6 +60,29 @@ extern "C" fn app_main(raw: *const thyra_api::ThyraApi) {
     } else {
         "app: FAIL\n"
     });
+
+    // v5 services, still entirely through the table: enumerate the
+    // devices the registry holds, the same list `ls /dev` shows.
+    api.print("app: devices via the ABI:\n");
+    let mut i = 0;
+    while let Some(d) = api.device_info(i) {
+        let mark = if d.is_flash() {
+            " [flash]"
+        } else if d.is_block() {
+            " [block]"
+        } else {
+            ""
+        };
+        api.print("  ");
+        api.print(d.name());
+        api.print(" (");
+        api.print(d.class());
+        api.print(")");
+        api.print(mark);
+        api.print("\n");
+        i += 1;
+    }
+    // reboot is present but obviously not called here.
 }
 
 thyra_cmd::command!("app", "run the built-in ABI-table proof app", |_| {

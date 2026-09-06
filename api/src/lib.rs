@@ -19,7 +19,7 @@
 
 #![no_std]
 
-pub const API_VERSION: u32 = 4;
+pub const API_VERSION: u32 = 5;
 
 /// Everything an application may call; versioned, append-only.
 #[repr(C)]
@@ -91,6 +91,59 @@ pub struct ThyraApi {
     /// empty, -1 = slot out of range, -2 = that core is not answering
     /// (stopped, or no transport to it).
     pub peer_thread_info: extern "C" fn(core: u32, index: u32, out: *mut AbiThreadInfo) -> i32,
+
+    // -- 18..19: system services (v5) ----------------------------------------
+    /// Reset the SoC; never returns.
+    pub reboot: extern "C" fn() -> !,
+    /// Fill `out` for registered device slot `index` (registration
+    /// order): 0 = ok, negative = no such slot.
+    pub device_info: extern "C" fn(index: u32, out: *mut AbiDeviceInfo) -> i32,
+}
+
+/// One registered device, as [`ThyraApi::device_info`] reports it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AbiDeviceInfo {
+    pub name: [u8; 16],
+    pub name_len: u32,
+    pub class: [u8; 12],
+    pub class_len: u32,
+    pub info: [u8; 64],
+    pub info_len: u32,
+    /// bit 0 set: presents as a block device. bit 1: as a flash device.
+    pub flags: u32,
+}
+
+impl Default for AbiDeviceInfo {
+    fn default() -> Self {
+        AbiDeviceInfo {
+            name: [0; 16],
+            name_len: 0,
+            class: [0; 12],
+            class_len: 0,
+            info: [0; 64],
+            info_len: 0,
+            flags: 0,
+        }
+    }
+}
+
+impl AbiDeviceInfo {
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("?")
+    }
+    pub fn class(&self) -> &str {
+        core::str::from_utf8(&self.class[..self.class_len as usize]).unwrap_or("?")
+    }
+    pub fn info(&self) -> &str {
+        core::str::from_utf8(&self.info[..self.info_len as usize]).unwrap_or("?")
+    }
+    pub fn is_block(&self) -> bool {
+        self.flags & 1 != 0
+    }
+    pub fn is_flash(&self) -> bool {
+        self.flags & 2 != 0
+    }
 }
 
 /// One core of the SoC, as declared by the board and annotated by the
@@ -345,6 +398,21 @@ impl Api {
     pub fn key(&self) -> Option<u8> {
         match (self.raw.key_read)() {
             k if (0..=255).contains(&k) => Some(k as u8),
+            _ => None,
+        }
+    }
+
+    /// Reset the SoC; never returns.
+    pub fn reboot(&self) -> ! {
+        (self.raw.reboot)()
+    }
+
+    /// The registered device at `index` (registration order), or `None`
+    /// past the end.
+    pub fn device_info(&self, index: u32) -> Option<AbiDeviceInfo> {
+        let mut out = AbiDeviceInfo::default();
+        match (self.raw.device_info)(index, &mut out) {
+            0 => Some(out),
             _ => None,
         }
     }
