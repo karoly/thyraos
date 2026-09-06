@@ -17,9 +17,9 @@
 //! the volume at mount instead.
 
 mod read;
-mod write;
 #[cfg(test)]
 mod tests;
+mod write;
 
 pub use write::FileWriter;
 

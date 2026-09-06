@@ -72,7 +72,11 @@ impl<D: BlockDevice> Volume<D> {
         }
         self.dev.write_block(lba, &s)?;
         if let Some(f) = &mut self.free_hint {
-            *f = if used { f.saturating_sub(1) } else { (*f + 1).min(self.cluster_count) };
+            *f = if used {
+                f.saturating_sub(1)
+            } else {
+                (*f + 1).min(self.cluster_count)
+            };
         }
         Ok(())
     }
@@ -181,16 +185,31 @@ impl<D: BlockDevice> Volume<D> {
     /// when `p` was its last slot and `grow` allows it.
     fn next_slot(&mut self, dir: &mut DirRef, p: Pos, grow: bool) -> Result<Option<Pos>, FsError> {
         if p.index + 1 < 16 {
-            return Ok(Some(Pos { index: p.index + 1, ..p }));
+            return Ok(Some(Pos {
+                index: p.index + 1,
+                ..p
+            }));
         }
         if p.sector + 1 < (1u32 << self.spc_shift) {
-            return Ok(Some(Pos { cluster: p.cluster, sector: p.sector + 1, index: 0 }));
+            return Ok(Some(Pos {
+                cluster: p.cluster,
+                sector: p.sector + 1,
+                index: 0,
+            }));
         }
         // Past this cluster: which is `p.cluster`'s index in the extent?
         let per = self.cluster_bytes() as u64;
-        let idx = if dir.ext.nofat { (p.cluster - dir.ext.first) as u64 } else { self.chain_index(dir.ext, p.cluster)? };
+        let idx = if dir.ext.nofat {
+            (p.cluster - dir.ext.first) as u64
+        } else {
+            self.chain_index(dir.ext, p.cluster)?
+        };
         if let Some(n) = self.next_in(&dir.ext, p.cluster, idx)? {
-            return Ok(Some(Pos { cluster: n, sector: 0, index: 0 }));
+            return Ok(Some(Pos {
+                cluster: n,
+                sector: 0,
+                index: 0,
+            }));
         }
         if !grow {
             return Ok(None);
@@ -198,7 +217,11 @@ impl<D: BlockDevice> Volume<D> {
         // Grow. A contiguous directory becomes a chain first, unless
         // the very next cluster happens to be the one we get.
         let new = self.alloc_cluster(None, true)?;
-        let old_len = if dir.ext.nofat { dir.ext.len } else { (idx + 1) * per };
+        let old_len = if dir.ext.nofat {
+            dir.ext.len
+        } else {
+            (idx + 1) * per
+        };
         if dir.ext.nofat && new != p.cluster + 1 {
             for c in dir.ext.first..p.cluster {
                 self.fat_set(c, c + 1)?;
@@ -219,7 +242,11 @@ impl<D: BlockDevice> Volume<D> {
                 st[24..32].copy_from_slice(&dir.ext.len.to_le_bytes());
             })?;
         }
-        Ok(Some(Pos { cluster: new, sector: 0, index: 0 }))
+        Ok(Some(Pos {
+            cluster: new,
+            sector: 0,
+            index: 0,
+        }))
     }
 
     /// Index of `target` within a chained extent.
@@ -240,7 +267,11 @@ impl<D: BlockDevice> Volume<D> {
     /// slots, or the end of the directory (grown as needed). Returns
     /// the first slot; the directory is not written yet.
     fn find_slots(&mut self, dir: &mut DirRef, n: usize) -> Result<Pos, FsError> {
-        let mut p = Pos { cluster: dir.ext.first, sector: 0, index: 0 };
+        let mut p = Pos {
+            cluster: dir.ext.first,
+            sector: 0,
+            index: 0,
+        };
         let mut run_start = p;
         let mut run = 0usize;
         loop {
@@ -282,7 +313,13 @@ impl<D: BlockDevice> Volume<D> {
     /// checksum computed here. Slots beyond the set's end are left as
     /// they were, except that a set written at the end of a directory
     /// gets a 0x00 terminator after it when the slot exists.
-    fn write_set(&mut self, dir: &mut DirRef, first: Pos, entries: &[[u8; 32]], terminate: bool) -> Result<(), FsError> {
+    fn write_set(
+        &mut self,
+        dir: &mut DirRef,
+        first: Pos,
+        entries: &[[u8; 32]],
+        terminate: bool,
+    ) -> Result<(), FsError> {
         let mut sum = 0u16;
         for (i, e) in entries.iter().enumerate() {
             for (k, b) in e.iter().enumerate() {
@@ -323,7 +360,14 @@ impl<D: BlockDevice> Volume<D> {
         let count = file[1] as usize;
         let mut sum = 0u16;
         let mut p = set;
-        let mut dir = DirRef { ext: Extent { first: set.cluster, len: u64::MAX, nofat: false }, set: None };
+        let mut dir = DirRef {
+            ext: Extent {
+                first: set.cluster,
+                len: u64::MAX,
+                nofat: false,
+            },
+            set: None,
+        };
         for i in 0..=count {
             let e = self.read_slot(p)?;
             for (k, b) in e.iter().enumerate() {
@@ -333,7 +377,9 @@ impl<D: BlockDevice> Volume<D> {
                 sum = sum16(sum, *b);
             }
             if i < count {
-                p = self.next_slot(&mut dir, p, false)?.ok_or(FsError::Corrupt)?;
+                p = self
+                    .next_slot(&mut dir, p, false)?
+                    .ok_or(FsError::Corrupt)?;
             }
         }
         let mut file = file;
@@ -344,8 +390,17 @@ impl<D: BlockDevice> Volume<D> {
     /// Edit the stream entry of the set at `set` (always the second
     /// entry) and refresh the checksum.
     fn patch_stream(&mut self, set: Pos, f: impl FnOnce(&mut [u8; 32])) -> Result<(), FsError> {
-        let mut dir = DirRef { ext: Extent { first: set.cluster, len: u64::MAX, nofat: false }, set: None };
-        let sp = self.next_slot(&mut dir, set, false)?.ok_or(FsError::Corrupt)?;
+        let mut dir = DirRef {
+            ext: Extent {
+                first: set.cluster,
+                len: u64::MAX,
+                nofat: false,
+            },
+            set: None,
+        };
+        let sp = self
+            .next_slot(&mut dir, set, false)?
+            .ok_or(FsError::Corrupt)?;
         let mut st = self.read_slot(sp)?;
         f(&mut st);
         self.write_slot(sp, &st)?;
@@ -354,14 +409,23 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Mark every entry of the set at `set` unused.
     fn erase_set(&mut self, set: Pos, secondaries: u8) -> Result<(), FsError> {
-        let mut dir = DirRef { ext: Extent { first: set.cluster, len: u64::MAX, nofat: false }, set: None };
+        let mut dir = DirRef {
+            ext: Extent {
+                first: set.cluster,
+                len: u64::MAX,
+                nofat: false,
+            },
+            set: None,
+        };
         let mut p = set;
         for i in 0..=secondaries as usize {
             let mut e = self.read_slot(p)?;
             e[0] &= 0x7F;
             self.write_slot(p, &e)?;
             if i < secondaries as usize {
-                p = self.next_slot(&mut dir, p, false)?.ok_or(FsError::Corrupt)?;
+                p = self
+                    .next_slot(&mut dir, p, false)?
+                    .ok_or(FsError::Corrupt)?;
             }
         }
         Ok(())
@@ -369,9 +433,16 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Build a set for `name` with the given attributes and extent and
     /// write it into `dir`. Returns the file entry's position.
-    fn add_set(&mut self, dir: &mut DirRef, name: &str, attrs: u16, ext: Extent) -> Result<Pos, FsError> {
+    fn add_set(
+        &mut self,
+        dir: &mut DirRef,
+        name: &str,
+        attrs: u16,
+        ext: Extent,
+    ) -> Result<Pos, FsError> {
         let mut units = [0u16; NAME_UNITS];
-        let n = super::str_to_units(name, &mut units).ok_or(FsError::Unsupported("name too long"))?;
+        let n =
+            super::str_to_units(name, &mut units).ok_or(FsError::Unsupported("name too long"))?;
         if n == 0 {
             return Err(FsError::NotFound);
         }
@@ -397,7 +468,12 @@ impl<D: BlockDevice> Volume<D> {
         // Stream entry.
         let s = &mut entries[1];
         s[0] = ENTRY_STREAM;
-        s[1] = FLAG_ALLOC_POSSIBLE | if ext.nofat && ext.first >= 2 { FLAG_NOFAT } else { 0 };
+        s[1] = FLAG_ALLOC_POSSIBLE
+            | if ext.nofat && ext.first >= 2 {
+                FLAG_NOFAT
+            } else {
+                0
+            };
         s[3] = n as u8;
         s[4..6].copy_from_slice(&hash.to_le_bytes());
         s[8..16].copy_from_slice(&ext.len.to_le_bytes());
@@ -432,9 +508,21 @@ impl<D: BlockDevice> Volume<D> {
             self.erase_set(old.at, old.secondaries)?;
             self.free_extent(old.extent)?;
         }
-        let empty = Extent { first: 0, len: 0, nofat: false };
+        let empty = Extent {
+            first: 0,
+            len: 0,
+            nofat: false,
+        };
         let at = self.add_set(&mut dir, base, ATTR_ARCHIVE, empty)?;
-        Ok(FileWriter { at, first: 0, cur: 0, sector_in_cluster: 0, written: 0, buf: [0; 512], buf_len: 0 })
+        Ok(FileWriter {
+            at,
+            first: 0,
+            cur: 0,
+            sector_in_cluster: 0,
+            written: 0,
+            buf: [0; 512],
+            buf_len: 0,
+        })
     }
 
     pub fn remove(&mut self, path: &str) -> Result<(), FsError> {
@@ -455,7 +543,11 @@ impl<D: BlockDevice> Volume<D> {
         let c = self.alloc_cluster(None, true)?;
         // A one-cluster directory is contiguous by definition; exFAT
         // directories carry no "." or ".." entries.
-        let ext = Extent { first: c, len: self.cluster_bytes() as u64, nofat: true };
+        let ext = Extent {
+            first: c,
+            len: self.cluster_bytes() as u64,
+            nofat: true,
+        };
         self.add_set(&mut dir, base, ATTR_DIR, ext)?;
         Ok(())
     }
@@ -553,7 +645,11 @@ pub struct FileWriter {
 }
 
 impl FileWriter {
-    pub fn write<D: BlockDevice>(&mut self, vol: &mut Volume<D>, mut data: &[u8]) -> Result<(), FsError> {
+    pub fn write<D: BlockDevice>(
+        &mut self,
+        vol: &mut Volume<D>,
+        mut data: &[u8],
+    ) -> Result<(), FsError> {
         while !data.is_empty() {
             let take = data.len().min(512 - self.buf_len);
             self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);

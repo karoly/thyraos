@@ -94,7 +94,13 @@ impl<D: BlockDevice> Volume<D> {
         let (kind, root) = if total_clusters < 4085 {
             return Err(FsError::Unsupported("FAT12 (media < 32 MB)"));
         } else if total_clusters < 65525 {
-            (FatKind::Fat16, Dir::Linear { start: root_start, sectors: root_sectors })
+            (
+                FatKind::Fat16,
+                Dir::Linear {
+                    start: root_start,
+                    sectors: root_sectors,
+                },
+            )
         } else {
             (FatKind::Fat32, Dir::Chain(u32le(&bs, 44)))
         };
@@ -172,7 +178,13 @@ impl<D: BlockDevice> Volume<D> {
             Located::File { .. } => return Err(FsError::NotADirectory),
         };
         self.walk_dir(dir, |e, _| {
-            f(e);
+            // "." and ".." are FAT's own bookkeeping in every
+            // subdirectory; path resolution needs them, a listing does
+            // not, and the other filesystems here have no such entries.
+            let name = e.name();
+            if name != "." && name != ".." {
+                f(e);
+            }
             Ok(true)
         })
         .map(|_| ())
@@ -224,7 +236,8 @@ impl<D: BlockDevice> Volume<D> {
         match self.kind {
             FatKind::Fat16 => {
                 let byte = cluster * 2;
-                self.dev.read_block(self.fat_start + byte / 512, &mut sector)?;
+                self.dev
+                    .read_block(self.fat_start + byte / 512, &mut sector)?;
                 let v = u16le(&sector, (byte % 512) as usize) as u32;
                 Ok(match v {
                     0xFFF8..=0xFFFF => None,
@@ -234,7 +247,8 @@ impl<D: BlockDevice> Volume<D> {
             }
             FatKind::Fat32 => {
                 let byte = cluster * 4;
-                self.dev.read_block(self.fat_start + byte / 512, &mut sector)?;
+                self.dev
+                    .read_block(self.fat_start + byte / 512, &mut sector)?;
                 let v = u32le(&sector, (byte % 512) as usize) & 0x0FFF_FFFF;
                 Ok(match v {
                     0x0FFF_FFF8..=0x0FFF_FFFF => None,
@@ -271,7 +285,10 @@ impl<D: BlockDevice> Volume<D> {
                     if c < 2 || c - 2 >= self.total_clusters {
                         return Err(FsError::Corrupt);
                     }
-                    (self.data_start + (c - 2) * self.sectors_per_cluster, self.sectors_per_cluster)
+                    (
+                        self.data_start + (c - 2) * self.sectors_per_cluster,
+                        self.sectors_per_cluster,
+                    )
                 }
             };
             for s in 0..count {
@@ -350,7 +367,10 @@ impl<D: BlockDevice> Volume<D> {
                             Located::Dir(Dir::Chain(cluster))
                         }
                     } else {
-                        Located::File { cluster, size: e.size }
+                        Located::File {
+                            cluster,
+                            size: e.size,
+                        }
                     });
                     return Ok(false);
                 }
@@ -406,7 +426,12 @@ struct LfnAssembler {
 
 impl LfnAssembler {
     fn new() -> LfnAssembler {
-        LfnAssembler { buf: [0; NAME_MAX], len: 0, checksum: 0, valid: false }
+        LfnAssembler {
+            buf: [0; NAME_MAX],
+            len: 0,
+            checksum: 0,
+            valid: false,
+        }
     }
 
     fn reset(&mut self) {
@@ -467,4 +492,3 @@ pub(crate) fn checksum(short: &[u8]) -> u8 {
     }
     sum
 }
-

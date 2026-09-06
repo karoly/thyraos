@@ -61,7 +61,12 @@ impl DirSectors {
             Dir::Chain(c) => c,
             Dir::Linear { .. } => 0,
         };
-        DirSectors { dir, sector: 0, last_cluster: last, hops: 0 }
+        DirSectors {
+            dir,
+            sector: 0,
+            last_cluster: last,
+            hops: 0,
+        }
     }
 
     fn next<D: BlockDevice>(&mut self, vol: &mut Volume<D>) -> Result<Option<u32>, FsError> {
@@ -93,7 +98,9 @@ impl DirSectors {
                     }
                 }
                 self.sector += 1;
-                Ok(Some(vol.data_start + (c - 2) * vol.sectors_per_cluster + self.sector - 1))
+                Ok(Some(
+                    vol.data_start + (c - 2) * vol.sectors_per_cluster + self.sector - 1,
+                ))
             }
         }
     }
@@ -233,7 +240,10 @@ impl<D: BlockDevice> Volume<D> {
         while let Some(lba) = sectors.next(self)? {
             self.dev.read_block(lba, &mut sector)?;
             for (i, e) in sector.chunks_exact(32).enumerate() {
-                let slot = Slot { lba, off: (i * 32) as u16 };
+                let slot = Slot {
+                    lba,
+                    off: (i * 32) as u16,
+                };
                 match e[0] {
                     0x00 => return Ok(None),
                     0xE5 => {
@@ -311,7 +321,10 @@ impl<D: BlockDevice> Volume<D> {
     /// Mark an entry's whole group (long-name pieces + 8.3) deleted.
     fn erase_entry(&mut self, found: &Found) -> Result<(), FsError> {
         let mut s = [0u8; 512];
-        for slot in found.group[..found.group_len].iter().chain(core::iter::once(&found.slot)) {
+        for slot in found.group[..found.group_len]
+            .iter()
+            .chain(core::iter::once(&found.slot))
+        {
             self.dev.read_block(slot.lba, &mut s)?;
             s[slot.off as usize] = 0xE5;
             self.dev.write_block(slot.lba, &s)?;
@@ -347,7 +360,10 @@ impl<D: BlockDevice> Volume<D> {
             for (i, e) in sector.chunks_exact(32).enumerate() {
                 if e[0] == 0x00 || e[0] == 0xE5 {
                     if run_len < MAX_GROUP {
-                        run[run_len] = Slot { lba, off: (i * 32) as u16 };
+                        run[run_len] = Slot {
+                            lba,
+                            off: (i * 32) as u16,
+                        };
                     }
                     run_len += 1;
                     if run_len >= count {
@@ -394,7 +410,10 @@ impl<D: BlockDevice> Volume<D> {
             return None;
         }
         let ok = |s: &str| {
-            s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'~' | b'$' | b'!' | b'#' | b'&' | b'@'))
+            s.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'_' | b'-' | b'~' | b'$' | b'!' | b'#' | b'&' | b'@')
+            })
         };
         if !ok(stem) || !ok(ext) {
             return None;
@@ -431,7 +450,12 @@ impl<D: BlockDevice> Volume<D> {
             n = 1;
         }
         let mut e3 = [b' '; 3];
-        for (i, b) in ext.bytes().filter(|b| b.is_ascii_alphanumeric()).take(3).enumerate() {
+        for (i, b) in ext
+            .bytes()
+            .filter(|b| b.is_ascii_alphanumeric())
+            .take(3)
+            .enumerate()
+        {
             e3[i] = b.to_ascii_uppercase();
         }
         for tail in 1..100u32 {
@@ -450,11 +474,15 @@ impl<D: BlockDevice> Volume<D> {
             // Present the candidate the way `matches` sees aliases.
             let mut disp = [0u8; 12];
             let mut dlen = 0;
-            format_short(&{
-                let mut raw = [0u8; 32];
-                raw[..11].copy_from_slice(&cand);
-                raw
-            }, &mut disp, &mut dlen);
+            format_short(
+                &{
+                    let mut raw = [0u8; 32];
+                    raw[..11].copy_from_slice(&cand);
+                    raw
+                },
+                &mut disp,
+                &mut dlen,
+            );
             let disp = core::str::from_utf8(&disp[..dlen]).unwrap_or("");
             if self.find_named(dir, disp)?.is_none() {
                 return Ok(cand);
@@ -661,7 +689,8 @@ impl<D: BlockDevice> Volume<D> {
         dot[20..22].copy_from_slice(&((parent_cluster >> 16) as u16).to_le_bytes());
         dot[26..28].copy_from_slice(&(parent_cluster as u16).to_le_bytes());
         s[32..64].copy_from_slice(&dot);
-        self.dev.write_block(self.data_start + (c - 2) * self.sectors_per_cluster, &s)?;
+        self.dev
+            .write_block(self.data_start + (c - 2) * self.sectors_per_cluster, &s)?;
         self.add_entry(dir, base, c, 0, 0x10)?;
         self.fsinfo_sync()
     }
@@ -821,7 +850,8 @@ impl FileWriter {
             self.cur = c;
             self.sector_in_cluster = 0;
         }
-        let lba = vol.data_start + (self.cur - 2) * vol.sectors_per_cluster + self.sector_in_cluster;
+        let lba =
+            vol.data_start + (self.cur - 2) * vol.sectors_per_cluster + self.sector_in_cluster;
         vol.dev.write_block(lba, &self.buf)?;
         self.sector_in_cluster += 1;
         self.written += self.buf_len as u32;

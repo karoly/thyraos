@@ -4,8 +4,8 @@
 use thyra_hal::BlockDevice;
 
 use super::{
-    u64le, Extent, Volume, ATTR_DIR, ENTRY_BITMAP, ENTRY_FILE, ENTRY_LABEL, ENTRY_NAME, ENTRY_STREAM,
-    ENTRY_UPCASE, FLAG_NOFAT, NAME_UNITS,
+    u64le, Extent, Volume, ATTR_DIR, ENTRY_BITMAP, ENTRY_FILE, ENTRY_LABEL, ENTRY_NAME,
+    ENTRY_STREAM, ENTRY_UPCASE, FLAG_NOFAT, NAME_UNITS,
 };
 use crate::{u16le, u32le, Entry, FsError, NAME_MAX};
 
@@ -64,13 +64,18 @@ impl<D: BlockDevice> Volume<D> {
         let root = u32le(&bs, 96);
         let flags = u16le(&bs, 106);
         let num_fats = bs[110];
-        if fat_offset == 0 || fat_length == 0 || heap_offset == 0 || cluster_count == 0 || root < 2 {
+        if fat_offset == 0 || fat_length == 0 || heap_offset == 0 || cluster_count == 0 || root < 2
+        {
             return Err(FsError::NoFilesystem);
         }
         // Two FATs is TexFAT territory; the active one is still a
         // plain FAT, so read whichever the flags name.
         let active = if num_fats == 2 { (flags & 1) as u32 } else { 0 };
-        let none = Extent { first: 0, len: 0, nofat: true };
+        let none = Extent {
+            first: 0,
+            len: 0,
+            nofat: true,
+        };
         let mut v = Volume {
             dev,
             fat_start: lba + fat_offset + active * fat_length,
@@ -101,7 +106,11 @@ impl<D: BlockDevice> Volume<D> {
 
     pub(crate) fn root_extent(&self) -> Extent {
         // The root is always FAT-chained; its length is the chain's.
-        Extent { first: self.root, len: u64::MAX, nofat: false }
+        Extent {
+            first: self.root,
+            len: u64::MAX,
+            nofat: false,
+        }
     }
 
     /// Absolute LBA of a cluster's first sector.
@@ -116,7 +125,8 @@ impl<D: BlockDevice> Volume<D> {
     pub(crate) fn fat_next(&mut self, c: u32) -> Result<Option<u32>, FsError> {
         let byte = c as u64 * 4;
         let mut s = [0u8; 512];
-        self.dev.read_block(self.fat_start + (byte / 512) as u32, &mut s)?;
+        self.dev
+            .read_block(self.fat_start + (byte / 512) as u32, &mut s)?;
         Ok(match u32le(&s, (byte % 512) as usize) {
             0xFFFF_FFFF => None,
             0 | 1 => return Err(FsError::Corrupt),
@@ -126,10 +136,19 @@ impl<D: BlockDevice> Volume<D> {
 
     /// The cluster after `c` in `ext`, where `idx` is `c`'s index in
     /// the extent: contiguous extents count, chained ones ask the FAT.
-    pub(crate) fn next_in(&mut self, ext: &Extent, c: u32, idx: u64) -> Result<Option<u32>, FsError> {
+    pub(crate) fn next_in(
+        &mut self,
+        ext: &Extent,
+        c: u32,
+        idx: u64,
+    ) -> Result<Option<u32>, FsError> {
         if ext.nofat {
             let per = self.cluster_bytes() as u64;
-            Ok(if (idx + 1) * per < ext.len { Some(c + 1) } else { None })
+            Ok(if (idx + 1) * per < ext.len {
+                Some(c + 1)
+            } else {
+                None
+            })
         } else {
             self.fat_next(c)
         }
@@ -281,8 +300,16 @@ impl<D: BlockDevice> Volume<D> {
         let mut want_units = 0usize;
         let mut left: u8 = 0; // secondaries still to come
         let mut attrs = 0u16;
-        let mut extent = Extent { first: 0, len: 0, nofat: true };
-        let mut set_at = Pos { cluster: 0, sector: 0, index: 0 };
+        let mut extent = Extent {
+            first: 0,
+            len: 0,
+            nofat: true,
+        };
+        let mut set_at = Pos {
+            cluster: 0,
+            sector: 0,
+            index: 0,
+        };
         let mut set_secondaries = 0u8;
         let mut in_set = false;
         loop {
@@ -304,10 +331,18 @@ impl<D: BlockDevice> Volume<D> {
                     }
                     match t {
                         ENTRY_BITMAP => {
-                            self.bitmap = Extent { first: u32le(e, 20), len: u64le(e, 24), nofat: true };
+                            self.bitmap = Extent {
+                                first: u32le(e, 20),
+                                len: u64le(e, 24),
+                                nofat: true,
+                            };
                         }
                         ENTRY_UPCASE => {
-                            self.upcase = Extent { first: u32le(e, 20), len: u64le(e, 24), nofat: true };
+                            self.upcase = Extent {
+                                first: u32le(e, 20),
+                                len: u64le(e, 24),
+                                nofat: true,
+                            };
                         }
                         ENTRY_LABEL => {
                             let n = (e[1] as usize).min(11);
@@ -326,7 +361,11 @@ impl<D: BlockDevice> Volume<D> {
                             attrs = u16le(e, 4);
                             have = 0;
                             want_units = 0;
-                            set_at = Pos { cluster: c, sector: sec, index: n };
+                            set_at = Pos {
+                                cluster: c,
+                                sector: sec,
+                                index: n,
+                            };
                         }
                         ENTRY_STREAM if in_set => {
                             extent = Extent {
@@ -352,7 +391,12 @@ impl<D: BlockDevice> Volume<D> {
                                     None => false,
                                 };
                                 let entry = Self::entry_from(&units[..have], attrs, extent.len);
-                                let found = Found { extent, attrs, at: set_at, secondaries: set_secondaries };
+                                let found = Found {
+                                    extent,
+                                    attrs,
+                                    at: set_at,
+                                    secondaries: set_secondaries,
+                                };
                                 if !f(&entry, &found, matched)? {
                                     return Ok(true);
                                 }
@@ -391,7 +435,10 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     pub(crate) fn root_dir(&self) -> DirRef {
-        DirRef { ext: self.root_extent(), set: None }
+        DirRef {
+            ext: self.root_extent(),
+            set: None,
+        }
     }
 
     /// Find `name` (up-cased by this call) in `dir`.
@@ -402,7 +449,12 @@ impl<D: BlockDevice> Volume<D> {
         let mut found = None;
         self.walk_dir(dir.ext, Some(&wanted[..n]), |_, f, matched| {
             if matched {
-                found = Some(Found { extent: f.extent, attrs: f.attrs, at: f.at, secondaries: f.secondaries });
+                found = Some(Found {
+                    extent: f.extent,
+                    attrs: f.attrs,
+                    at: f.at,
+                    secondaries: f.secondaries,
+                });
                 return Ok(false);
             }
             Ok(true)
@@ -419,7 +471,10 @@ impl<D: BlockDevice> Volume<D> {
             };
             let f = self.find_in(dir, comp)?.ok_or(FsError::NotFound)?;
             here = if f.attrs & ATTR_DIR != 0 {
-                Located::Dir(DirRef { ext: f.extent, set: Some(f.at) })
+                Located::Dir(DirRef {
+                    ext: f.extent,
+                    set: Some(f.at),
+                })
             } else {
                 Located::File(f.extent)
             };
@@ -428,7 +483,10 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// Split "/a/b/name" into the directory holding it and "name".
-    pub(crate) fn resolve_parent<'a>(&mut self, path: &'a str) -> Result<(DirRef, &'a str), FsError> {
+    pub(crate) fn resolve_parent<'a>(
+        &mut self,
+        path: &'a str,
+    ) -> Result<(DirRef, &'a str), FsError> {
         let path = path.trim_end_matches('/');
         let (parent, base) = match path.rfind('/') {
             Some(i) => (&path[..i], &path[i + 1..]),
@@ -458,7 +516,11 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Stream a file's contents to `f` in chunks; `f` returns false to
     /// stop early. Returns the file's size, saturated at 4 GiB.
-    pub fn read_with(&mut self, path: &str, mut f: impl FnMut(&[u8]) -> bool) -> Result<u32, FsError> {
+    pub fn read_with(
+        &mut self,
+        path: &str,
+        mut f: impl FnMut(&[u8]) -> bool,
+    ) -> Result<u32, FsError> {
         let ext = match self.resolve(path)? {
             Located::Dir(_) => return Err(FsError::IsADirectory),
             Located::File(e) => e,

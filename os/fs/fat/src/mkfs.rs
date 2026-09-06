@@ -33,7 +33,11 @@ pub fn mkfs<D: BlockDevice>(dev: &mut D, total_blocks: u32) -> Result<Kind, FsEr
 /// Format as a named kind, whatever the size (within each format's
 /// own limits). A user who wants FAT32 on a 64 GB card for an old
 /// camera, or exFAT on a small one for files over 4 GiB, says so.
-pub fn mkfs_as<D: BlockDevice>(dev: &mut D, total_blocks: u32, kind: Kind) -> Result<Kind, FsError> {
+pub fn mkfs_as<D: BlockDevice>(
+    dev: &mut D,
+    total_blocks: u32,
+    kind: Kind,
+) -> Result<Kind, FsError> {
     mkfs_with(dev, total_blocks, Some(kind), 0)
 }
 
@@ -70,7 +74,9 @@ pub fn mkfs_with<D: BlockDevice>(
         Kind::Fat16 => fat16(dev, part_lba, part_sectors),
         Kind::Fat32 => fat32(dev, part_lba, part_sectors),
         Kind::ExFat => exfat(dev, part_lba, part_sectors),
-        Kind::LittleFs => Err(FsError::Unsupported("littlefs is formatted through a flash device")),
+        Kind::LittleFs => Err(FsError::Unsupported(
+            "littlefs is formatted through a flash device",
+        )),
     }
 }
 
@@ -225,7 +231,12 @@ fn fat_size(avail: u32, spc: u32, entry: u32) -> u32 {
 }
 
 /// MBR: one partition entry of `kind`, unbootable.
-fn write_mbr<D: BlockDevice>(dev: &mut D, kind: u8, part_lba: u32, part_sectors: u32) -> Result<(), FsError> {
+fn write_mbr<D: BlockDevice>(
+    dev: &mut D,
+    kind: u8,
+    part_lba: u32,
+    part_sectors: u32,
+) -> Result<(), FsError> {
     let mut s = [0u8; 512];
     s[446 + 4] = kind;
     s[446 + 8..446 + 12].copy_from_slice(&part_lba.to_le_bytes());
@@ -263,7 +274,11 @@ fn exfat<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Resul
     // Cluster size: 32 KiB, 128 KiB from 32 GiB on (the SDXC shape).
     let spc_shift: u32 = if part_sectors >= 67_108_864 { 8 } else { 6 };
     let spc = 1u32 << spc_shift;
-    let fat_offset = if part_sectors >= 262_144 { 2048u32 } else { 128 };
+    let fat_offset = if part_sectors >= 262_144 {
+        2048u32
+    } else {
+        128
+    };
     // FAT length and cluster count depend on each other through the
     // cluster-aligned heap start; iterate to the fixed point.
     let mut fat_len = 1u32;
@@ -367,7 +382,11 @@ fn exfat<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Resul
     let mut entries = [0u32; 128];
     let mut written_sectors = 0u32;
     let chain_end = |first: u32, count: u32, c: u32| -> u32 {
-        if c + 1 < first + count { c + 1 } else { 0xFFFF_FFFF }
+        if c + 1 < first + count {
+            c + 1
+        } else {
+            0xFFFF_FFFF
+        }
     };
     for i in 0..fat_len {
         let mut s = [0u8; 512];
@@ -415,7 +434,11 @@ fn exfat<D: BlockDevice>(dev: &mut D, part_lba: u32, part_sectors: u32) -> Resul
     // one identity run for everything else.
     let mut table = [0u8; UPCASE_TABLE_BYTES];
     for c in 0..128u16 {
-        let up = if (b'a' as u16..=b'z' as u16).contains(&c) { c - 32 } else { c };
+        let up = if (b'a' as u16..=b'z' as u16).contains(&c) {
+            c - 32
+        } else {
+            c
+        };
         table[c as usize * 2..c as usize * 2 + 2].copy_from_slice(&up.to_le_bytes());
     }
     table[256..258].copy_from_slice(&0xFFFFu16.to_le_bytes());

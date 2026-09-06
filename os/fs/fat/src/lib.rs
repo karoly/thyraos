@@ -180,7 +180,12 @@ impl<D: BlockDevice> Volume<D> {
     /// Copy `from` on `src` into `to` on this volume, streaming sector
     /// by sector, so two volumes on two devices never need a buffer
     /// the size of the file between them. Formats may differ.
-    pub fn copy_from<S: BlockDevice>(&mut self, src: &mut Volume<S>, from: &str, to: &str) -> Result<u32, FsError> {
+    pub fn copy_from<S: BlockDevice>(
+        &mut self,
+        src: &mut Volume<S>,
+        from: &str,
+        to: &str,
+    ) -> Result<u32, FsError> {
         let mut w = self.create(to)?;
         let mut werr = None;
         src.read_with(from, |chunk| match w.write(self, chunk) {
@@ -220,7 +225,11 @@ impl<D: BlockDevice> Volume<D> {
 }
 
 impl FileWriter {
-    pub fn write<D: BlockDevice>(&mut self, vol: &mut Volume<D>, data: &[u8]) -> Result<(), FsError> {
+    pub fn write<D: BlockDevice>(
+        &mut self,
+        vol: &mut Volume<D>,
+        data: &[u8],
+    ) -> Result<(), FsError> {
         match (self, vol) {
             (FileWriter::Fat(w), Volume::Fat(v)) => w.write(v, data),
             (FileWriter::ExFat(w), Volume::ExFat(v)) => w.write(v, data),
