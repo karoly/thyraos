@@ -11,7 +11,7 @@ name = "pico-pi-imx7"
 path = "src/main.rs"
 
 [dependencies]
-thyra-kernel = { path = "../../../os/kernel" }
+thyra-kernel = { path = "../../../os/kernel", features = ["big-apps"] }
 thyra-cmd = { path = "../../../os/cmd" }
 thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
 thyra-board-pico = { path = "../../../projects/examples/boards/pico", optional = true }

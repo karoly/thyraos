@@ -307,7 +307,15 @@ fn run_image(
             return explicit;
         }
         Err(FeedError::Load(e)) => {
-            kprintln!("{word}: not runnable ({e:?})");
+            use thyra_kernel::loader::LoadError;
+            match e {
+                LoadError::TooBig { needed, available } => kprintln!(
+                    "{word}: too big for the app arena: needs {}, {} free",
+                    fmt_size(needed as u64),
+                    fmt_size(available as u64)
+                ),
+                other => kprintln!("{word}: not runnable ({other:?})"),
+            }
             return true;
         }
         Ok(()) => {}

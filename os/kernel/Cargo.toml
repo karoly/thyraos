@@ -10,3 +10,6 @@ thyra-macros = { path = "../macros" }
 thyra-hal = { path = "../hal" }
 thyra-api = { path = "../api" }
 
+[features]
+# A larger app arena (512 KiB) for boards with RAM to spare.
+big-apps = []

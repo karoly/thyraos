@@ -3,9 +3,9 @@
 //! A TAP2 image (produced by `cargo xtask` from a normal ELF) is built to
 //! be loaded ANYWHERE: the app is linked at address 0, and the file
 //! carries the fixups that make it correct at whatever address the
-//! loader picks from its pool. Layout, all little-endian, streaming-
-//! friendly (relocations LAST, so one forward pass suffices, which is
-//! exactly what the filesystem's streaming reads provide):
+//! loader picks. Layout, all little-endian, streaming-friendly
+//! (relocations LAST, so one forward pass suffices, which is exactly
+//! what the filesystem's streaming reads provide):
 //!
 //! ```text
 //! header  (36 B): magic "TAP2", arch, min api version, blob_len,
@@ -17,13 +17,18 @@
 //!                      the real base)
 //! ```
 //!
-//! The loaded block is one pool allocation: `[blob][bss][stack]`, the
-//! stack at the top. After patching, the arch's `sync_code` makes the
-//! bytes executable, and the app spawns as a task whose argument is
-//! its entry address; the entry receives the kernel's API table and
-//! calls services only through it.
+//! Apps share one arena, not a set of fixed equal blocks: each app is
+//! given exactly its own footprint (`[blob][bss][stack]`, the stack at
+//! the top), so a large app fits as long as the arena has the room, and
+//! one that does not is rejected with how much it needed and how much
+//! was free. The arena's size is the kernel's whole memory budget for
+//! apps; boards with RAM to spare enable the `big-apps` feature to grow
+//! it. After patching, `sync_code` makes the bytes executable and the
+//! app spawns as a task whose argument is its entry address; the entry
+//! receives the kernel's API table and calls services only through it.
 
-use crate::pool::{Block, Pool};
+use core::cell::UnsafeCell;
+
 use crate::sync::Mutex;
 use crate::{api, sched};
 
@@ -40,21 +45,61 @@ pub const R_WORD64: u32 = 4;
 pub const R_MOVW_A32: u32 = 5; // A32 encodings of the same pair
 pub const R_MOVT_A32: u32 = 6;
 
-/// One app block: code+data+bss+stack together.
-pub const APP_BLOCK: usize = 16 * 1024;
-const MAX_APPS: usize = 2;
-static APP_POOL: Pool<APP_BLOCK, MAX_APPS> = Pool::new();
+/// The whole memory budget for loaded apps. A board with RAM to spare
+/// enables `big-apps` to grow it (the pico and the other DDR boards);
+/// the default matches what the fixed two-block pool used to reserve.
+#[cfg(feature = "big-apps")]
+pub const APP_ARENA: usize = 512 * 1024;
+#[cfg(not(feature = "big-apps"))]
+pub const APP_ARENA: usize = 32 * 1024;
 
-/// Live apps, so finished ones can be reaped and their blocks reused.
-static RUNNING: Mutex<[Option<(usize, Block<APP_BLOCK, MAX_APPS>)>; MAX_APPS]> =
-    Mutex::new([None, None]);
+/// Most apps that can be live at once (the arena also bounds this by
+/// size).
+const MAX_APPS: usize = 4;
+
+/// The app arena. 4 KiB-aligned so an app's base can be page-aligned
+/// (aarch64's adrp/lo12 pairs need it) with no wasted offset.
+#[repr(align(4096))]
+struct Arena(UnsafeCell<[u8; APP_ARENA]>);
+// SAFETY: every access is a disjoint sub-slice, either owned by a
+// loading `Loader` (its reserved span) or by a running app's task; the
+// SPANS table under its lock keeps those spans from overlapping.
+unsafe impl Sync for Arena {}
+static ARENA: Arena = Arena(UnsafeCell::new([0; APP_ARENA]));
+
+fn arena_base() -> usize {
+    ARENA.0.get() as *const u8 as usize
+}
+
+/// SAFETY: `off..off+len` must be a span reserved for the caller (in
+/// SPANS), so no other reference to it exists.
+unsafe fn arena_slice(off: usize, len: usize) -> &'static mut [u8] {
+    let all: &'static mut [u8; APP_ARENA] = &mut *ARENA.0.get();
+    &mut all[off..off + len]
+}
+
+/// tid sentinel for a span reserved by a `Loader` that has not spawned
+/// its task yet.
+const LOADING: usize = usize::MAX;
+
+#[derive(Clone, Copy)]
+struct Span {
+    off: usize,
+    len: usize,
+    /// The owning thread once spawned, or [`LOADING`] while a `Loader`
+    /// still holds the span.
+    tid: usize,
+}
+
+static SPANS: Mutex<[Option<Span>; MAX_APPS]> = Mutex::new([None; MAX_APPS]);
 
 /// The task name shown for each app slot (ps, top): written only while
-/// the matching RUNNING slot is free, read via a 'static str after.
-struct Names(core::cell::UnsafeCell<[[u8; 16]; MAX_APPS]>);
-// SAFETY: mutated only under the RUNNING lock while the slot is free.
+/// the matching slot is being set up, read via a 'static str after.
+struct Names(UnsafeCell<[[u8; 16]; MAX_APPS]>);
+// SAFETY: mutated only under the SPANS lock while the slot is the
+// caller's.
 unsafe impl Sync for Names {}
-static NAMES: Names = Names(core::cell::UnsafeCell::new([[0; 16]; MAX_APPS]));
+static NAMES: Names = Names(UnsafeCell::new([[0; 16]; MAX_APPS]));
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoadError {
@@ -62,8 +107,10 @@ pub enum LoadError {
     WrongArch,
     /// Kernel API older than the app requires.
     ApiVersion,
-    TooBig,
-    /// No free app slot (run `reap` semantics first, or too many live).
+    /// The app does not fit the arena: it needs `needed` bytes but only
+    /// `available` contiguous bytes are free.
+    TooBig { needed: u32, available: u32 },
+    /// Every app slot is occupied (too many live apps).
     NoMemory,
     BadReloc,
     Truncated,
@@ -89,6 +136,42 @@ const fn own_arch() -> u32 {
     }
 }
 
+/// Scan the arena for a free run of `needed` bytes whose start is
+/// `align`-aligned. Returns the first-fit offset (or `None`) and the
+/// largest free run found (for a helpful `TooBig`).
+fn scan(spans: &[Option<Span>; MAX_APPS], needed: usize, align: usize) -> (Option<usize>, usize) {
+    // Occupied ranges, sorted by offset (at most MAX_APPS of them).
+    let mut occ: [(usize, usize); MAX_APPS] = [(0, 0); MAX_APPS];
+    let mut n = 0;
+    for s in spans.iter().flatten() {
+        occ[n] = (s.off, s.off + s.len);
+        n += 1;
+    }
+    occ[..n].sort_unstable_by_key(|r| r.0);
+
+    let mut cursor = 0usize;
+    let mut fit = None;
+    let mut max_gap = 0usize;
+    let mut consider = |from: usize, to: usize, fit: &mut Option<usize>, max_gap: &mut usize| {
+        let start = (from + align - 1) & !(align - 1);
+        if to > start {
+            let free = to - start;
+            if free > *max_gap {
+                *max_gap = free;
+            }
+            if fit.is_none() && free >= needed {
+                *fit = Some(start);
+            }
+        }
+    };
+    for &(start, end) in &occ[..n] {
+        consider(cursor, start, &mut fit, &mut max_gap);
+        cursor = end;
+    }
+    consider(cursor, APP_ARENA, &mut fit, &mut max_gap);
+    (fit, max_gap)
+}
+
 enum State {
     Header,
     Blob { copied: u32 },
@@ -109,10 +192,11 @@ pub struct Loader {
     entry_off: u32,
     reloc_count: u32,
     flags: u32,
-    /// Offset inside the block that 4 KiB-aligns the load base; the
-    /// aarch64 adrp/lo12 pairs are only shift-invariant modulo a page.
-    base_off: usize,
-    block: Option<Block<APP_BLOCK, MAX_APPS>>,
+    /// The reserved arena span (offset, length) and its SPANS slot,
+    /// once the header sized the app.
+    off: usize,
+    len: usize,
+    slot: Option<usize>,
 }
 
 fn u32le(b: &[u8], off: usize) -> u32 {
@@ -131,8 +215,9 @@ impl Loader {
             entry_off: 0,
             reloc_count: 0,
             flags: 0,
-            base_off: 0,
-            block: None,
+            off: 0,
+            len: 0,
+            slot: None,
         }
     }
 
@@ -151,10 +236,9 @@ impl Loader {
                 }
                 State::Blob { copied } => {
                     let take = ((self.blob_len - copied) as usize).min(data.len());
-                    let base_off = self.base_off;
-                    let block = self.block.as_mut().ok_or(LoadError::TooBig)?;
-                    block[base_off + copied as usize..base_off + copied as usize + take]
-                        .copy_from_slice(&data[..take]);
+                    // SAFETY: this Loader owns its reserved span.
+                    let block = unsafe { arena_slice(self.off, self.len) };
+                    block[copied as usize..copied as usize + take].copy_from_slice(&data[..take]);
                     data = &data[take..];
                     let copied = copied + take as u32;
                     self.state = if copied < self.blob_len {
@@ -206,27 +290,44 @@ impl Loader {
         self.entry_off = u32le(h, 24);
         self.reloc_count = u32le(h, 28);
         self.flags = u32le(h, 32);
-        reap();
-        let mut block = APP_POOL.try_alloc().ok_or(LoadError::NoMemory)?;
-        // aarch64's adrp/lo12 pairs demand a page-aligned base; the
-        // other arches' absolute fixups work anywhere, so don't pay
-        // the up-to-4-KiB alignment tax there.
-        let align = if cfg!(target_arch = "aarch64") { 4096 } else { 16 };
-        self.base_off = block.as_ptr().align_offset(align);
-        let usable = APP_BLOCK - self.base_off;
-        let total = self.blob_len as usize + self.bss_len as usize + self.stack_len as usize;
-        if total + 64 > usable || self.stack_len < 1024 {
-            return Err(LoadError::TooBig);
+        if self.stack_len < 1024 {
+            return Err(LoadError::TooBig { needed: 1024, available: 0 });
         }
-        // A recycled block may still carry the MPU stack guard the
-        // PREVIOUS app's thread armed inside it; zeroing would fault on
-        // it (found on the XMC, whose 8 regions and pool address make
-        // the collision reproducible). The block's owner clears it.
-        sched::unprotect_range(block.as_ptr() as usize, APP_BLOCK);
-        // Zero everything (bss, and stale pool contents must not leak
-        // into a fresh app).
-        block.fill(0);
-        self.block = Some(block);
+        reap();
+        // aarch64's adrp/lo12 pairs demand a page-aligned base; the
+        // other arches' absolute fixups work anywhere.
+        let align = if cfg!(target_arch = "aarch64") { 4096 } else { 16 };
+        // Footprint: blob, bss, stack, plus up to 256 bytes so the
+        // stack base can be 256-aligned inside the span (the MPU guard).
+        let needed = self.blob_len as usize + self.bss_len as usize + self.stack_len as usize + 256;
+
+        let mut spans = SPANS.lock();
+        let slot = spans.iter().position(|s| s.is_none()).ok_or(LoadError::NoMemory)?;
+        let (fit, max_gap) = scan(&spans, needed, align);
+        let off = match fit {
+            Some(off) => off,
+            None => {
+                return Err(LoadError::TooBig {
+                    needed: needed as u32,
+                    available: max_gap as u32,
+                })
+            }
+        };
+        spans[slot] = Some(Span { off, len: needed, tid: LOADING });
+        drop(spans);
+        self.off = off;
+        self.len = needed;
+        self.slot = Some(slot);
+
+        // A recycled span may still carry the MPU stack guard the
+        // previous app's thread armed inside it; zeroing would fault on
+        // it, so disarm first, then zero (bss, and stale bytes must not
+        // leak into a fresh app).
+        let base = arena_base() + off;
+        sched::unprotect_range(base, needed);
+        // SAFETY: this Loader owns the span.
+        unsafe { arena_slice(off, needed) }.fill(0);
+
         self.state = match (self.blob_len, self.reloc_count) {
             (0, 0) => State::Complete,
             (0, _) => State::Relocs { done: 0 },
@@ -240,14 +341,13 @@ impl Loader {
         let off = u32le(&self.stash, 4) as usize;
         let value =
             u64::from_le_bytes(self.stash[8..16].try_into().map_err(|_| LoadError::BadReloc)?);
-        let base_off = self.base_off;
-        let block = self.block.as_mut().ok_or(LoadError::BadReloc)?;
-        let base = block.as_ptr() as u64 + base_off as u64;
+        let base = (arena_base() + self.off) as u64;
+        // SAFETY: this Loader owns its reserved span.
+        let block = unsafe { arena_slice(self.off, self.len) };
         let width = if kind == R_WORD64 { 8 } else { 4 };
         if off + width > self.blob_len as usize {
             return Err(LoadError::BadReloc);
         }
-        let block = &mut block[base_off..];
         let target = value.wrapping_add(base);
         match kind {
             R_WORD32 => {
@@ -261,9 +361,7 @@ impl Loader {
                 let hw1 = u16::from_le_bytes([block[off], block[off + 1]]);
                 let hw2 = u16::from_le_bytes([block[off + 2], block[off + 3]]);
                 // Thumb2 T3: imm16 = imm4:i:imm3:imm8.
-                let hw1 = (hw1 & !0x040F)
-                    | ((imm16 >> 12) & 0xF)
-                    | (((imm16 >> 11) & 1) << 10);
+                let hw1 = (hw1 & !0x040F) | ((imm16 >> 12) & 0xF) | (((imm16 >> 11) & 1) << 10);
                 let hw2 = (hw2 & !0x70FF)
                     | (((imm16 as u32 >> 8) as u16 & 0x7) << 12)
                     | (imm16 & 0xFF);
@@ -271,8 +369,7 @@ impl Loader {
                 block[off + 2..off + 4].copy_from_slice(&hw2.to_le_bytes());
             }
             R_MOVW_A32 | R_MOVT_A32 => {
-                let imm16 =
-                    if kind == R_MOVW_A32 { target as u16 } else { (target >> 16) as u16 };
+                let imm16 = if kind == R_MOVW_A32 { target as u16 } else { (target >> 16) as u16 };
                 let insn = u32le(&block[..], off);
                 // A32: imm4 = insn[19:16], imm12 = insn[11:0].
                 let insn = (insn & !0x000F_0FFF)
@@ -286,8 +383,7 @@ impl Loader {
     }
 
     /// Whether the app declared itself a background service (header
-    /// flag bit 0, from the THYRA_DAEMON marker). Valid once the
-    /// header has been fed.
+    /// flag bit 0). Valid once the header has been fed.
     pub fn is_daemon(&self) -> bool {
         self.flags & 1 != 0
     }
@@ -298,38 +394,29 @@ impl Loader {
         if !matches!(self.state, State::Complete) {
             return Err(LoadError::Truncated);
         }
-        let block = self.block.take().ok_or(LoadError::Truncated)?;
-        let base = block.as_ptr() as usize + self.base_off;
+        let slot = self.slot.ok_or(LoadError::Truncated)?;
+        let base = arena_base() + self.off;
         crate::sync_code(base, self.blob_len as usize);
 
         let entry = base + self.entry_off as usize;
-        // Stack at the block's top. Its BASE must be 256-aligned, not
-        // merely 16: an MPU stack guard is a 256-byte region and the
-        // architecture requires such a region to be 256-aligned, so an
-        // unaligned base makes the guard cover the 256 bytes BELOW the
-        // stack, i.e. this app's own bss. (Found on the XMC, whose pool
-        // lands at an address where that bites; every M-class board was
-        // exposed.) Rounding down grows the stack by under 256 bytes.
-        let block_end = (block.as_ptr() as usize + APP_BLOCK) & !15;
-        let stack_base = (block_end - ((self.stack_len as usize) & !15)) & !255;
-        let stack_len = block_end - stack_base;
+        // Stack at the span's top. Its BASE must be 256-aligned (an MPU
+        // stack guard is a 256-byte region the architecture requires to
+        // be 256-aligned), so round down; the 256 bytes of slack in the
+        // footprint cover it.
+        let span_end = base + self.len;
+        let stack_base = (span_end - ((self.stack_len as usize) & !15)) & !255;
+        let stack_len = span_end - stack_base;
         if stack_base < base + self.blob_len as usize + self.bss_len as usize {
-            return Err(LoadError::TooBig);
+            return Err(LoadError::TooBig {
+                needed: (self.blob_len + self.bss_len + self.stack_len + 256),
+                available: self.len as u32,
+            });
         }
-        let mut running = RUNNING.lock();
-        let slot_idx = running
-            .iter()
-            .position(|s| s.is_none())
-            .ok_or(LoadError::NoMemory)?; // cannot happen: pool == slots
-        // Stash the name in this slot's buffer; the slot is free, so
-        // nothing reads it concurrently, and the resulting &'static str
-        // stays valid until the slot is reused (after this app's TCB
-        // is gone, at which point nothing shows the name anymore).
+        // Stash the name in this slot's buffer; the slot is ours, so
+        // nothing reads it concurrently, and the &'static str stays
+        // valid until the slot is reused (after this app's TCB is gone).
         let name_str: &'static str = unsafe {
-            let buf = &mut (*NAMES.0.get())[slot_idx];
-            // Truncate on a char boundary: a byte cut through a
-            // multibyte sequence would make from_utf8_unchecked UB
-            // the moment ps formats the name.
+            let buf = &mut (*NAMES.0.get())[slot];
             let mut n = name.len().min(15);
             while !name.is_char_boundary(n) {
                 n -= 1;
@@ -338,23 +425,34 @@ impl Loader {
             buf[n] = 0;
             core::str::from_utf8_unchecked(core::slice::from_raw_parts(buf.as_ptr(), n))
         };
-        // SAFETY: the stack region is inside the block this app owns
-        // exclusively; the block outlives the task (RUNNING holds it
-        // until the task's TCB is reaped).
+        // SAFETY: the stack region is inside the span this app owns
+        // exclusively; the span is held in SPANS until the task is
+        // reaped.
         let tid = unsafe {
-            sched::spawn_raw(
-                name_str,
-                app_trampoline,
-                entry,
-                stack_base as *mut u8,
-                stack_len,
-                prio,
-                0, // loaded apps run anywhere the scheduler likes
-            )
+            sched::spawn_raw(name_str, app_trampoline, entry, stack_base as *mut u8, stack_len, prio, 0)
         }
         .map_err(|_| LoadError::Spawn)?;
-        running[slot_idx] = Some((tid.index(), block));
+        // Hand the span to the running task; clear `slot` so Drop does
+        // not free it.
+        SPANS.lock()[slot] = Some(Span { off: self.off, len: self.len, tid: tid.index() });
+        self.slot = None;
         Ok(tid)
+    }
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        // A span reserved but never spawned (an aborted or failed load)
+        // is returned to the arena.
+        if let Some(slot) = self.slot {
+            SPANS.lock()[slot] = None;
+        }
+    }
+}
+
+impl Default for Loader {
+    fn default() -> Loader {
+        Loader::new()
     }
 }
 
@@ -366,15 +464,20 @@ extern "C" fn app_trampoline(entry: usize) {
     entry(api::table());
 }
 
-/// Free the blocks of apps whose tasks have exited and been reaped.
+/// Free the arena spans of apps whose tasks have exited and been reaped.
 pub fn reap() -> usize {
-    let mut running = RUNNING.lock();
+    let mut spans = SPANS.lock();
     let mut freed = 0;
-    for slot in running.iter_mut() {
-        if let Some((tid, block)) = slot {
-            let base = block.as_ptr() as usize;
-            if sched::app_thread_gone(sched::ThreadId::from_index(*tid), base, APP_BLOCK) {
-                *slot = None; // Block drops, pool block returns
+    for slot in spans.iter_mut() {
+        if let Some(span) = slot {
+            if span.tid != LOADING
+                && sched::app_thread_gone(
+                    sched::ThreadId::from_index(span.tid),
+                    arena_base() + span.off,
+                    span.len,
+                )
+            {
+                *slot = None;
                 freed += 1;
             }
         }
@@ -384,5 +487,5 @@ pub fn reap() -> usize {
 
 /// How many app slots are currently occupied.
 pub fn running_count() -> usize {
-    RUNNING.lock().iter().flatten().count()
+    SPANS.lock().iter().flatten().count()
 }
