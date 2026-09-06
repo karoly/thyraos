@@ -26,6 +26,7 @@ members = [
     "images",
     "apps/application",
     "apps/hello",
+    "apps/shell",
     "apps/top",
     # boards
     "bsp/current",

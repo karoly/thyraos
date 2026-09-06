@@ -1,0 +1,21 @@
+[package]
+name = "thyra-app-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# A shell that is an application: every service it uses goes through the
+# ABI table (thyra-api), not the kernel. It is linked into an image and
+# selected as the default app (init) rather than loaded from disk yet,
+# but the shell logic touches only the ABI, so it is what a disk-loaded
+# shell will be. See ADR 0001 and 0002. The thyra-kernel dependency is
+# the thin glue that registers it as init and spawns its task; the loop
+# itself is `run(&Api)`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-api = { path = "../../api" }
+thyra-kernel = { path = "../../kernel" }
+thyra-platform = { path = "../../platform" }

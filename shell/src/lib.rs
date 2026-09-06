@@ -770,7 +770,7 @@ fn shell_main(_: usize) {
 // what every bench board runs, so the stack pays for them.
 static SHELL_TASK: Task<24576> = Task::new();
 
-fn spawn_hook(core: CoreId, cluster: ClusterId) {
+pub fn spawn_hook(core: CoreId, cluster: ClusterId) {
     if Placement::core(0).matches(core, cluster) {
         SHELL_TASK
             .spawn_arg("shell", 2, shell_main, 0)
@@ -778,12 +778,9 @@ fn spawn_hook(core: CoreId, cluster: ClusterId) {
     }
 }
 
-// The shell is a default app (init), not a service task: the kernel
-// starts it after the services are up, and an image swaps it out by
-// registering a different default app. See ADR 0001.
-thyra_kernel::default_app!("shell", spawn_hook);
+// The shell is a default app (init): an image (or board) selects it by
+// `thyra_kernel::default_app!("shell", thyra_shell::spawn_hook)`. It does
+// not self-register, so linking it (the platform pulls it for the
+// completer) does not force it to be the init; that keeps the default
+// app swappable for a GUI shell or a custom app. See ADR 0001.
 
-/// Reference this from a `#[used]` item in an image that wants the shell
-/// but links nothing that already calls into it (a bare board image),
-/// so the linker keeps the self-registered shell task.
-pub fn anchor() {}

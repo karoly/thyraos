@@ -58,3 +58,22 @@ a designated init program runs first.
   command changes and lands first; (2) grow the ABI toward services;
   (3) resolve the command-model fork; (4) the shell moves from `shell/`
   to `apps/shell` as a real app.
+
+## Progress
+
+- Step 1 (configurable init) landed: an image names its default app, and
+  the shell is registered as init by the image, not by itself, so it is
+  swappable.
+- Step 2 (ABI toward services) landed reboot, device enumeration and the
+  filesystem (ADR 0002).
+- Step 4 landed as a demonstration: `thyra-app-shell` (apps/shell) is a
+  shell whose read-execute loop and commands run entirely over the ABI,
+  selected as init by the `appshell` image (`init: shell-app`), verified
+  on the XMC doing real file work. It is linked in-image, not yet loaded
+  from disk, and offers its own command set rather than the extensible
+  `command!` registry. Remaining: step 3 (migrate the registry commands
+  to programs or ABI registrations), a mount call (the app-shell mounts
+  through platform glue at boot for now), and loading init from disk. A
+  note learned here: the filesystem ABI runs its work on the caller's
+  stack (no syscall stack switch yet), so an app doing file I/O needs a
+  generous stack, as the app-shell's 24 KiB shows.

@@ -49,10 +49,8 @@ fn heartbeat() {
     }
 }
 
-// This image links the shell only for the A7 to `connect` into; nothing
-// here calls it, so anchor the self-registered shell task.
-#[used]
-static _SHELL_ANCHOR: fn() = thyra_shell::anchor;
+// This image's default app is the shell (the A7 `connect`s into it).
+thyra_kernel::default_app!("shell", thyra_shell::spawn_hook);
 
 fn platform_tasks() {
     HEARTBEAT.spawn("heartbeat", 1, heartbeat).unwrap();

@@ -13,17 +13,18 @@
 //! | `lifecycle` | tasks that exit, join, and recycle their slots           |
 //! | `channel`   | typed cross-core request/response over shared memory     |
 //! | `shell`     | interactive console shell (ps, uptime, prime-on-the-M4)  |
+//! | `appshell`  | the shell as an application, over the ABI (init: shell-app) |
 //! | `hal-demo`  | GPIO/EXTI/RNG drivers via the board device tree (DISCO)  |
 
 #![no_std]
 
-// Every example image carries the interactive shell, as it did when the
-// shell lived in the kernel: the platform dependency turned the kernel's
-// `shell` feature on for all of them. The shell task now self-registers
-// from `thyra-shell`, so anchor it here (a `#[used]` reference the linker
-// cannot drop) to keep that behaviour for images that never call into it.
-#[used]
-static _SHELL_ANCHOR: fn() = thyra_shell::anchor;
+// Every example image's default app (init) is the interactive shell,
+// unless the `appshell` example selects the ABI-only shell instead. This
+// is the one place an image names its init; see ADR 0001.
+#[cfg(not(feature = "appshell"))]
+thyra_kernel::default_app!("shell", thyra_shell::spawn_hook);
+#[cfg(feature = "appshell")]
+thyra_kernel::default_app!("shell-app", thyra_app_shell::spawn_hook);
 
 #[cfg(feature = "hello")]
 mod hello;
@@ -61,7 +62,7 @@ pub fn spawn_all(core: thyra_kernel::task::CoreId, cluster: thyra_kernel::task::
     thyra_kernel::task::spawn_registered(core, cluster);
 }
 
-#[cfg(not(any(feature = "hello", feature = "pingpong", feature = "multicore", feature = "mutex", feature = "lifecycle", feature = "channel", feature = "shell", feature = "suite", feature = "hal-demo")))]
+#[cfg(not(any(feature = "hello", feature = "pingpong", feature = "multicore", feature = "mutex", feature = "lifecycle", feature = "channel", feature = "shell", feature = "appshell", feature = "suite", feature = "hal-demo")))]
 compile_error!(
     "select an example: build with `cargo xtask run <arch> --example <name>` \
      or pass `-F thyra-images/<name>` (hello, pingpong, multicore, mutex, lifecycle, channel, shell, suite, hal-demo)"

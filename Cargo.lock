@@ -159,6 +159,15 @@ name = "thyra-api"
 version = "0.1.0"
 
 [[package]]
+name = "thyra-app-shell"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+ "thyra-kernel",
+ "thyra-platform",
+]
+
+[[package]]
 name = "thyra-arch-aarch64"
 version = "0.1.0"
 dependencies = [
@@ -242,6 +251,7 @@ version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-api",
+ "thyra-app-shell",
  "thyra-arch-aarch64",
  "thyra-arch-riscv64",
  "thyra-cmd",

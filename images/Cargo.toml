@@ -9,6 +9,7 @@ authors.workspace = true
 thyra-kernel = { path = "../kernel" }
 thyra-cmd = { path = "../cmd" }
 thyra-shell = { path = "../shell" }
+thyra-app-shell = { path = "../apps/shell", optional = true }
 thyra-hal = { path = "../hal" }
 thyra-drivers = { path = "../drivers" }
 thyra-gui = { path = "../subsys/gui" }
@@ -32,6 +33,8 @@ mutex = []
 lifecycle = []
 channel = []
 shell = []
+# The shell as an ABI-only application (init), instead of the linked one.
+appshell = ["dep:thyra-app-shell"]
 hal-demo = []
 # STM32H7-silicon test benches (hal-demo hw + shell driver commands);
 # requested only by the DISCO platforms.
