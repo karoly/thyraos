@@ -14,6 +14,7 @@ path = "src/main.rs"
 thyra-kernel = { path = "../../../os/kernel" }
 thyra-cmd = { path = "../../../os/cmd" }
 thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+thyra-board-pico = { path = "../../../projects/examples/boards/pico", optional = true }
 board-current = { path = "../../current", features = ["pico-pi-imx7"] }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-wpa = { path = "../../../os/wpa" }
@@ -24,3 +25,5 @@ thyra-arch-armv7a = { path = "../../../os/arch/armv7a" }
 [features]
 default = ["examples"]
 examples = ["dep:thyra-examples"]
+# The board showcase app (cargo xtask run pico --board-app).
+board-app = ["dep:thyra-board-pico"]

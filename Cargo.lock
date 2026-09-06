@@ -70,6 +70,7 @@ version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-armv7a",
+ "thyra-board-pico",
  "thyra-cmd",
  "thyra-drivers",
  "thyra-examples",
@@ -178,6 +179,15 @@ name = "thyra-arch-riscv64"
 version = "0.1.0"
 dependencies = [
  "thyra-kernel",
+]
+
+[[package]]
+name = "thyra-board-pico"
+version = "0.1.0"
+dependencies = [
+ "thyra-cmd",
+ "thyra-kernel",
+ "thyra-shell",
 ]
 
 [[package]]

@@ -424,9 +424,11 @@ fn no_notify() {}
 
 fn no_irq_register(_irq: usize, _handler: fn()) {}
 
-#[cfg(feature = "examples")]
+#[cfg(feature = "board-app")]
+use thyra_board_pico::spawn_all;
+#[cfg(all(feature = "examples", not(feature = "board-app")))]
 use thyra_examples::spawn_all;
-#[cfg(not(feature = "examples"))]
+#[cfg(not(any(feature = "examples", feature = "board-app")))]
 compile_error!("build through `cargo xtask`");
 
 #[no_mangle]

@@ -182,6 +182,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let release = args.iter().any(|a| a == "--release");
     let mut example: Option<String> = None;
+    let board_app = args.iter().any(|a| a == "--board-app");
     let mut words: Vec<&str> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -195,9 +196,10 @@ fn main() {
     }
     let cmd = words.first().copied().unwrap_or("");
     let arch = words.get(1).copied().unwrap_or("all");
-    match &example {
-        Some(e) => println!("application: example '{e}'"),
-        None => println!("image: the shell (no example)"),
+    match (&example, board_app) {
+        (_, true) => println!("image: the board showcase app"),
+        (Some(e), _) => println!("image: example '{e}'"),
+        (None, _) => println!("image: the shell (no example)"),
     }
 
     let selected: Vec<&Platform> = PLATFORMS
@@ -214,7 +216,7 @@ fn main() {
     match cmd {
         "build" => {
             for p in &selected {
-                build(p, release, &example);
+                build(p, release, &example, board_app);
             }
         }
         "test" => {
@@ -239,7 +241,7 @@ fn main() {
                 exit(2);
             }
             let p = selected[0];
-            build(p, release, &example);
+            build(p, release, &example, board_app);
             match &p.run {
                 Run::Qemu { qemu, args, raw } => run_qemu(p, qemu, args, *raw, release),
                 Run::DiscoFlash => flash_disco(p, release),
@@ -297,7 +299,7 @@ fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf
     std::fs::canonicalize(out).expect("canonicalize tapp path")
 }
 
-fn build(p: &Platform, release: bool, example: &Option<String>) {
+fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool) {
     let tapp_path = build_tapp(p, release, "hello-app", "hello");
     let top_path = build_tapp(p, release, "top-app", "top");
     let mut packages = vec![p.package];
@@ -342,7 +344,10 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
         c.args(["build", "-p", package, "--target", p.target]);
         // The peer (nRF5340 net core) runs no example: it is a minimal
         // radio image, not a shell host.
-        if let (Some(e), false) = (example, Some(package) == peer_pkg) {
+        if board_app && Some(package) != peer_pkg {
+            // The board's showcase app instead of the base shell image.
+            c.args(["--no-default-features", "-F", "board-app"]);
+        } else if let (Some(e), false) = (example, Some(package) == peer_pkg) {
             // A named example instead of the base shell image.
             c.args(["--no-default-features", "-F", "examples"]);
             c.args(["-F", &format!("thyra-examples/{e}")]);
@@ -1028,20 +1033,20 @@ fn test_platform(p: &Platform, release: bool) -> String {
     let example = Some("suite".to_string());
     match &p.run {
         Run::Qemu { qemu, args, raw } => {
-            build(p, release, &example);
+            build(p, release, &example, false);
             qemu_suite(p, qemu, args, *raw, release)
         }
         Run::DiscoFlash => {
             if find_disco_drive().is_none() {
                 return "SKIP (no DIS_H745 drive; board not connected)".into();
             }
-            build(p, release, &example);
+            build(p, release, &example, false);
             flash_disco(p, release);
             // The DISCO's onboard ST-LINK VCP drops bytes; merge runs.
             serial_suite(p.console_baud, 8)
         }
         Run::Probe { chip, jlink_device, load_addr, .. } => {
-            build(p, release, &example);
+            build(p, release, &example, false);
             if !try_flash_probe(p, release, chip, jlink_device, load_addr) {
                 return "SKIP (no flasher reached the board; connected?)".into();
             }
@@ -1058,7 +1063,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             let Some(tty) = console_port() else {
                 return "SKIP (no U-Boot serial console found)".into();
             };
-            build(p, release, &example);
+            build(p, release, &example, false);
             let bin = format!("target/{}.bin", p.package);
             exec(&mut objcopy_cmd(
                 &llvm_tool("llvm-objcopy"),
@@ -1087,7 +1092,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             if maix_ports().is_none() {
                 return "SKIP (Amigo bridge ports not present)".into();
             }
-            build(p, release, &example);
+            build(p, release, &example, false);
             if let Err(e) = kflash_load(p, release) {
                 return format!("SKIP (kflash load failed: {e})");
             }

@@ -1,0 +1,20 @@
+[package]
+name = "thyra-board-pico"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The pico-pi-imx7 board showcase: one image that surfaces everything
+# this board offers, the Cortex-M4 companion, the BCM4339 WiFi and its
+# IP stack, and the CAAM hardware RNG, and guides you through exercising
+# each. The feature commands live in the board's bsp and in
+# thyra-platform; this app is the curated front door to them, and the
+# pattern for the other boards' apps under projects/examples/boards.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../../os/kernel" }
+thyra-cmd = { path = "../../../../os/cmd" }
+thyra-shell = { path = "../../../../os/shell" }
