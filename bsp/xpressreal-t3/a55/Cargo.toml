@@ -11,13 +11,13 @@ name = "xpressreal-t3"
 path = "src/main.rs"
 
 [dependencies]
-thyra-kernel = { path = "../../../kernel" }
-thyra-cmd = { path = "../../../cmd" }
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-cmd = { path = "../../../os/cmd" }
 application = { path = "../../../apps/application", optional = true }
-thyra-images = { path = "../../../images", optional = true }
+thyra-images = { path = "../../../os/images", optional = true }
 board-current = { path = "../../current", features = ["xpressreal-t3"] }
-thyra-drivers = { path = "../../../drivers" }
-thyra-arch-aarch64 = { path = "../../../arch/aarch64" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-arch-aarch64 = { path = "../../../os/arch/aarch64" }
 
 [features]
 default = ["application"]

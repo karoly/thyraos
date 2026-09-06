@@ -99,7 +99,7 @@ pub static THYRA_DAEMON: u8 = 1;
 `xtask` owns the special build: base-0 linker script
 (`apps/tapp.ld`), `--emit-relocs`, static relocation model, always
 `--release` (debug builds don't fit the block). Register your crate in
-`xtask/src/main.rs` next to the two existing lines in `build()`:
+`tools/xtask/src/main.rs` next to the two existing lines in `build()`:
 
 ```rust
 let my_path = build_tapp(p, release, "my-app", "myapp");
@@ -158,5 +158,5 @@ length, stack length, entry offset, relocation count, flags (bit 0 =
 daemon). Then the blob, then `reloc_count` fixups of 16 bytes each
 (kind, offset, value): fixups come last so a streaming loader can
 apply them after the blob is in place. The converter lives in
-`xtask/src/tapp.rs`, the loader in `kernel/src/loader.rs`; the two
+`tools/xtask/src/tapp.rs`, the loader in `os/kernel/src/loader.rs`; the two
 share the constants.

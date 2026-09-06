@@ -9,18 +9,18 @@ authors.workspace = true
 thyra-kernel = { path = "../kernel" }
 thyra-cmd = { path = "../cmd" }
 thyra-shell = { path = "../shell" }
-thyra-app-shell = { path = "../apps/shell", optional = true }
+thyra-app-shell = { path = "../../apps/shell", optional = true }
 thyra-hal = { path = "../hal" }
 thyra-drivers = { path = "../drivers" }
-thyra-gui = { path = "../subsys/gui" }
-thyra-net = { path = "../subsys/net" }
+thyra-gui = { path = "../gui" }
+thyra-net = { path = "../net" }
 thyra-platform = { path = "../platform" }
-thyra-fs = { path = "../subsys/fs/fat" }
-thyra-fdt = { path = "../subsys/fdt" }
+thyra-fs = { path = "../fs/fat" }
+thyra-fdt = { path = "../fdt" }
 thyra-api = { path = "../api" }
-thyra-suite-report = { path = "../tools/suite-report" }
+thyra-suite-report = { path = "../../tools/suite-report" }
 
-board-current = { path = "../bsp/current" }
+board-current = { path = "../../bsp/current" }
 
 [features]
 suite = []

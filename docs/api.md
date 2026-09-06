@@ -126,8 +126,8 @@ target; each module's doc comment states its expected output):
 | `shell` | links `thyra-shell` + example commands: the cross-core `ps` view, `prime <n>` (computed by the M4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG; via the board device tree |
 
-Adding one: drop `images/src/yours.rs` with `#[task]` fns, add
-`mod yours;` (feature-gated) in `images/src/lib.rs` and a feature in
+Adding one: drop `os/images/src/yours.rs` with `#[task]` fns, add
+`mod yours;` (feature-gated) in `os/images/src/lib.rs` and a feature in
 `images/Cargo.toml`. Nothing else; the linker-section registry finds
 your tasks.
 

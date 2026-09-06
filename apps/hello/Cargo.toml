@@ -10,7 +10,7 @@ authors.workspace = true
 # by `cargo xtask` (base-0 linker script, --emit-relocs), converted to
 # a TAP2 image, and LOADED at runtime instead of linked into any image.
 [dependencies]
-thyra-api = { path = "../../api" }
+thyra-api = { path = "../../os/api" }
 
 [[bin]]
 name = "hello-app"

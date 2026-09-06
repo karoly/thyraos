@@ -9,7 +9,7 @@ authors.workspace = true
 # hello-app it links thyra-api and nothing else, and everything it
 # shows (threads, CPU shares, stacks, uptime) crosses the ABI table.
 [dependencies]
-thyra-api = { path = "../../api" }
+thyra-api = { path = "../../os/api" }
 
 [[bin]]
 name = "top-app"

@@ -17,13 +17,13 @@ thyra-kernel = { path = "../kernel" }
 thyra-cmd = { path = "../cmd" }
 thyra-shell = { path = "../shell" }
 thyra-hal = { path = "../hal" }
-thyra-fs = { path = "../subsys/fs/fat" }
-thyra-lfs = { path = "../subsys/fs/lfs" }
-thyra-fdt = { path = "../subsys/fdt" }
+thyra-fs = { path = "../fs/fat" }
+thyra-lfs = { path = "../fs/lfs" }
+thyra-fdt = { path = "../fdt" }
 thyra-api = { path = "../api" }
-thyra-net = { path = "../subsys/net", optional = true }
+thyra-net = { path = "../net", optional = true }
 thyra-drivers = { path = "../drivers", optional = true }
-board-current = { path = "../bsp/current", optional = true }
+board-current = { path = "../../bsp/current", optional = true }
 
 [features]
 # Ethernet support pulls the board-specific MAC bring-up glue and the

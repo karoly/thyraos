@@ -6,14 +6,14 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-thyra-kernel = { path = "../../../kernel" }
+thyra-kernel = { path = "../../../os/kernel" }
 # The application linked into this image: the user's app (default) or,
 # via `cargo xtask ... --example NAME`, a demo from images/.
 application = { path = "../../../apps/application", optional = true }
-thyra-images = { path = "../../../images", optional = true }
+thyra-images = { path = "../../../os/images", optional = true }
 board-current = { path = "../../current", features = ["stm32h745i-disco"] }
-thyra-arch-armv7em = { path = "../../../arch/armv7em" }
-thyra-drivers = { path = "../../../drivers" }
+thyra-arch-armv7em = { path = "../../../os/arch/armv7em" }
+thyra-drivers = { path = "../../../os/drivers" }
 
 [features]
 default = ["application"]

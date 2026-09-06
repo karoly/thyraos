@@ -11,8 +11,8 @@ name = "thingy53-net"
 path = "src/main.rs"
 
 [dependencies]
-thyra-kernel = { path = "../../../kernel" }
+thyra-kernel = { path = "../../../os/kernel" }
 board-current = { path = "../../current", features = ["thingy53"] }
-thyra-drivers = { path = "../../../drivers" }
-thyra-net = { path = "../../../subsys/net" }
-thyra-arch-armv7em = { path = "../../../arch/armv7em", features = ["v8m"] }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-net = { path = "../../../os/net" }
+thyra-arch-armv7em = { path = "../../../os/arch/armv7em", features = ["v8m"] }

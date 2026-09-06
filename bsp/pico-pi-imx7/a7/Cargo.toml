@@ -11,15 +11,15 @@ name = "pico-pi-imx7"
 path = "src/main.rs"
 
 [dependencies]
-thyra-kernel = { path = "../../../kernel" }
-thyra-cmd = { path = "../../../cmd" }
-thyra-images = { path = "../../../images", optional = true }
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-cmd = { path = "../../../os/cmd" }
+thyra-images = { path = "../../../os/images", optional = true }
 board-current = { path = "../../current", features = ["pico-pi-imx7"] }
-thyra-drivers = { path = "../../../drivers" }
-thyra-wpa = { path = "../../../subsys/wpa" }
-thyra-platform = { path = "../../../platform", features = ["wifi-bcm43xx"] }
-thyra-hal = { path = "../../../hal" }
-thyra-arch-armv7a = { path = "../../../arch/armv7a" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-wpa = { path = "../../../os/wpa" }
+thyra-platform = { path = "../../../os/platform", features = ["wifi-bcm43xx"] }
+thyra-hal = { path = "../../../os/hal" }
+thyra-arch-armv7a = { path = "../../../os/arch/armv7a" }
 application = { path = "../../../apps/application", optional = true }
 
 [features]

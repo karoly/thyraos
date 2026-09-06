@@ -198,7 +198,7 @@ tree, and the console core can do to a peer what it can do to itself:
 ## Porting notes (what a new vendor actually costs)
 
 The XMC4700 port needed **zero kernel changes**: a driver family
-(`drivers/src/xmc4`: SCU, GPIO/IOCR, USIC-UART), a `board.dts`, an
+(`os/drivers/src/xmc4`: SCU, GPIO/IOCR, USIC-UART), a `board.dts`, an
 image crate, and one NVIC-table size bump. What it did teach is all now
 encoded in the tree:
 
@@ -266,7 +266,7 @@ on-board 4 GB eMMC (CID/EXT_CSD/block reads), and QUADSPI reading the
 MT25TL01G NOR's JEDEC id: SPI-class comms against real silicon.
 **Implemented, awaiting a device**: SPI master (the SPI IP proper).
 **Planned**: FDCAN, ETH, USB, SAI, 8-bit eMMC width. Copy the pattern
-of any `drivers/src/stm32h7` module (plain MMIO, RCC helper,
+of any `os/drivers/src/stm32h7` module (plain MMIO, RCC helper,
 `thyra_hal` traits, `kernel::irq` for interrupts). The shell doubles as
 the driver test bench: `temp`, `now`, `i2cscan`, `crc`, `dmatest`,
 `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`,

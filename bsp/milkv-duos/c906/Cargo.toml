@@ -11,11 +11,11 @@ name = "milkv-duos"
 path = "src/main.rs"
 
 [dependencies]
-thyra-kernel = { path = "../../../kernel" }
-thyra-images = { path = "../../../images", optional = true }
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-images = { path = "../../../os/images", optional = true }
 board-current = { path = "../../current", features = ["milkv-duos"] }
-thyra-drivers = { path = "../../../drivers" }
-thyra-arch-riscv64 = { path = "../../../arch/riscv64" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-arch-riscv64 = { path = "../../../os/arch/riscv64" }
 application = { path = "../../../apps/application", optional = true }
 
 [features]

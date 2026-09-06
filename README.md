@@ -78,23 +78,23 @@ the whole table precisely because it once was. See
 
 ## Layout
 
-The tiers sit at the top level: `kernel/` is the portable core,
-`arch/*` supplies boot, vectors and the context switch per instruction
-set, `hal/` holds the traits and the device-tree vocabulary, `drivers/`
-the vendor driver families, `platform/` the file and device namespace
-with the Unix file commands, `api/` the application ABI, and the shell
-in two crates: `cmd/` the command registry (a zero-dependency leaf any
-crate uses to declare a command) and `shell/` the interactive console
-built on it. `bsp/<board>/` is a
-`board.dts` plus one image crate per core, with `bsp/current` compiling
-whichever board is selected. `subsys/` holds the subsystems built on
-the tiers: `subsys/fs/` gathers the filesystems, a shared vocabulary
-crate with the FAT family and littlefs beside it; then the IP stack,
-the WPA2 supplicant, the device-tree reader and the GUI. `images/` is the
-validation suite, the shell image and the benches; `apps/` your
-application and the two loadable demo programs; `tools/` the host
-side, the device-tree compiler and the suite-report parser, with
-`xtask/` the build, flash and test automation.
+Five directories sit at the top level. `os/` is the operating system
+itself: `os/kernel` the portable core, `os/arch/*` boot, vectors and the
+context switch per instruction set, `os/hal` the traits and device-tree
+vocabulary, `os/drivers` the vendor driver families, `os/platform` the
+file and device namespace with the Unix file commands, `os/api` the
+application ABI, `os/cmd` the command registry (a zero-dependency leaf
+any crate uses to declare a command) and `os/shell` the interactive
+console built on it, the filesystems under `os/fs/` (a shared vocabulary
+crate with the FAT family and littlefs beside it), then `os/net`,
+`os/wpa`, `os/fdt`, `os/gui`, and `os/images` the validation suite, the
+shell image and the benches. `apps/` holds the loadable applications:
+your `application`, the `hello` and `top` demos, and `shell`, the shell
+as an application over the ABI. `bsp/<board>/` is a `board.dts` plus one
+image crate per core, with `bsp/current` compiling whichever board is
+selected. `tools/` is the host side: `xtask` the build, flash and test
+automation, `dtc` the device-tree compiler, `suite-report` the suite
+parser. `docs/` is the documentation.
 
 ![The crates and how they depend on each other](docs/diagrams/repo-structure.svg)
 

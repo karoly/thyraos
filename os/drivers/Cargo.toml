@@ -8,5 +8,5 @@ authors.workspace = true
 [dependencies]
 thyra-hal = { path = "../hal" }
 thyra-kernel = { path = "../kernel" }
-thyra-net = { path = "../subsys/net" }
-thyra-wpa = { path = "../subsys/wpa" }
+thyra-net = { path = "../net" }
+thyra-wpa = { path = "../wpa" }

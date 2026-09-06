@@ -16,6 +16,6 @@ authors.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-thyra-api = { path = "../../api" }
-thyra-kernel = { path = "../../kernel" }
-thyra-platform = { path = "../../platform" }
+thyra-api = { path = "../../os/api" }
+thyra-kernel = { path = "../../os/kernel" }
+thyra-platform = { path = "../../os/platform" }

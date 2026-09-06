@@ -11,11 +11,11 @@ name = "maix-amigo"
 path = "src/main.rs"
 
 [dependencies]
-thyra-kernel = { path = "../../../kernel" }
-thyra-images = { path = "../../../images", optional = true }
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-images = { path = "../../../os/images", optional = true }
 board-current = { path = "../../current", features = ["maix-amigo"] }
-thyra-drivers = { path = "../../../drivers" }
-thyra-arch-riscv64 = { path = "../../../arch/riscv64", features = ["m-mode"] }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-arch-riscv64 = { path = "../../../os/arch/riscv64", features = ["m-mode"] }
 application = { path = "../../../apps/application", optional = true }
 
 [features]

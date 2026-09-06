@@ -12,7 +12,7 @@ bounds, and soak.
 
 ## The harness
 
-`images/src/suite.rs` (`--example suite`) runs 71 cases at boot and
+`os/images/src/suite.rs` (`--example suite`) runs 71 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
@@ -292,7 +292,7 @@ on-board 4 GB eMMC (CID/EXT_CSD/block reads), and QUADSPI reading the
 MT25TL01G NOR's JEDEC id: SPI-class comms against real silicon.
 **Implemented, awaiting a device**: SPI master (the SPI IP proper).
 **Planned**: FDCAN, ETH, USB, SAI, 8-bit eMMC width. Copy the pattern
-of any `drivers/src/stm32h7` module (plain MMIO, RCC helper,
+of any `os/drivers/src/stm32h7` module (plain MMIO, RCC helper,
 `thyra_hal` traits, `kernel::irq` for interrupts). The shell doubles as
 the driver test bench: `temp`, `now`, `i2cscan`, `crc`, `dmatest`,
 `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`,

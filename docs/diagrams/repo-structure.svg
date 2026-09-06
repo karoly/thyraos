@@ -21,7 +21,7 @@
   <rect class="band" x="96" y="192" width="608" height="64"/>
   <rect class="band" x="96" y="280" width="608" height="64"/>
   <rect class="band" x="96" y="368" width="608" height="44"/>
-  <text class="bandlabel" x="16" y="52">application</text>
+  <text class="bandlabel" x="16" y="52">apps/</text>
   <text class="bandlabel" x="16" y="140">portable kernel</text>
   <text class="bandlabel" x="16" y="228">portability</text>
   <text class="bandlabel" x="16" y="316">hardware</text>
@@ -37,13 +37,13 @@
   <g>
     <rect class="body" x="294" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
     <rect x="294" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="310" y="46">images/</text>
+    <text class="title" x="310" y="46">os/images</text>
     <text class="sub" x="310" y="60">demos, validation suite</text>
   </g>
   <g>
     <rect class="body" x="468" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
     <rect x="468" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="484" y="46">api/</text>
+    <text class="title" x="484" y="46">os/api</text>
     <text class="sub" x="484" y="60">loadable-app ABI</text>
   </g>
 
@@ -51,7 +51,7 @@
   <g>
     <rect class="body" x="120" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
     <rect x="120" y="116" width="5" height="40" fill="#0f62fe"/>
-    <text class="title" x="136" y="134">kernel/</text>
+    <text class="title" x="136" y="134">os/kernel</text>
     <text class="sub" x="136" y="148">scheduler, sync, IPC</text>
   </g>
   <g>
@@ -63,7 +63,7 @@
   <g>
     <rect class="body" x="468" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
     <rect x="468" y="116" width="5" height="40" fill="#0f62fe"/>
-    <text class="title" x="484" y="134">subsys/</text>
+    <text class="title" x="484" y="134">os/*</text>
     <text class="sub" x="484" y="148">FAT reader, DTB reader</text>
   </g>
 
@@ -71,19 +71,19 @@
   <g>
     <rect class="body" x="120" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
     <rect x="120" y="204" width="5" height="40" fill="#009d9a"/>
-    <text class="title" x="136" y="222">hal/</text>
+    <text class="title" x="136" y="222">os/hal</text>
     <text class="sub" x="136" y="236">traits, dt vocabulary</text>
   </g>
   <g>
     <rect class="body" x="294" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
     <rect x="294" y="204" width="5" height="40" fill="#009d9a"/>
-    <text class="title" x="310" y="222">arch/*</text>
+    <text class="title" x="310" y="222">os/arch/*</text>
     <text class="sub" x="310" y="236">boot, vectors, switch</text>
   </g>
   <g>
     <rect class="body" x="468" y="204" width="150" height="40" stroke="#009d9a" stroke-width="1.5"/>
     <rect x="468" y="204" width="5" height="40" fill="#009d9a"/>
-    <text class="title" x="484" y="222">drivers/</text>
+    <text class="title" x="484" y="222">os/drivers</text>
     <text class="sub" x="484" y="236">vendor families</text>
   </g>
 
