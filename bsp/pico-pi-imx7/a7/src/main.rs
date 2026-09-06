@@ -58,9 +58,10 @@ fn platform_tasks() {
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
     M4_PUMP.spawn("m4-pump", 3, m4_pump).unwrap();
 
-    // The microSD slot, so `ls /dev`, `mount sd0` and the file commands
-    // have something to work with on this board.
-    thyra_kernel::dev::register(&SD_DEVICE);
+    // The eMMC, so `ls /dev`, `mount emmc0` and the file commands have
+    // something to work with on this board (read-only: it is the
+    // vendor Linux's disk).
+    thyra_kernel::dev::register(&EMMC_DEVICE);
 }
 
 thyra_cmd::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_| {
@@ -220,30 +221,36 @@ fn m4_pump() {
 // the `net`/`ntp`/`http` commands are the platform's, running on the
 // module's Ethernet view once it is joined.
 
-// ---- the microSD slot (uSDHC1) ---------------------------------------------
-// The slot the user can put a card in; `mount sd0` and `mkfs sd0` work
-// on it like any other board's. U-Boot probes this controller looking
-// for boot media before it hands us the image, so its pads and clock
-// are already live when we start; identification is all that is left.
-// The eMMC (uSDHC3) carrying the vendor Linux is deliberately not
-// registered, so nothing here can overwrite that install.
+// ---- the on-module eMMC (uSDHC3) -------------------------------------------
+// This board's only storage: there is no microSD slot on the baseboard
+// (uSDHC1 is wired for one that is not populated). U-Boot boots from
+// this eMMC, so its pads and clock are already live when it hands us
+// the image; identification is all that is left.
+//
+// It also carries the vendor Linux, an 8 MB FAT boot partition and a
+// 3.6 GB rootfs, so it is registered READ-ONLY: the handle refuses
+// every write with Nack, which the shell reports as "device is
+// read-only", and `mkfs emmc0` cannot destroy that install. Mounting
+// lands on the FAT boot partition, so `ls /mnt/emmc0` shows what U-Boot
+// loads.
 
-type SdDev = thyra_drivers::sd::SdCard<thyra_drivers::imx7::usdhc::Usdhc>;
-type SdErr = thyra_drivers::sd::CardError<thyra_drivers::imx7::usdhc::SdError>;
+type EmmcDev = thyra_drivers::sd::Emmc<thyra_drivers::imx7::usdhc::Usdhc>;
+type EmmcErr = thyra_drivers::sd::CardError<thyra_drivers::imx7::usdhc::SdError>;
 
-fn sd_up() -> Result<SdDev, SdErr> {
+fn emmc_up() -> Result<EmmcDev, EmmcErr> {
     // SAFETY: the board tree owns this MMIO base.
-    let host = unsafe { thyra_drivers::imx7::usdhc::Usdhc::new(board::SD_SDHC.base) };
-    thyra_drivers::sd::SdCard::identify(host)
+    let host = unsafe { thyra_drivers::imx7::usdhc::Usdhc::new(board::EMMC_SDHC.base) };
+    thyra_drivers::sd::Emmc::identify(host)
 }
 
-static SD: thyra_kernel::dev::LazyBlock<SdDev, SdErr> = thyra_kernel::dev::LazyBlock::new(sd_up);
+static EMMC: thyra_kernel::dev::LazyBlock<EmmcDev, EmmcErr> =
+    thyra_kernel::dev::LazyBlock::with_policy(emmc_up, true);
 
-static SD_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
-    name: "sd0",
+static EMMC_DEVICE: thyra_kernel::dev::Device = thyra_kernel::dev::Device {
+    name: "emmc0",
     class: thyra_kernel::dev::Class::Block,
-    info: "microSD slot on uSDHC1 (the eMMC with the vendor Linux is untouched)",
-    block: Some(&SD),
+    info: "on-module eMMC on uSDHC3 (carries the vendor Linux; read-only)",
+    block: Some(&EMMC),
     flash: None,
 };
 
