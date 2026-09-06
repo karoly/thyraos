@@ -12,20 +12,21 @@
 use thyra_kernel::prelude::*;
 
 // The showcase leaves you at the interactive shell, so this image's
-// default app (init) is the shell; `spawn_all` adds the welcome tour
-// alongside it. (The base examples crate is not linked here, so the
-// board app registers the shell itself.)
+// default app (init) is the shell; `spawn_all` brings up the platform
+// userland and the welcome tour alongside it. (The base examples crate
+// is not linked here, so the board app registers the shell itself.)
 thyra_kernel::default_app!("shell", thyra_shell::spawn_hook);
 
-/// The board image's entry: spawn the welcome tour on the console core.
+/// The board image's entry. Spawns every registered `#[task]`: the
+/// platform userland (the exec fallback that runs `/rom/...` programs,
+/// tab completion, the filesystem ABI, the network daemon) and the
+/// welcome tour below.
 pub fn spawn_all(core: CoreId, cluster: ClusterId) {
-    static WELCOME: Task<4096> = Task::new();
-    if Placement::core(0).matches(core, cluster) {
-        WELCOME.spawn("board-welcome", 3, welcome).expect("spawn board welcome");
-    }
+    thyra_kernel::task::spawn_registered(core, cluster);
 }
 
-fn welcome() {
+#[task(name = "board-welcome", prio = 3, stack = 4096, on = core(0))]
+fn welcome(_: usize) {
     // Let the boot banner and the platform's bring-up land first.
     sleep_ms(500);
     tour();
@@ -43,6 +44,7 @@ fn tour() {
     kprintln!("  Cortex-M4      core start           bring the M4 up");
     kprintln!("                 prime <n>            compute a prime ON the M4");
     kprintln!("                 connect              open a shell into the M4");
+    kprintln!("  programs       /rom/hello | /rom/top   run a built-in app");
     kprintln!("  system         ps | uptime | board this app's status");
     kprintln!("");
     kprintln!("type 'help' for every command.");

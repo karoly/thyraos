@@ -9,8 +9,11 @@ Convention (established by `pico`, the first one):
 
 - The crate provides `pub fn spawn_all(core, cluster)`, the entry the
   board's image calls (the same shape `thyra-examples` exposes), and
-  registers its commands with `thyra_cmd::command!`. It spawns a welcome
-  task that tours the board's features and leaves you at the shell.
+  registers its commands with `thyra_cmd::command!`. Its `spawn_all` must
+  call `thyra_kernel::task::spawn_registered` so the platform userland
+  comes up (the exec fallback that runs `/rom/...` and `/mnt/...`
+  programs, tab completion, the filesystem ABI, the network daemon); it
+  adds its own welcome tour task alongside.
 - Many features already live in the board's bsp and in `thyra-platform`
   and are in the image regardless; the app is the curated front door to
   them, not a reimplementation.
