@@ -59,6 +59,44 @@ kernel itself needed no changes.
   after a 5 s countdown. Handy during bring-up: hold the console busy
   during that window and you have a `=>` prompt without unplugging
   anything.
+- **Core clock**: tunable with `cpufreq [MHz]`. `PLL_ARM` multiplies the
+  24 MHz crystal and a CCM root slice divides it. The PLL only locks
+  between `DIV_SELECT` 54 and 108, so 648 MHz to 1296 MHz; anything
+  slower comes from the post divider. A retune parks the core on the
+  crystal first, because a PLL cannot be reprogrammed underneath the
+  core it clocks. Measured on silicon at every point: 99 MHz reads
+  98.99, 396 reads 395.99, 792 reads 792.00, 996 reads 995.99. The
+  100 Hz tick is unaffected, the generic timer having its own 8 MHz.
+
+  | Operating point | Core supply |
+  |---|---|
+  | 996 MHz | 1.100 V |
+  | 792 MHz (boot) | 1.000 V |
+  | 396, 198, 99 MHz | 1.000 V |
+
+  The slow points keep the 792 MHz voltage rather than a lower invented
+  one; the SoC documents no voltage below 792 MHz. The 1.2 GHz point it
+  also documents needs a higher speed grade than this part.
+- **PMIC**: a PFUZE3000 at address 0x08 on **I2C4** (`0x30A5_0000`),
+  read with `pmic`. It answers device 0x30 revision 0x11, the same pair
+  the bootloader prints, which is the cheapest check that the I2C
+  driver is on the right bus: the divider is inherited from the
+  bootloader rather than recomputed, so a wrong one would show up here
+  and nowhere else.
+
+  **SW1A is VDD_ARM.** NXP's own reference design for this SoC and PMIC
+  names it `cpu-supply`, and this board's bootloader tunes SW1B as the
+  SOC rail while leaving SW1A alone. `cpufreq` still reads the rail and
+  refuses to move it if the voltage is not one of the operating points
+  above, on the grounds that a reading it cannot explain means the
+  board is not wired the way the code believes.
+
+  **SW1B sits at 0.900 V, not the 0.975 V the bootloader intends.**
+  `PFUZE3000_SW1AB_SETP(975)` wants tenths of a millivolt, so it works
+  out (975 - 7000) / 250, whose low five bits are 8, which is 0.900 V.
+  The board reads back exactly that. It is the SOC rail, below the
+  1.0 V nominal, and it has run this way all along; worth knowing
+  before blaming something subtler for an instability.
 - **GIC**: GICv2, distributor `0x3100_1000`, CPU interface `0x3100_2000`.
 
 ## Gotchas found on silicon
