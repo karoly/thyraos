@@ -126,8 +126,8 @@ target; each module's doc comment states its expected output):
 | `shell` | links `thyra-shell` + example commands: the cross-core `ps` view, `prime <n>` (computed by the M4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG; via the board device tree |
 
-Adding one: drop `projects/examples/src/yours.rs` with `#[task]` fns, add
-`mod yours;` (feature-gated) in `projects/examples/src/lib.rs` and a feature in
+Adding one: drop `projects/examples/thyraos/src/yours.rs` with `#[task]` fns, add
+`mod yours;` (feature-gated) in `projects/examples/thyraos/src/lib.rs` and a feature in
 `images/Cargo.toml`. Nothing else; the linker-section registry finds
 your tasks.
 
@@ -136,6 +136,6 @@ your tasks.
 The intended workflow: **check out this repository and maintain your one
 solution as a project under `projects/`**. A plain
 `cargo xtask run <target>` boots the board to a shell; `--example NAME`
-builds a named project from `projects/examples` (a cargo-feature switch
+builds a named example from `projects/examples/thyraos` (a cargo-feature switch
 on the image). The built-in examples and the validation suite stay
 untouched as reference material alongside your code.

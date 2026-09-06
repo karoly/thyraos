@@ -6,21 +6,21 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-thyra-kernel = { path = "../../os/kernel" }
-thyra-cmd = { path = "../../os/cmd" }
-thyra-shell = { path = "../../os/shell" }
-thyra-app-shell = { path = "../../apps/shell", optional = true }
-thyra-hal = { path = "../../os/hal" }
-thyra-drivers = { path = "../../os/drivers" }
-thyra-gui = { path = "../../os/gui" }
-thyra-net = { path = "../../os/net" }
-thyra-platform = { path = "../../os/platform" }
-thyra-fs = { path = "../../os/fs/fat" }
-thyra-fdt = { path = "../../os/fdt" }
-thyra-api = { path = "../../os/api" }
-thyra-suite-report = { path = "../../tools/suite-report" }
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-cmd = { path = "../../../os/cmd" }
+thyra-shell = { path = "../../../os/shell" }
+thyra-app-shell = { path = "../../../apps/shell", optional = true }
+thyra-hal = { path = "../../../os/hal" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-gui = { path = "../../../os/gui" }
+thyra-net = { path = "../../../os/net" }
+thyra-platform = { path = "../../../os/platform" }
+thyra-fs = { path = "../../../os/fs/fat" }
+thyra-fdt = { path = "../../../os/fdt" }
+thyra-api = { path = "../../../os/api" }
+thyra-suite-report = { path = "../../../tools/suite-report" }
 
-board-current = { path = "../../bsp/current" }
+board-current = { path = "../../../bsp/current" }
 
 [features]
 suite = []
@@ -52,7 +52,7 @@ board-devices = []
 # only exists on this arch; the dependency is scoped so other targets
 # never compile aarch64 assembly.
 [target.'cfg(target_arch = "aarch64")'.dependencies]
-thyra-arch-aarch64 = { path = "../../os/arch/aarch64" }
+thyra-arch-aarch64 = { path = "../../../os/arch/aarch64" }
 
 [target.'cfg(target_arch = "riscv64")'.dependencies]
-thyra-arch-riscv64 = { path = "../../os/arch/riscv64" }
+thyra-arch-riscv64 = { path = "../../../os/arch/riscv64" }

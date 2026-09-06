@@ -14,7 +14,7 @@ thyra-kernel = { path = "../../../os/kernel" }
 thyra-shell = { path = "../../../os/shell" }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-arch-armv7em = { path = "../../../os/arch/armv7em" }
-thyra-examples = { path = "../../../projects/examples", optional = true }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
 
 [features]
 default = ["examples"]

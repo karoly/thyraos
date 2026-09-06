@@ -35,7 +35,7 @@ cargo xtask test all                      # the validation matrix, one command
 ```
 
 A plain `cargo xtask run <board>` boots the board to a shell. Passing
-`--example NAME` builds a project from `projects/examples` instead (the
+`--example NAME` builds an example from `projects/examples/thyraos` instead (the
 demos, the benches, the validation suite); your own solution is a
 project you add under `projects/`.
 
@@ -89,9 +89,11 @@ application ABI, `os/cmd` the command registry (a zero-dependency leaf
 any crate uses to declare a command) and `os/shell` the interactive
 console built on it, the filesystems under `os/fs/` (a shared vocabulary
 crate with the FAT family and littlefs beside it), then `os/net`,
-`os/wpa`, `os/fdt`, `os/gui`. `projects/` holds buildable images:
-`projects/examples` is the validation suite, the demos and the benches,
-and it is where a custom solution or a rich per-board example lives.
+`os/wpa`, `os/fdt`, `os/gui`. `projects/` holds buildable images. `projects/examples/thyraos`
+is the cross-board examples, benches and validation suite;
+`projects/examples/boards/` is one showcase app per board, each
+exercising that board's full feature set; a custom solution is a
+sibling project under `projects/`.
 `apps/` holds the loadable applications: the `hello` and `top` demos and
 `shell`, the shell as an application over the ABI. `bsp/<board>/` is a
 `board.dts` plus one

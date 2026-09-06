@@ -12,7 +12,7 @@ bounds, and soak.
 
 ## The harness
 
-`projects/examples/src/suite.rs` (`--example suite`) runs 71 cases at boot and
+`projects/examples/thyraos/src/suite.rs` (`--example suite`) runs 71 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```

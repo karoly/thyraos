@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 thyra-kernel = { path = "../../../os/kernel" }
 thyra-cmd = { path = "../../../os/cmd" }
-thyra-examples = { path = "../../../projects/examples", optional = true }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
 board-current = { path = "../../current", features = ["thingy53"] }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-hal = { path = "../../../os/hal" }

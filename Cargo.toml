@@ -23,7 +23,7 @@ members = [
     "os/fdt",
     "os/gui",
     # images and applications
-    "projects/examples",
+    "projects/examples/thyraos",
     "apps/hello",
     "apps/shell",
     "apps/top",
