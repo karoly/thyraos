@@ -102,3 +102,17 @@ chosen per image: the shell, a GUI shell, or a purpose-built
 application. Registered with `default_app!` into the `.thyra_init`
 section; distinct from system services, which auto-spawn as `#[task]`s.
 _Avoid_: main task, entry point (those are lower-level)
+
+**Filesystem ABI**:
+The `fs_*` calls an app makes to list, read and write files under
+`/mnt`, over the versioned `extern "C"` ABI table. The kernel exposes
+the calls; `platform` installs the implementations through a hook table
+and owns the open-file handle pool. Errors cross as a flat [[abierror]].
+_Avoid_: VFS, syscall (the latter only once apps are isolated)
+
+**AbiError**:
+The flat, frozen `#[repr(i32)]` error every ABI call returns, named
+one-for-one with `FsError` plus the generic `Handle`, `Timeout`,
+`Version`, `Inval`. The rich `FsError` stays internal and maps onto it
+at the boundary. Non-negative is a result; negative is `-(AbiError)`.
+_Avoid_: errno, status code

@@ -19,6 +19,7 @@ use thyra_kernel::prelude::*;
 pub mod comm;
 mod amp;
 pub mod mounts;
+mod fsabi;
 pub use amp::{ctl_ask, probe_peer};
 pub use mounts::{mounts, with_volume, RegistryDisk};
 
@@ -556,6 +557,9 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
 fn tabcomp(_: usize) {
     thyra_shell::set_completer(path_complete);
     thyra_shell::set_command_fallback(exec_fallback);
+    // Install this image's filesystem behind the application ABI, so a
+    // loaded app can open/read/write files (ADR 0002).
+    crate::fsabi::install();
 }
 
 thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>", |args| {

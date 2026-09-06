@@ -9,11 +9,19 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use thyra_api::{AbiDeviceInfo, AbiSysInfo, AbiThreadInfo, ThyraApi, API_VERSION};
+use thyra_api::{
+    AbiDeviceInfo, AbiDirEntry, AbiError, AbiStat, AbiSysInfo, AbiThreadInfo, ThyraApi, API_VERSION,
+};
 
 use crate::hook::AtomicHook;
 use crate::sync::{EventFlags, Semaphore};
 use crate::{console, sched, timer};
+
+/// Errno-style negative for an [`AbiError`]: what every ABI call returns
+/// on failure.
+fn err(e: AbiError) -> i32 {
+    -e.code()
+}
 
 extern "C" fn api_print(ptr: *const u8, len: usize) {
     if ptr.is_null() || len > 4096 {
@@ -55,7 +63,7 @@ fn claim(used: &AtomicU32, count: usize) -> i32 {
         let cur = used.load(Ordering::Acquire);
         let free = (!cur) & ((1 << count) - 1);
         if free == 0 {
-            return -1;
+            return err(AbiError::Handle);
         }
         let idx = free.trailing_zeros();
         if used
@@ -101,7 +109,7 @@ extern "C" fn api_sem_acquire(handle: i32) -> i32 {
             s.acquire();
             0
         }
-        None => -1,
+        None => err(AbiError::Handle),
     }
 }
 
@@ -111,7 +119,7 @@ extern "C" fn api_sem_release(handle: i32) -> i32 {
             s.release();
             0
         }
-        None => -1,
+        None => err(AbiError::Handle),
     }
 }
 
@@ -130,7 +138,7 @@ extern "C" fn api_evt_set(handle: i32, bits: u32) -> i32 {
             e.set(bits);
             0
         }
-        None => -1,
+        None => err(AbiError::Handle),
     }
 }
 
@@ -142,7 +150,7 @@ extern "C" fn api_evt_wait(
     timeout_ticks: u32,
     out: *mut u32,
 ) -> i32 {
-    let Some(e) = evt(handle) else { return -1 };
+    let Some(e) = evt(handle) else { return err(AbiError::Handle) };
     match e.wait_timeout(mask, all != 0, clear != 0, timeout_ticks) {
         Some(bits) => {
             if !out.is_null() {
@@ -151,7 +159,7 @@ extern "C" fn api_evt_wait(
             }
             0
         }
-        None => -2,
+        None => err(AbiError::Timeout),
     }
 }
 
@@ -165,9 +173,13 @@ pub fn set_led_hook(f: fn(u32, bool) -> bool) {
 
 extern "C" fn api_led_set(index: u32, on: u32) -> i32 {
     match LED_HOOK.get() {
-        None => -1,
+        None => err(AbiError::Unsupported),
         Some(f) => {
-            if f(index, on != 0) { 0 } else { -1 }
+            if f(index, on != 0) {
+                0
+            } else {
+                err(AbiError::Inval)
+            }
         }
     }
 }
@@ -175,7 +187,7 @@ extern "C" fn api_led_set(index: u32, on: u32) -> i32 {
 fn release_handle(used: &AtomicU32, handle: i32, count: usize) -> i32 {
     match usize::try_from(handle) {
         Ok(idx) if idx < count && used.fetch_and(!(1 << idx), Ordering::AcqRel) & (1 << idx) != 0 => 0,
-        _ => -1,
+        _ => err(AbiError::Handle),
     }
 }
 
@@ -327,6 +339,157 @@ extern "C" fn api_device_info(index: u32, out: *mut AbiDeviceInfo) -> i32 {
     0
 }
 
+// ---- filesystem hooks (v6) -------------------------------------------------
+// The filesystem and mount table live in `thyra-platform`, which the
+// kernel must not name. Platform installs these implementations at boot
+// (like the shell completer and the LED hook); the shims below turn the
+// C-boundary arguments into Rust and forward. An unset table means no
+// filesystem in this image. See ADR 0002.
+
+/// The filesystem implementation an image installs, or none. Each fn
+/// returns errno-style: non-negative is the result, negative is an
+/// [`AbiError`] code; platform maps its `FsError` to those.
+pub struct FsHooks {
+    pub open: fn(path: &str, flags: u32) -> i32,
+    pub read: fn(handle: i32, buf: &mut [u8]) -> i32,
+    pub write: fn(handle: i32, buf: &[u8]) -> i32,
+    pub close: fn(handle: i32) -> i32,
+    pub opendir: fn(path: &str) -> i32,
+    pub readdir: fn(handle: i32, out: &mut AbiDirEntry) -> i32,
+    pub stat: fn(path: &str, out: &mut AbiStat) -> i32,
+    pub mkdir: fn(path: &str) -> i32,
+    pub rmdir: fn(path: &str) -> i32,
+    pub remove: fn(path: &str) -> i32,
+    pub rename: fn(from: &str, to: &str) -> i32,
+}
+
+static FS: AtomicHook<&'static FsHooks> = AtomicHook::new();
+
+/// Install the image's filesystem implementation (platform calls this).
+pub fn set_fs_hooks(hooks: &'static FsHooks) {
+    FS.set(hooks);
+}
+
+/// Longest path the ABI accepts, and the largest single read/write.
+const PATH_MAX: usize = 256;
+const IO_MAX: usize = 4096;
+
+/// Turn a C path argument into a `&str`, bounded and UTF-8-checked.
+fn path_arg<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
+    if ptr.is_null() || len > PATH_MAX {
+        return None;
+    }
+    // SAFETY: the app vouches for ptr/len; length is bounded above.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    core::str::from_utf8(bytes).ok()
+}
+
+extern "C" fn api_fs_open(path: *const u8, path_len: usize, flags: u32) -> i32 {
+    let Some(p) = path_arg(path, path_len) else { return err(AbiError::Inval) };
+    match FS.get() {
+        Some(h) => (h.open)(p, flags),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_read(handle: i32, buf: *mut u8, len: usize) -> i32 {
+    if buf.is_null() {
+        return err(AbiError::Inval);
+    }
+    let len = len.min(IO_MAX);
+    // SAFETY: the app vouches for buf/len; length is bounded above.
+    let b = unsafe { core::slice::from_raw_parts_mut(buf, len) };
+    match FS.get() {
+        Some(h) => (h.read)(handle, b),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_write(handle: i32, buf: *const u8, len: usize) -> i32 {
+    if buf.is_null() {
+        return err(AbiError::Inval);
+    }
+    let len = len.min(IO_MAX);
+    // SAFETY: the app vouches for buf/len; length is bounded above.
+    let b = unsafe { core::slice::from_raw_parts(buf, len) };
+    match FS.get() {
+        Some(h) => (h.write)(handle, b),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_close(handle: i32) -> i32 {
+    match FS.get() {
+        Some(h) => (h.close)(handle),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_opendir(path: *const u8, path_len: usize) -> i32 {
+    let Some(p) = path_arg(path, path_len) else { return err(AbiError::Inval) };
+    match FS.get() {
+        Some(h) => (h.opendir)(p),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_readdir(handle: i32, out: *mut AbiDirEntry) -> i32 {
+    if out.is_null() {
+        return err(AbiError::Inval);
+    }
+    match FS.get() {
+        // SAFETY: the app vouches for `out`.
+        Some(h) => (h.readdir)(handle, unsafe { &mut *out }),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_stat(path: *const u8, path_len: usize, out: *mut AbiStat) -> i32 {
+    if out.is_null() {
+        return err(AbiError::Inval);
+    }
+    let Some(p) = path_arg(path, path_len) else { return err(AbiError::Inval) };
+    match FS.get() {
+        // SAFETY: the app vouches for `out`.
+        Some(h) => (h.stat)(p, unsafe { &mut *out }),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_mkdir(path: *const u8, path_len: usize) -> i32 {
+    let Some(p) = path_arg(path, path_len) else { return err(AbiError::Inval) };
+    match FS.get() {
+        Some(h) => (h.mkdir)(p),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_rmdir(path: *const u8, path_len: usize) -> i32 {
+    let Some(p) = path_arg(path, path_len) else { return err(AbiError::Inval) };
+    match FS.get() {
+        Some(h) => (h.rmdir)(p),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_remove(path: *const u8, path_len: usize) -> i32 {
+    let Some(p) = path_arg(path, path_len) else { return err(AbiError::Inval) };
+    match FS.get() {
+        Some(h) => (h.remove)(p),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
+extern "C" fn api_fs_rename(from: *const u8, from_len: usize, to: *const u8, to_len: usize) -> i32 {
+    let (Some(f), Some(t)) = (path_arg(from, from_len), path_arg(to, to_len)) else {
+        return err(AbiError::Inval);
+    };
+    match FS.get() {
+        Some(h) => (h.rename)(f, t),
+        None => err(AbiError::NoFilesystem),
+    }
+}
+
 static TABLE: ThyraApi = ThyraApi {
     size: core::mem::size_of::<ThyraApi>() as u32,
     version: API_VERSION,
@@ -350,6 +513,17 @@ static TABLE: ThyraApi = ThyraApi {
     peer_thread_info: api_peer_thread_info,
     reboot: api_reboot,
     device_info: api_device_info,
+    fs_open: api_fs_open,
+    fs_read: api_fs_read,
+    fs_write: api_fs_write,
+    fs_close: api_fs_close,
+    fs_opendir: api_fs_opendir,
+    fs_readdir: api_fs_readdir,
+    fs_stat: api_fs_stat,
+    fs_mkdir: api_fs_mkdir,
+    fs_rmdir: api_fs_rmdir,
+    fs_remove: api_fs_remove,
+    fs_rename: api_fs_rename,
 };
 
 /// The table a loader (or a built-in proof app) hands to an

@@ -48,7 +48,7 @@ extern "C" fn app_main(raw: *const thyra_api::ThyraApi) {
             ok &= evt.wait(0b010, false, true, 10) == Ok(0b010);
             ok &= matches!(
                 evt.wait(0b1000, false, false, 3),
-                Err(thyra_api::ApiError::Timeout)
+                Err(thyra_api::AbiError::Timeout)
             );
             ok &= sem.destroy().is_ok();
             ok &= evt.destroy().is_ok();
@@ -81,6 +81,68 @@ extern "C" fn app_main(raw: *const thyra_api::ThyraApi) {
         api.print(mark);
         api.print("\n");
         i += 1;
+    }
+
+    // v6 filesystem, still entirely through the table. Target the first
+    // flash device (else the first block device); it must be mounted
+    // (`mount <dev>` first). A round trip: write, read back, list, remove.
+    let mut path = [0u8; 64];
+    let mut plen = 0usize;
+    let mut dev = None;
+    let mut j = 0;
+    while let Some(d) = api.device_info(j) {
+        if d.is_flash() && dev.is_none() {
+            dev = Some(d);
+        }
+        j += 1;
+    }
+    if dev.is_none() {
+        let mut k = 0;
+        while let Some(d) = api.device_info(k) {
+            if d.is_block() {
+                dev = Some(d);
+                break;
+            }
+            k += 1;
+        }
+    }
+    if let Some(d) = dev {
+        for part in ["/mnt/", d.name(), "/abitest.txt"] {
+            let b = part.as_bytes();
+            path[plen..plen + b.len()].copy_from_slice(b);
+            plen += b.len();
+        }
+        let p = core::str::from_utf8(&path[..plen]).unwrap_or("");
+        match api.open(p, thyra_api::O_WRITE | thyra_api::O_CREATE | thyra_api::O_TRUNC) {
+            Ok(f) => {
+                let body = b"written through the filesystem ABI\n";
+                let mut fsok = f.write(body) == Ok(body.len());
+                fsok &= f.close().is_ok();
+                // Read it back.
+                let mut buf = [0u8; 64];
+                let n = match api.open(p, thyra_api::O_READ) {
+                    Ok(r) => {
+                        let got = r.read(&mut buf).unwrap_or(0);
+                        let _ = r.close();
+                        got
+                    }
+                    Err(_) => 0,
+                };
+                fsok &= &buf[..n] == &body[..];
+                // Stat and remove.
+                fsok &= api.stat(p).map(|st| st.size == body.len() as u32).unwrap_or(false);
+                fsok &= api.remove(p).is_ok();
+                api.print(if fsok {
+                    "app: filesystem write/read/stat/remove via the ABI: PASS\n"
+                } else {
+                    "app: filesystem ABI: FAIL\n"
+                });
+            }
+            Err(thyra_api::AbiError::NoFilesystem) | Err(thyra_api::AbiError::NotFound) => {
+                api.print("app: no volume mounted; `mount <dev>` then `app` for the fs test\n");
+            }
+            Err(_) => api.print("app: filesystem ABI: open failed\n"),
+        }
     }
     // reboot is present but obviously not called here.
 }

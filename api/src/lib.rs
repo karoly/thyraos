@@ -19,7 +19,7 @@
 
 #![no_std]
 
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 
 /// Everything an application may call; versioned, append-only.
 #[repr(C)]
@@ -98,6 +98,71 @@ pub struct ThyraApi {
     /// Fill `out` for registered device slot `index` (registration
     /// order): 0 = ok, negative = no such slot.
     pub device_info: extern "C" fn(index: u32, out: *mut AbiDeviceInfo) -> i32,
+
+    // -- 20..30: filesystem (v6) ---------------------------------------------
+    // Paths are absolute `/mnt/<vol>/...` byte strings (ptr + len). Every
+    // call returns errno-style: non-negative is the result (a handle, a
+    // byte count, or 0), negative is `-(AbiError as i32)`.
+    /// Open `path` with `flags` (O_* below); returns a handle.
+    pub fs_open: extern "C" fn(path: *const u8, path_len: usize, flags: u32) -> i32,
+    /// Read up to `len` bytes into `buf`, advancing the cursor; returns
+    /// the count (0 at end of file).
+    pub fs_read: extern "C" fn(handle: i32, buf: *mut u8, len: usize) -> i32,
+    /// Append `len` bytes from `buf` to the open file; returns the count.
+    pub fs_write: extern "C" fn(handle: i32, buf: *const u8, len: usize) -> i32,
+    /// Commit (a write) and release the handle.
+    pub fs_close: extern "C" fn(handle: i32) -> i32,
+    /// Open a directory for reading; returns a handle.
+    pub fs_opendir: extern "C" fn(path: *const u8, path_len: usize) -> i32,
+    /// Next entry into `out`: 0 = ok, 1 = end of directory, negative = error.
+    pub fs_readdir: extern "C" fn(handle: i32, out: *mut AbiDirEntry) -> i32,
+    /// Stat `path` into `out`: 0 = ok, negative = error.
+    pub fs_stat: extern "C" fn(path: *const u8, path_len: usize, out: *mut AbiStat) -> i32,
+    pub fs_mkdir: extern "C" fn(path: *const u8, path_len: usize) -> i32,
+    pub fs_rmdir: extern "C" fn(path: *const u8, path_len: usize) -> i32,
+    pub fs_remove: extern "C" fn(path: *const u8, path_len: usize) -> i32,
+    pub fs_rename: extern "C" fn(
+        from: *const u8,
+        from_len: usize,
+        to: *const u8,
+        to_len: usize,
+    ) -> i32,
+}
+
+/// Open flags for [`ThyraApi::fs_open`], combined with OR.
+pub const O_READ: u32 = 1 << 0;
+pub const O_WRITE: u32 = 1 << 1;
+pub const O_CREATE: u32 = 1 << 2;
+pub const O_TRUNC: u32 = 1 << 3;
+
+/// A file's stat, as [`ThyraApi::fs_stat`] reports it.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct AbiStat {
+    pub size: u32,
+    pub is_dir: u32,
+}
+
+/// One directory entry, as [`ThyraApi::fs_readdir`] reports it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AbiDirEntry {
+    pub name: [u8; 64],
+    pub name_len: u32,
+    pub is_dir: u32,
+    pub size: u32,
+}
+
+impl Default for AbiDirEntry {
+    fn default() -> Self {
+        AbiDirEntry { name: [0; 64], name_len: 0, is_dir: 0, size: 0 }
+    }
+}
+
+impl AbiDirEntry {
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("?")
+    }
 }
 
 /// One registered device, as [`ThyraApi::device_info`] reports it.
@@ -299,12 +364,56 @@ pub struct Api {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ApiError {
+#[repr(i32)]
+pub enum AbiError {
+    /// A bad argument (null pointer, non-UTF-8 or over-long path).
+    Inval = 1,
+    /// A handle pool ran dry, or a handle was invalid.
+    Handle = 2,
+    Timeout = 3,
+    /// Not supported (no filesystem in this image, an out-of-scope format).
+    Unsupported = 4,
+    /// A device or bus error underneath the filesystem.
+    Io = 5,
+    NotFound = 6,
+    NotADirectory = 7,
+    IsADirectory = 8,
+    /// A corrupt on-disk structure.
+    Corrupt = 9,
+    /// No space, or no room left in a fixed directory.
+    Full = 10,
+    /// A directory being removed still holds entries.
+    NotEmpty = 11,
+    /// No filesystem where one was expected (unformatted, or no hook).
+    NoFilesystem = 12,
     /// The kernel's table is older than this application requires.
-    Version { kernel: u32 },
-    /// A handle pool ran dry or a handle was invalid.
-    Handle,
-    Timeout,
+    Version = 13,
+}
+
+impl AbiError {
+    /// The frozen wire value; a call returns `-(code)` on error.
+    pub fn code(self) -> i32 {
+        self as i32
+    }
+
+    /// Decode a positive wire value to a variant (unknown -> `Inval`).
+    pub fn from_code(code: i32) -> AbiError {
+        match code {
+            2 => AbiError::Handle,
+            3 => AbiError::Timeout,
+            4 => AbiError::Unsupported,
+            5 => AbiError::Io,
+            6 => AbiError::NotFound,
+            7 => AbiError::NotADirectory,
+            8 => AbiError::IsADirectory,
+            9 => AbiError::Corrupt,
+            10 => AbiError::Full,
+            11 => AbiError::NotEmpty,
+            12 => AbiError::NoFilesystem,
+            13 => AbiError::Version,
+            _ => AbiError::Inval,
+        }
+    }
 }
 
 impl Api {
@@ -312,10 +421,10 @@ impl Api {
     ///
     /// # Safety
     /// `raw` must be the pointer received at [`AppEntry`], unmodified.
-    pub unsafe fn from_raw(raw: *const ThyraApi) -> Result<Api, ApiError> {
+    pub unsafe fn from_raw(raw: *const ThyraApi) -> Result<Api, AbiError> {
         let table = &*raw;
         if table.version < API_VERSION {
-            return Err(ApiError::Version { kernel: table.version });
+            return Err(AbiError::Version);
         }
         Ok(Api { raw: table })
     }
@@ -340,19 +449,19 @@ impl Api {
         (self.raw.yield_now)();
     }
 
-    pub fn sem_create(&self, initial: u32) -> Result<Sem, ApiError> {
+    pub fn sem_create(&self, initial: u32) -> Result<Sem, AbiError> {
         match (self.raw.sem_create)(initial) {
             h if h >= 0 => Ok(Sem { api: *self, h }),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 
     /// Drive a board LED (silkscreen order). `Err(Handle)` when the
     /// board has none.
-    pub fn led_set(&self, index: u32, on: bool) -> Result<(), ApiError> {
+    pub fn led_set(&self, index: u32, on: bool) -> Result<(), AbiError> {
         match (self.raw.led_set)(index, on as u32) {
             0 => Ok(()),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 
@@ -417,10 +526,10 @@ impl Api {
         }
     }
 
-    pub fn evt_create(&self, initial: u32) -> Result<Evt, ApiError> {
+    pub fn evt_create(&self, initial: u32) -> Result<Evt, AbiError> {
         match (self.raw.evt_create)(initial) {
             h if h >= 0 => Ok(Evt { api: *self, h }),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 }
@@ -435,24 +544,24 @@ pub struct Sem {
 impl Sem {
     /// Release the handle back to the kernel's pool. No thread may be
     /// blocked on it.
-    pub fn destroy(self) -> Result<(), ApiError> {
+    pub fn destroy(self) -> Result<(), AbiError> {
         match (self.api.raw.sem_destroy)(self.h) {
             0 => Ok(()),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 
-    pub fn acquire(&self) -> Result<(), ApiError> {
+    pub fn acquire(&self) -> Result<(), AbiError> {
         match (self.api.raw.sem_acquire)(self.h) {
             0 => Ok(()),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 
-    pub fn release(&self) -> Result<(), ApiError> {
+    pub fn release(&self) -> Result<(), AbiError> {
         match (self.api.raw.sem_release)(self.h) {
             0 => Ok(()),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 }
@@ -467,17 +576,17 @@ pub struct Evt {
 impl Evt {
     /// Release the handle back to the kernel's pool. No thread may be
     /// blocked on it.
-    pub fn destroy(self) -> Result<(), ApiError> {
+    pub fn destroy(self) -> Result<(), AbiError> {
         match (self.api.raw.evt_destroy)(self.h) {
             0 => Ok(()),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 
-    pub fn set(&self, bits: u32) -> Result<(), ApiError> {
+    pub fn set(&self, bits: u32) -> Result<(), AbiError> {
         match (self.api.raw.evt_set)(self.h, bits) {
             0 => Ok(()),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 
@@ -489,12 +598,121 @@ impl Evt {
         all: bool,
         clear: bool,
         timeout_ticks: u32,
-    ) -> Result<u32, ApiError> {
+    ) -> Result<u32, AbiError> {
         let mut out = 0u32;
         match (self.api.raw.evt_wait)(self.h, mask, all as u32, clear as u32, timeout_ticks, &mut out) {
             0 => Ok(out),
-            -2 => Err(ApiError::Timeout),
-            _ => Err(ApiError::Handle),
+            n => Err(AbiError::from_code(-n)),
         }
+    }
+}
+
+
+// ---- filesystem (v6) -------------------------------------------------------
+
+/// An open file behind the ABI. Sequential: reads advance a cursor,
+/// writes append; there is no seek. Dropping without `close` leaves a
+/// write uncommitted, so call `close`.
+pub struct File {
+    api: Api,
+    h: i32,
+}
+
+/// An open directory behind the ABI.
+pub struct Dir {
+    api: Api,
+    h: i32,
+}
+
+impl Api {
+    /// Open `path` (an absolute `/mnt/<vol>/...` path) with `flags`
+    /// (`O_READ`, `O_WRITE`, `O_CREATE`, `O_TRUNC`). Writing implies
+    /// create-or-replace; there is no append.
+    pub fn open(&self, path: &str, flags: u32) -> Result<File, AbiError> {
+        match (self.raw.fs_open)(path.as_ptr(), path.len(), flags) {
+            h if h >= 0 => Ok(File { api: *self, h }),
+            n => Err(AbiError::from_code(-n)),
+        }
+    }
+
+    /// Open a directory for `readdir`.
+    pub fn opendir(&self, path: &str) -> Result<Dir, AbiError> {
+        match (self.raw.fs_opendir)(path.as_ptr(), path.len()) {
+            h if h >= 0 => Ok(Dir { api: *self, h }),
+            n => Err(AbiError::from_code(-n)),
+        }
+    }
+
+    /// Stat one path.
+    pub fn stat(&self, path: &str) -> Result<AbiStat, AbiError> {
+        let mut out = AbiStat::default();
+        match (self.raw.fs_stat)(path.as_ptr(), path.len(), &mut out) {
+            0 => Ok(out),
+            n => Err(AbiError::from_code(-n)),
+        }
+    }
+
+    pub fn mkdir(&self, path: &str) -> Result<(), AbiError> {
+        chk((self.raw.fs_mkdir)(path.as_ptr(), path.len()))
+    }
+
+    pub fn rmdir(&self, path: &str) -> Result<(), AbiError> {
+        chk((self.raw.fs_rmdir)(path.as_ptr(), path.len()))
+    }
+
+    pub fn remove(&self, path: &str) -> Result<(), AbiError> {
+        chk((self.raw.fs_remove)(path.as_ptr(), path.len()))
+    }
+
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), AbiError> {
+        chk((self.raw.fs_rename)(from.as_ptr(), from.len(), to.as_ptr(), to.len()))
+    }
+}
+
+impl File {
+    /// Read into `buf`, advancing the cursor; returns the count, 0 at
+    /// end of file.
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize, AbiError> {
+        match (self.api.raw.fs_read)(self.h, buf.as_mut_ptr(), buf.len()) {
+            n if n >= 0 => Ok(n as usize),
+            n => Err(AbiError::from_code(-n)),
+        }
+    }
+
+    /// Append `buf` to the file; returns the count written.
+    pub fn write(&self, buf: &[u8]) -> Result<usize, AbiError> {
+        match (self.api.raw.fs_write)(self.h, buf.as_ptr(), buf.len()) {
+            n if n >= 0 => Ok(n as usize),
+            n => Err(AbiError::from_code(-n)),
+        }
+    }
+
+    /// Commit (a write) and release the handle.
+    pub fn close(self) -> Result<(), AbiError> {
+        chk((self.api.raw.fs_close)(self.h))
+    }
+}
+
+impl Dir {
+    /// The next entry, or `None` at the end of the directory.
+    pub fn next(&self) -> Result<Option<AbiDirEntry>, AbiError> {
+        let mut out = AbiDirEntry::default();
+        match (self.api.raw.fs_readdir)(self.h, &mut out) {
+            0 => Ok(Some(out)),
+            1 => Ok(None),
+            n => Err(AbiError::from_code(-n)),
+        }
+    }
+
+    /// Release the handle.
+    pub fn close(self) -> Result<(), AbiError> {
+        chk((self.api.raw.fs_close)(self.h))
+    }
+}
+
+fn chk(ret: i32) -> Result<(), AbiError> {
+    match ret {
+        0 => Ok(()),
+        n => Err(AbiError::from_code(-n)),
     }
 }

@@ -207,6 +207,24 @@ struct Shared<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Shared<T> {}
 
 static POOL: Shared<[Tcb; MAX_THREADS]> = Shared(UnsafeCell::new([FREE_TCB; MAX_THREADS]));
+
+/// A generation per slot, bumped every time the slot is retired. A
+/// filesystem handle (or anything owned by a thread) records its
+/// owner's `(slot, generation)`; once the slot is freed the generation
+/// moves on, so the handle can tell "my owner is still running" from
+/// "the slot was reused by a different thread". Kept outside the `Tcb`
+/// so recycling a slot to `FREE_TCB` cannot reset it.
+static GEN: Shared<[u32; MAX_THREADS]> = Shared(UnsafeCell::new([0; MAX_THREADS]));
+
+/// Bump a slot's generation on retirement.
+///
+/// # Safety
+/// Caller holds the irq-off critical section.
+#[inline]
+unsafe fn bump_gen(i: usize) {
+    let g = &mut (*GEN.0.get())[i];
+    *g = g.wrapping_add(1);
+}
 /// Threads blocked in `join` on slot `i`. Kept beside the table rather
 /// than inside `Tcb`, so a wait's condition can borrow the joinee's
 /// entry mutably while the set it is parked on stays borrowed.
@@ -270,6 +288,7 @@ fn set_state_in(pool: &mut [Tcb; MAX_THREADS], i: usize, s: State) {
 unsafe fn free_slot(i: usize) {
     (*POOL.0.get())[i] = FREE_TCB;
     mask_set(i, false);
+    bump_gen(i);
 }
 
 /// Recompute the ready set from the table and compare: the mask is an
@@ -845,7 +864,9 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
                 }
                 pool[i] = FREE_TCB;
                 mask_set(i, false);
-                // SAFETY: inside the critical section.
+                // SAFETY: inside the critical section; GEN is a static
+                // distinct from POOL, so this does not alias `pool`.
+                unsafe { bump_gen(i) };
                 JOIN_WAITERS[i].ready_all(cs);
                 for c in 0..core_count() {
                     NEED_RESCHED[c].store(true, Ordering::Relaxed);
@@ -853,6 +874,37 @@ pub fn kill(id: ThreadId) -> Result<(), &'static str> {
                 Ok(())
             }
         }
+    })
+}
+
+/// The running thread's owner token: `(slot, generation)`. A resource
+/// an app opens records this; [`owner_alive`] later tells whether that
+/// exact thread still holds the slot, so a crashed, killed or exited
+/// owner's resources can be reclaimed.
+pub fn current_owner() -> (u32, u32) {
+    with_irqs_off(|_| {
+        let i = current_idx();
+        // SAFETY: inside the critical section.
+        let g = unsafe { (*GEN.0.get())[i] };
+        (i as u32, g)
+    })
+}
+
+/// Whether slot `index` still hosts the exact thread that recorded
+/// generation `gen` and is running (not exited, killed or reused).
+pub fn owner_alive(index: u32, gen: u32) -> bool {
+    let i = index as usize;
+    if i >= MAX_THREADS {
+        return false;
+    }
+    with_irqs_off(|cs| {
+        let live = matches!(
+            cs.tcb(i).state,
+            State::Ready | State::Running | State::Sleeping | State::Blocked
+        );
+        // SAFETY: inside the critical section.
+        let g = unsafe { (*GEN.0.get())[i] };
+        live && g == gen
     })
 }
 
