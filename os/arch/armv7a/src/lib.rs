@@ -14,6 +14,9 @@ mod imp;
 #[cfg(target_arch = "arm")]
 pub use imp::*;
 
+#[cfg(target_arch = "arm")]
+pub mod mmu;
+
 // Stubs so host-side `cargo check` stays green.
 #[cfg(not(target_arch = "arm"))]
 mod stub {

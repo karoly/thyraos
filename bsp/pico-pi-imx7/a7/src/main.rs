@@ -336,6 +336,60 @@ thyra_cmd::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_
 
 static M4_IMAGE: &[u8] = include_bytes!(env!("THYRA_M4_IMAGE"));
 
+thyra_cmd::command!("mmu", "mmu [take]: the translation tables, and taking them over", |args| {
+    use thyra_arch_armv7a::mmu;
+
+    if args.trim() == "take" {
+        if mmu::owned() {
+            return thyra_kernel::kprintln!("mmu: already running on our own table");
+        }
+        // The one region that becomes Normal memory. Everything else in
+        // the 32-bit space becomes Device, which is the safe default.
+        let Some(dram) = thyra_kernel::platform()
+            .memories
+            .iter()
+            .find(|m| m.kind == thyra_hal::dt::MemKind::Dram)
+        else {
+            return thyra_kernel::kprintln!("mmu: this board declares no DRAM to map");
+        };
+        thyra_kernel::kprintln!(
+            "mmu: building a table for DRAM {:#010x}..{:#010x}, everything else Device",
+            dram.base,
+            dram.base + dram.len,
+        );
+        // Nothing else may run while the mapping changes underneath it.
+        thyra_kernel::sched::with_irqs_off(|_| unsafe { mmu::take_over(dram.base, dram.len) });
+        thyra_kernel::kprintln!("mmu: switched, and still running");
+    }
+
+    let (ttbr0, on, lpae) = mmu::live();
+    thyra_kernel::kprintln!(
+        "MMU {}, {} descriptors, TTBR0 {ttbr0:#010x}, table {}",
+        if on { "on" } else { "OFF" },
+        if lpae { "long" } else { "short" },
+        if mmu::owned() { "ours" } else { "inherited" },
+    );
+    // Ask the hardware what the code we are running is mapped as, not
+    // what any of this believes it should be.
+    let here = mmu_probe_addr();
+    match mmu::descriptor_for(here) {
+        None => thyra_kernel::kprintln!("  no mapping to report with the MMU off"),
+        Some(d) => thyra_kernel::kprintln!(
+            "  block for {here:#010x}: {d:#018x}, {}",
+            if mmu::is_shareable(d) {
+                "SHAREABLE (two cores can share it)"
+            } else {
+                "non-shareable (a second core could not see these writes)"
+            },
+        ),
+    }
+});
+
+/// An address in the kernel's own DRAM, to ask the mapping about.
+fn mmu_probe_addr() -> usize {
+    core::ptr::addr_of!(BEACON) as usize
+}
+
 // ---- the second A7 ---------------------------------------------------------
 // Bring-up probe, not SMP yet. Releasing the core and scheduling on it
 // are separate problems, and this settles the first one on its own:
