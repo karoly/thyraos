@@ -62,9 +62,47 @@ fn platform_tasks() {
     M4_PUMP.spawn("m4-pump", 3, m4_pump).unwrap();
 
     // The eMMC, so `ls /dev`, `mount emmc0` and the file commands have
-    // something to work with on this board (read-only: it is the
-    // vendor Linux's disk).
+    // something to work with on this board. Its first 8192 sectors are
+    // declared reserved: the bootloader lives there in raw sectors.
     thyra_kernel::dev::register(&EMMC_DEVICE);
+
+    correct_soc_rail();
+}
+
+/// Put VDD_SOC where it was meant to be.
+///
+/// The bootloader means to set SW1B to 0.975 V and sets 0.900 V
+/// instead: its `PFUZE3000_SW1AB_SETP(975)` expects tenths of a
+/// millivolt, so it works out (975 - 7000) / 250, whose low five bits
+/// are 8, and 8 is 0.900 V. The board reads back exactly that.
+///
+/// 0.900 V is under the 1.0 V nominal for this rail. The board has run
+/// that way all along, so this is a correction rather than a rescue,
+/// and it only ever raises: a rail already at or above the intended
+/// voltage is left alone, and one reading something unexpected is
+/// reported rather than overwritten.
+fn correct_soc_rail() {
+    const SOC_MV: u16 = 975;
+    let done = with_pmic(|p| -> Result<Option<u16>, thyra_hal::BusError> {
+        let now = p.rail_mv(Rail::Sw1b)?;
+        if now >= SOC_MV {
+            return Ok(None);
+        }
+        p.set_rail_mv(Rail::Sw1b, SOC_MV)?;
+        Ok(Some(now))
+    });
+    match done {
+        Ok(Ok(Some(was))) => thyra_kernel::kprintln!(
+            "pmic: sw1b {}.{:03} V -> {}.{:03} V (the bootloader's intent)",
+            was / 1000,
+            was % 1000,
+            SOC_MV / 1000,
+            SOC_MV % 1000,
+        ),
+        Ok(Ok(None)) => {}
+        Ok(Err(_)) => thyra_kernel::kprintln!("pmic: sw1b would not take 0.975 V"),
+        Err(e) => thyra_kernel::kprintln!("pmic: {e}"),
+    }
 }
 
 /// One A7 operating point: a rate, the two dividers that produce it,
