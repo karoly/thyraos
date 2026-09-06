@@ -187,7 +187,7 @@ fn print_prop(data: &[u8]) {
 
 // ---- loadable applications --------------------------------------------------
 //
-// hello is a SEPARATE crate (examples/hello-app), linked only against
+// hello is a SEPARATE crate (apps/hello), linked only against
 // thyra-api, converted by xtask into the relocatable TAP2 format and
 // embedded here so every target can prove the loader; the DISCO's
 // mkfs additionally bakes it into the FAT volume so `run` can load it

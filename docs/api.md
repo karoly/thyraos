@@ -126,17 +126,17 @@ target; each module's doc comment states its expected output):
 | `shell` | the kernel shell feature + example commands: the cross-core `ps` view, `prime <n>` (computed by the M4), and the driver bench (`temp`, `now`, `i2cscan`, `crc`, `dmatest`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`, `sdinfo`, `sdread`, `flashid`) |
 | `hal-demo` | GPIO blinky, button → EXTI → semaphore (zero polling), hardware RNG; via the board device tree |
 
-Adding one: drop `examples/src/yours.rs` with `#[task]` fns, add
-`mod yours;` (feature-gated) in `examples/src/lib.rs` and a feature in
-`examples/Cargo.toml`. Nothing else; the linker-section registry finds
+Adding one: drop `images/src/yours.rs` with `#[task]` fns, add
+`mod yours;` (feature-gated) in `images/src/lib.rs` and a feature in
+`images/Cargo.toml`. Nothing else; the linker-section registry finds
 your tasks.
 
-## Your application (`application/`)
+## Your application (`apps/application/`)
 
 The intended workflow: **check out this repository and maintain your one
-application in `application/`**; it ships as a hello template: edit its
+application in `apps/application/`**; it ships as a hello template: edit its
 tasks, add your dependencies to its `Cargo.toml`, and it is what
 `cargo xtask run <target>` builds by default. `--example NAME` swaps in a
-demo from `examples/` instead (a plain cargo-feature switch on the
-platform image; see `application/README.md` for the exact mechanics). The demo
+demo from `images/` instead (a plain cargo-feature switch on the
+platform image; see `apps/application/README.md` for the exact mechanics). The demo
 suite stays untouched as reference material alongside your code.

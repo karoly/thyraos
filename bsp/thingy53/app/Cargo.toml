@@ -12,14 +12,14 @@ path = "src/main.rs"
 
 [dependencies]
 thyra-kernel = { path = "../../../kernel" }
-thyra-examples = { path = "../../../examples", optional = true }
+thyra-images = { path = "../../../images", optional = true }
 board-current = { path = "../../current", features = ["thingy53"] }
 thyra-drivers = { path = "../../../drivers" }
 thyra-hal = { path = "../../../hal" }
 thyra-arch-armv7em = { path = "../../../arch/armv7em", features = ["v8m"] }
-application = { path = "../../../application", optional = true }
+application = { path = "../../../apps/application", optional = true }
 
 [features]
 default = ["application"]
 application = ["dep:application"]
-examples = ["dep:thyra-examples"]
+images = ["dep:thyra-images"]

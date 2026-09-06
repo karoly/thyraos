@@ -3,8 +3,8 @@
 How to write a program that is NOT linked into any kernel image: it
 lives as a file, gets loaded at whatever address the kernel picks at
 runtime (on MMU-less parts included), and talks to the kernel only
-through a versioned function table. `examples/hello-app` (a background
-LED daemon) and `examples/top-app` (the full-screen process monitor)
+through a versioned function table. `apps/hello` (a background
+LED daemon) and `apps/top` (the full-screen process monitor)
 are the two references; everything below is how they work.
 
 ## The model
@@ -26,7 +26,7 @@ are the two references; everything below is how they work.
 
 ## Writing an app
 
-Crate layout, complete (`examples/hello-app` is exactly this):
+Crate layout, complete (`apps/hello` is exactly this):
 
 ```toml
 [package]
@@ -97,7 +97,7 @@ pub static THYRA_DAEMON: u8 = 1;
 ## Building it
 
 `xtask` owns the special build: base-0 linker script
-(`examples/tapp.ld`), `--emit-relocs`, static relocation model, always
+(`apps/tapp.ld`), `--emit-relocs`, static relocation model, always
 `--release` (debug builds don't fit the block). Register your crate in
 `xtask/src/main.rs` next to the two existing lines in `build()`:
 

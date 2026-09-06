@@ -31,13 +31,13 @@
   <g>
     <rect class="body" x="120" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
     <rect x="120" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="136" y="46">application/</text>
+    <text class="title" x="136" y="46">apps/</text>
     <text class="sub" x="136" y="60">your tasks</text>
   </g>
   <g>
     <rect class="body" x="294" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
     <rect x="294" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="310" y="46">examples/</text>
+    <text class="title" x="310" y="46">images/</text>
     <text class="sub" x="310" y="60">demos, validation suite</text>
   </g>
   <g>
@@ -63,7 +63,7 @@
   <g>
     <rect class="body" x="468" y="116" width="150" height="40" stroke="#0f62fe" stroke-width="1.5"/>
     <rect x="468" y="116" width="5" height="40" fill="#0f62fe"/>
-    <text class="title" x="484" y="134">fs/ fdt/</text>
+    <text class="title" x="484" y="134">subsys/</text>
     <text class="sub" x="484" y="148">FAT reader, DTB reader</text>
   </g>
 
@@ -116,7 +116,7 @@
   <g>
     <rect class="body" x="294" y="376" width="150" height="28" stroke="#ff832b" stroke-width="1.5"/>
     <rect x="294" y="376" width="5" height="28" fill="#ff832b"/>
-    <text class="title" x="310" y="394">dtc/</text>
+    <text class="title" x="310" y="394">tools/dtc/</text>
   </g>
 
   <path class="edge" d="M195 68 L195 116"/>

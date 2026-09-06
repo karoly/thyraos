@@ -96,7 +96,7 @@ discovered later. The numbers are in [testing.md](testing.md).
 ## Boards and the device tree
 
 Hardware is described **once, as data**. Every board has a `board.dts`
-as the single source of its wiring, compiled by `dtc/` into named
+as the single source of its wiring, compiled by `tools/dtc/` into named
 constants and also into a real device tree blob that the image carries,
 so the shell's `/dt` shows the same tree the build consumed. A tree
 with a typo in it fails the build rather than the boot.

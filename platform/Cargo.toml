@@ -15,11 +15,11 @@ path = "src/lib.rs"
 [dependencies]
 thyra-kernel = { path = "../kernel", features = ["shell"] }
 thyra-hal = { path = "../hal" }
-thyra-fs = { path = "../fs" }
-thyra-lfs = { path = "../lfs" }
-thyra-fdt = { path = "../fdt" }
+thyra-fs = { path = "../subsys/fs" }
+thyra-lfs = { path = "../subsys/lfs" }
+thyra-fdt = { path = "../subsys/fdt" }
 thyra-api = { path = "../api" }
-thyra-net = { path = "../net", optional = true }
+thyra-net = { path = "../subsys/net", optional = true }
 thyra-drivers = { path = "../drivers", optional = true }
 board-current = { path = "../bsp/current", optional = true }
 

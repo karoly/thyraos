@@ -14,7 +14,7 @@ thyra-hal = { path = "../../hal" }
 thyra-drivers = { path = "../../drivers" }
 
 [build-dependencies]
-thyra-dtc = { path = "../../dtc" }
+thyra-dtc = { path = "../../tools/dtc" }
 
 [features]
 stm32h745i-disco = []

@@ -250,7 +250,7 @@ fn dump_image_exfat() {
     v.mkdir("/docs").unwrap();
     put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
     put(&mut v, "/pattern.bin", &pattern(100_000));
-    let mut f = std::fs::File::create("../target/thyra-fs-exfat.img").unwrap();
+    let mut f = std::fs::File::create("../../target/thyra-fs-exfat.img").unwrap();
     f.set_len(blocks as u64 * 512).unwrap();
     let dev = v.into_device();
     let mut lbas: Vec<&u32> = dev.written.keys().collect();
@@ -477,7 +477,7 @@ fn dump_image() {
     put(&mut v, "/readme.txt", b"written by thyra-fs' FileWriter\n");
     v.mkdir("/docs").unwrap();
     put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
-    std::fs::write("../target/thyra-fs.img", &v.into_device().0).unwrap();
+    std::fs::write("../../target/thyra-fs.img", &v.into_device().0).unwrap();
 }
 
 /// `cargo test -p thyra-fs dump_image_fat32 -- --ignored` writes a
@@ -495,7 +495,7 @@ fn dump_image_fat32() {
     put(&mut v, "/readme.txt", b"written by thyra-fs' FileWriter on FAT32\n");
     v.mkdir("/docs").unwrap();
     put(&mut v, "/docs/nested-long-name-file.txt", b"nested\n");
-    let mut f = std::fs::File::create("../target/thyra-fs32.img").unwrap();
+    let mut f = std::fs::File::create("../../target/thyra-fs32.img").unwrap();
     f.set_len(BLOCKS as u64 * 512).unwrap();
     let dev = v.into_device();
     let mut lbas: Vec<&u32> = dev.written.keys().collect();

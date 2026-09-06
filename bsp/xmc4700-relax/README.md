@@ -72,7 +72,7 @@ changes.
   KSZ8081-class PHY over **RMII**, PHY address 0. The same `thyra-net`
   stack and shell commands as the DISCO (`net`, `ntp`, `http`,
   `speedtest`, the `netd` attendant); the board-specific glue is the
-  `glue` module in `examples/src/net.rs`. Verified on silicon: DHCP
+  `glue` module in `images/src/net.rs`. Verified on silicon: DHCP
   lease on the wired LAN in ~270 ms, DNS + SNTP, HTTP GET through the
   gateway, promiscuous sniff. (DHCP *renew* gets no ACK on the office
   network; the identical code renews fine on the DISCO's LAN, so that

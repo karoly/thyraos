@@ -12,5 +12,5 @@ authors.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-thyra-hal = { path = "../hal" }
+thyra-hal = { path = "../../hal" }
 thyra-fs = { path = "../fs" }

@@ -27,8 +27,8 @@ dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-drivers",
- "thyra-examples",
  "thyra-hal",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -40,7 +40,7 @@ dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-drivers",
- "thyra-examples",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -59,7 +59,7 @@ dependencies = [
  "board-current",
  "thyra-arch-riscv64",
  "thyra-drivers",
- "thyra-examples",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -71,7 +71,7 @@ dependencies = [
  "board-current",
  "thyra-arch-riscv64",
  "thyra-drivers",
- "thyra-examples",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -83,8 +83,8 @@ dependencies = [
  "board-current",
  "thyra-arch-armv7a",
  "thyra-drivers",
- "thyra-examples",
  "thyra-hal",
+ "thyra-images",
  "thyra-kernel",
  "thyra-platform",
  "thyra-wpa",
@@ -98,7 +98,7 @@ dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-drivers",
- "thyra-examples",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -110,7 +110,7 @@ dependencies = [
  "board-current",
  "thyra-arch-aarch64",
  "thyra-drivers",
- "thyra-examples",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -122,7 +122,7 @@ dependencies = [
  "board-current",
  "thyra-arch-riscv64",
  "thyra-drivers",
- "thyra-examples",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -134,8 +134,8 @@ dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-drivers",
- "thyra-examples",
  "thyra-hal",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -202,25 +202,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "thyra-examples"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-api",
- "thyra-arch-aarch64",
- "thyra-arch-riscv64",
- "thyra-drivers",
- "thyra-fdt",
- "thyra-fs",
- "thyra-gui",
- "thyra-hal",
- "thyra-kernel",
- "thyra-net",
- "thyra-platform",
- "thyra-suite-report",
-]
-
-[[package]]
 name = "thyra-fdt"
 version = "0.1.0"
 
@@ -238,6 +219,25 @@ version = "0.1.0"
 [[package]]
 name = "thyra-hal"
 version = "0.1.0"
+
+[[package]]
+name = "thyra-images"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-api",
+ "thyra-arch-aarch64",
+ "thyra-arch-riscv64",
+ "thyra-drivers",
+ "thyra-fdt",
+ "thyra-fs",
+ "thyra-gui",
+ "thyra-hal",
+ "thyra-kernel",
+ "thyra-net",
+ "thyra-platform",
+ "thyra-suite-report",
+]
 
 [[package]]
 name = "thyra-kernel"
@@ -305,8 +305,8 @@ dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-drivers",
- "thyra-examples",
  "thyra-hal",
+ "thyra-images",
  "thyra-kernel",
 ]
 
@@ -318,7 +318,7 @@ dependencies = [
  "board-current",
  "thyra-arch-aarch64",
  "thyra-drivers",
- "thyra-examples",
+ "thyra-images",
  "thyra-kernel",
 ]
 

@@ -34,7 +34,7 @@ cargo xtask run pico --example suite      # i.MX7: chainload via U-Boot Y-modem
 cargo xtask test all                      # the validation matrix, one command
 ```
 
-Your application lives in `application/`, which ships as a hello
+Your application lives in `apps/application/`, which ships as a hello
 template. Passing `--example NAME` swaps in a demo instead.
 
 ### What you need installed
@@ -78,14 +78,19 @@ the whole table precisely because it once was. See
 
 ## Layout
 
-`kernel/` is the portable core. `arch/*` supplies boot, vectors and the
-context switch per instruction set. `hal/` holds the traits and the
-device-tree vocabulary. `bsp/<board>/` is a `board.dts` plus one image
-crate per core, with `bsp/current` compiling whichever board is
-selected. `drivers/` holds vendor driver families, `fs/`, `fdt/` and
-`dtc/` the filesystem and device-tree tooling, `examples/` the demos and
-the validation suite, `api/` the application ABI, and `xtask/` the
-build, flash and test automation.
+The tiers sit at the top level: `kernel/` is the portable core,
+`arch/*` supplies boot, vectors and the context switch per instruction
+set, `hal/` holds the traits and the device-tree vocabulary, `drivers/`
+the vendor driver families, `platform/` the shell and the file
+namespace, and `api/` the application ABI. `bsp/<board>/` is a
+`board.dts` plus one image crate per core, with `bsp/current` compiling
+whichever board is selected. `subsys/` holds the subsystems built on
+the tiers: the FAT family and littlefs filesystems, the IP stack, the
+WPA2 supplicant, the device-tree reader and the GUI. `images/` is the
+validation suite, the shell image and the benches; `apps/` your
+application and the two loadable demo programs; `tools/` the host
+side, the device-tree compiler and the suite-report parser, with
+`xtask/` the build, flash and test automation.
 
 ![The crates and how they depend on each other](docs/diagrams/repo-structure.svg)
 

@@ -8,9 +8,9 @@ authors.workspace = true
 [dependencies]
 thyra-kernel = { path = "../../../kernel" }
 # The application linked into this image: the user's app (default) or,
-# via `cargo xtask ... --example NAME`, a demo from examples/.
-application = { path = "../../../application", optional = true }
-thyra-examples = { path = "../../../examples", optional = true }
+# via `cargo xtask ... --example NAME`, a demo from images/.
+application = { path = "../../../apps/application", optional = true }
+thyra-images = { path = "../../../images", optional = true }
 board-current = { path = "../../current", features = ["qemu-virt-aarch64"] }
 thyra-drivers = { path = "../../../drivers" }
 thyra-arch-aarch64 = { path = "../../../arch/aarch64" }
@@ -18,4 +18,4 @@ thyra-arch-aarch64 = { path = "../../../arch/aarch64" }
 [features]
 default = ["application"]
 application = ["dep:application"]
-examples = ["dep:thyra-examples"]
+images = ["dep:thyra-images"]

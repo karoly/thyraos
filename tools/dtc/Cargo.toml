@@ -10,4 +10,4 @@ authors.workspace = true
 [dev-dependencies]
 # The round-trip proof: what this crate serializes, the kernel's own
 # FDT parser must walk.
-thyra-fdt = { path = "../fdt" }
+thyra-fdt = { path = "../../subsys/fdt" }

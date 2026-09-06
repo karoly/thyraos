@@ -426,9 +426,9 @@ fn no_irq_register(_irq: usize, _handler: fn()) {}
 
 #[cfg(feature = "application")]
 use application::spawn_all;
-#[cfg(feature = "examples")]
-use thyra_examples::spawn_all;
-#[cfg(not(any(feature = "application", feature = "examples")))]
+#[cfg(feature = "images")]
+use thyra_images::spawn_all;
+#[cfg(not(any(feature = "application", feature = "images")))]
 compile_error!("build through `cargo xtask` (or enable the `application` feature)");
 
 #[no_mangle]

@@ -1,13 +1,13 @@
 # Your application
 
 This repository checkout maintains **one application**: the crate in
-`application/`. It ships as a hello-world template: replace its tasks with
-your own, add your dependencies to `application/Cargo.toml`, and run it:
+`apps/application/`. It ships as a hello-world template: replace its tasks with
+your own, add your dependencies to `apps/application/Cargo.toml`, and run it:
 
 ```sh
 cargo xtask run disco            # your app is the default, no flags
 cargo xtask run aarch64          # same app on QEMU
-cargo xtask run disco --example shell   # run a demo from examples/ instead
+cargo xtask run disco --example shell   # run a demo from images/ instead
 ```
 
 An application (`src/main.rs`) is `#[task]` functions plus one line of
@@ -49,14 +49,14 @@ yours:
 
 ```toml
 [features]
-default = ["application"]           # application/ (yours)
+default = ["application"]           # apps/application/ (yours)
 application = ["dep:application"]
-examples = ["dep:thyra-examples"]   # selected by `--example NAME`
+images = ["dep:thyra-images"]   # selected by `--example NAME`
 ```
 
 `cargo xtask run <target>` builds the platform with default features;
 `--example NAME` builds with `--no-default-features -F examples
--F thyra-examples/NAME`. Either way the linked application's `spawn_all`
+-F thyra-images/NAME`. Either way the linked application's `spawn_all`
 reaches the kernel through `BootInfo`, and at boot the kernel walks the
 `.thyra_tasks` linker section and spawns every `#[task]` whose placement
 matches the core. On the DISCO both AMP images (M7 + M4) build with the
@@ -65,10 +65,10 @@ same selection, so placements like `on = cluster(1)` resolve consistently.
 ## Adding the shell to your application
 
 The diagnostic shell is a kernel feature. Opt in from
-`application/Cargo.toml`:
+`apps/application/Cargo.toml`:
 
 ```toml
-thyra-kernel = { path = "../kernel", features = ["shell"] }
+thyra-kernel = { path = "../../kernel", features = ["shell"] }
 ```
 
 That alone gives you the console with the builtins (`help`, `ps`,

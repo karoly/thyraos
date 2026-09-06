@@ -3,7 +3,7 @@
 //!     [--release] [--example NAME]`
 //!
 //! By default the image carries YOUR application (`apps/app`); `--example
-//! NAME` swaps in a demo from `examples/` instead (a feature switch on
+//! NAME` swaps in a demo from `images/` instead (a feature switch on
 //! the platform build; no other machinery).
 //!
 //! QEMU platforms boot in the emulator; the hardware targets load over
@@ -197,7 +197,7 @@ fn main() {
     let arch = words.get(1).copied().unwrap_or("all");
     match &example {
         Some(e) => println!("application: example '{e}'"),
-        None => println!("application: application/ (yours)"),
+        None => println!("application: apps/application/ (yours)"),
     }
 
     let selected: Vec<&Platform> = PLATFORMS
@@ -280,7 +280,7 @@ fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf
     // cargo invocation (the app + thyra-api).
     c.env(
         "RUSTFLAGS",
-        "-C link-arg=-Texamples/tapp.ld -C link-arg=--emit-relocs -C relocation-model=static",
+        "-C link-arg=-Tapps/tapp.ld -C link-arg=--emit-relocs -C relocation-model=static",
     );
     exec(&mut c);
     let elf = std::fs::read(format!("target/{}/release/{package}", p.target))
@@ -316,8 +316,8 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
         c.env("THYRA_TAPP_TOP", &top_path);
         c.args(["build", "-p", "pico-pi-imx7-m4", "--target", "thumbv7em-none-eabi"]);
         if let Some(e) = example {
-            c.args(["--no-default-features", "-F", "examples"]);
-            c.args(["-F", &format!("thyra-examples/{e}")]);
+            c.args(["--no-default-features", "-F", "images"]);
+            c.args(["-F", &format!("thyra-images/{e}")]);
         }
         if release {
             c.arg("--release");
@@ -344,10 +344,10 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
         // radio image, not a shell host.
         if let (Some(e), false) = (example, Some(package) == peer_pkg) {
             // Demo instead of the user's app: swap the application feature.
-            c.args(["--no-default-features", "-F", "examples"]);
-            c.args(["-F", &format!("thyra-examples/{e}")]);
+            c.args(["--no-default-features", "-F", "images"]);
+            c.args(["-F", &format!("thyra-images/{e}")]);
             for f in p.example_features {
-                c.args(["-F", &format!("thyra-examples/{f}")]);
+                c.args(["-F", &format!("thyra-images/{f}")]);
             }
         }
         if release {

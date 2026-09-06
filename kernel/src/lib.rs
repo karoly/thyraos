@@ -273,7 +273,7 @@ pub struct BootInfo {
     /// Bind a handler to an interrupt-controller line (NVIC/GIC/PLIC);
     /// no-op where dynamic registration isn't wired yet.
     pub irq_register: fn(usize, fn()),
-    /// Spawns the application's tasks (see the `thyra-examples` crate):
+    /// Spawns the application's tasks (see the `thyra-images` crate):
     /// called once the scheduler is up, with this instance's core/cluster
     /// so placement annotations can be honored.
     pub app_tasks: fn(task::CoreId, task::ClusterId),

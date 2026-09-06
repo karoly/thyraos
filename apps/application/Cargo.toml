@@ -13,5 +13,5 @@ path = "src/main.rs"
 
 # Your application's dependencies go here.
 [dependencies]
-thyra-kernel = { path = "../kernel" }
-board-current = { path = "../bsp/current" }
+thyra-kernel = { path = "../../kernel" }
+board-current = { path = "../../bsp/current" }

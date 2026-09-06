@@ -1,5 +1,5 @@
 [package]
-name = "thyra-examples"
+name = "thyra-images"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,13 +9,13 @@ authors.workspace = true
 thyra-kernel = { path = "../kernel" }
 thyra-hal = { path = "../hal" }
 thyra-drivers = { path = "../drivers" }
-thyra-gui = { path = "../gui" }
-thyra-net = { path = "../net" }
+thyra-gui = { path = "../subsys/gui" }
+thyra-net = { path = "../subsys/net" }
 thyra-platform = { path = "../platform" }
-thyra-fs = { path = "../fs" }
-thyra-fdt = { path = "../fdt" }
+thyra-fs = { path = "../subsys/fs" }
+thyra-fdt = { path = "../subsys/fdt" }
 thyra-api = { path = "../api" }
-thyra-suite-report = { path = "../suite-report" }
+thyra-suite-report = { path = "../tools/suite-report" }
 
 board-current = { path = "../bsp/current" }
 

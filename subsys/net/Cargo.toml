@@ -6,4 +6,4 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-thyra-hal = { path = "../hal" }
+thyra-hal = { path = "../../hal" }

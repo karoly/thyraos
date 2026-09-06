@@ -12,7 +12,7 @@ bounds, and soak.
 
 ## The harness
 
-`examples/src/suite.rs` (`--example suite`) runs 71 cases at boot and
+`images/src/suite.rs` (`--example suite`) runs 71 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
@@ -26,7 +26,7 @@ The final line is a compact hex mask of failing test ids: one short
 line survives a lossy console far better than sixty long ones (the
 DISCO's onboard ST-LINK VCP drops bytes; results merge across repeated
 runs keyed by stable test id). These three line shapes are defined
-once, in the `suite-report` crate, which the suite prints through and
+once, in the `tools/suite-report` crate, which the suite prints through and
 `xtask test` parses with; its host tests cover the mask at every word
 edge and a torn transcript.
 

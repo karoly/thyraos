@@ -38,7 +38,7 @@ Principles, learned the hard way on the H745:
   `dt ls`, `dt cat`) and against committed QEMU-dumped fixtures.
   This is the M6 groundwork. Phase 2 (the baked path) is live on the
   DISCO: `bsp/stm32h745i-disco/board.dts` is the board's source of
-  truth, compiled by `dtc/` (our own dts-subset compiler, host-tested)
+  truth, compiled by `tools/dtc/` (our own dts-subset compiler, host-tested)
   from the board crate's build.rs into the same named consts it always
   exported; the full silicon bench passed unchanged on the generated
   data. One design simplification landed while implementing: the baked
@@ -54,7 +54,7 @@ Principles, learned the hard way on the H745:
   comparator backend planned), fixed-block `Pool`, and direct task
   notifications. Plus `thyra-api`: the versioned C-ABI table apps
   call the kernel through (proof app: `app`). And the payoff:
-  loadable applications are real. `examples/hello-app` builds as its
+  loadable applications are real. `apps/hello` builds as its
   own crate against thyra-api alone, xtask converts the ELF to the
   relocatable TAP2 format, and `kernel::loader` places it at a
   pool-allocated (4 KiB-aligned) base, applies the fixups (word +
@@ -138,7 +138,7 @@ DTB U-Boot hands us.
 
 `arch/armv7a` is in and **hardware-verified**: the A7 boots over U-Boot
 Y-modem chainload to console, vectors, and preemptive 100 Hz scheduling,
-with the `application/` task running. Third ARM flavour, zero kernel
+with the `apps/application/` task running. Third ARM flavour, zero kernel
 changes. Every gotcha is written up in
 [bsp/pico-pi-imx7/README.md](bsp/pico-pi-imx7/README.md): the two that
 cost the most were `dcache off` silently disabling the **MMU** (making
