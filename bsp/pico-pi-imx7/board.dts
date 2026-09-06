@@ -57,14 +57,36 @@
 
     /* uSDHC3: the on-module eMMC (fsl,imx7d-usdhc, GIC SPI 24), the
      * board's only storage; uSDHC1 is wired for a microSD slot this
-     * baseboard does not populate. The eMMC also carries the vendor
-     * Linux (an 8 MB FAT boot partition and its rootfs), so ThyraOS
-     * declares it READ-ONLY: see the device registration. */
+     * baseboard does not populate. Its first 8192 sectors hold the
+     * bootloader in raw sectors, which the device registration
+     * declares reserved so a format cannot reach them. */
     usdhc@30b60000 {
         compatible = "thyra,mmio";
         reg = <0x30b60000 0x10000>;
         interrupts = <24>;
         thyra,export = "EMMC_SDHC";
+    };
+
+    /* The analog block. PLL_ARM lives here; the root slice that
+     * selects and divides it for the A7 is in the CCM, declared
+     * further down for the WiFi clock root and shared with this. */
+    anatop@30360000 {
+        compatible = "thyra,mmio";
+        reg = <0x30360000 0x10000>;
+        thyra,export = "ANATOP";
+    };
+
+    /* I2C4: the PFUZE3000 PMIC at 7-bit address 0x08, which is the
+     * A7's supply among other rails. The bootloader brings this bus
+     * up to identify the PMIC, so the pads, the clock root and the
+     * divider are already set at hand-off and the driver only moves
+     * bytes. Facts from the vendor device tree (fsl,imx7d-i2c,
+     * GIC SPI 38) and the board's own bootloader support. */
+    i2c@30a50000 {
+        compatible = "thyra,mmio";
+        reg = <0x30a50000 0x10000>;
+        interrupts = <38>;
+        thyra,export = "PMIC_I2C";
     };
 
     /* uSDHC2: the AP6335 (BCM4339) WiFi module's SDIO bus, 4-bit,
