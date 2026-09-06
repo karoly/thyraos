@@ -14,13 +14,11 @@ thyra-kernel = { path = "../../../os/kernel" }
 thyra-shell = { path = "../../../os/shell" }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-arch-armv7em = { path = "../../../os/arch/armv7em" }
-thyra-images = { path = "../../../os/images", optional = true }
-application = { path = "../../../apps/application", optional = true }
+thyra-examples = { path = "../../../projects/examples", optional = true }
 
 [features]
-default = ["application"]
-application = ["dep:application"]
-images = ["dep:thyra-images"]
+default = ["examples"]
+examples = ["dep:thyra-examples"]
 
 [[bin]]
 name = "pico-pi-imx7-m4"

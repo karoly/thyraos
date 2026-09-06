@@ -203,12 +203,10 @@ fn platform_tasks() {
 fn no_notify() {}
 
 
-#[cfg(feature = "application")]
-use application::spawn_all;
-#[cfg(feature = "images")]
-use thyra_images::spawn_all;
-#[cfg(not(any(feature = "application", feature = "images")))]
-compile_error!("build through `cargo xtask` (or enable the `application` feature)");
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(feature = "examples"))]
+compile_error!("build through `cargo xtask`");
 
 /// `go` calls the image as `entry(argc, argv)`, so there is no device
 /// tree to inherit; `dtb` is reported as 0.

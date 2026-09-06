@@ -9,13 +9,11 @@ authors.workspace = true
 thyra-kernel = { path = "../../../os/kernel" }
 # The application linked into this image: the user's app (default) or,
 # via `cargo xtask ... --example NAME`, a demo from images/.
-application = { path = "../../../apps/application", optional = true }
-thyra-images = { path = "../../../os/images", optional = true }
+thyra-examples = { path = "../../../projects/examples", optional = true }
 board-current = { path = "../../current", features = ["qemu-virt-aarch64"] }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-arch-aarch64 = { path = "../../../os/arch/aarch64" }
 
 [features]
-default = ["application"]
-application = ["dep:application"]
-images = ["dep:thyra-images"]
+default = ["examples"]
+examples = ["dep:thyra-examples"]

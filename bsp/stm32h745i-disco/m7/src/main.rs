@@ -137,12 +137,10 @@ fn platform_tasks() {
 }
 
 // Which application provides the tasks (see [features] in Cargo.toml).
-#[cfg(feature = "application")]
-use application::spawn_all;
-#[cfg(feature = "images")]
-use thyra_images::spawn_all;
-#[cfg(not(any(feature = "application", feature = "images")))]
-compile_error!("build through `cargo xtask` (or enable the `app` feature)");
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(feature = "examples"))]
+compile_error!("build through `cargo xtask`");
 
 #[no_mangle]
 extern "C" fn kmain() -> ! {

@@ -34,8 +34,10 @@ cargo xtask run pico --example suite      # i.MX7: chainload via U-Boot Y-modem
 cargo xtask test all                      # the validation matrix, one command
 ```
 
-Your application lives in `apps/application/`, which ships as a hello
-template. Passing `--example NAME` swaps in a demo instead.
+A plain `cargo xtask run <board>` boots the board to a shell. Passing
+`--example NAME` builds a project from `projects/examples` instead (the
+demos, the benches, the validation suite); your own solution is a
+project you add under `projects/`.
 
 ### What you need installed
 
@@ -78,7 +80,7 @@ the whole table precisely because it once was. See
 
 ## Layout
 
-Five directories sit at the top level. `os/` is the operating system
+Six directories sit at the top level. `os/` is the operating system
 itself: `os/kernel` the portable core, `os/arch/*` boot, vectors and the
 context switch per instruction set, `os/hal` the traits and device-tree
 vocabulary, `os/drivers` the vendor driver families, `os/platform` the
@@ -87,10 +89,12 @@ application ABI, `os/cmd` the command registry (a zero-dependency leaf
 any crate uses to declare a command) and `os/shell` the interactive
 console built on it, the filesystems under `os/fs/` (a shared vocabulary
 crate with the FAT family and littlefs beside it), then `os/net`,
-`os/wpa`, `os/fdt`, `os/gui`, and `os/images` the validation suite, the
-shell image and the benches. `apps/` holds the loadable applications:
-your `application`, the `hello` and `top` demos, and `shell`, the shell
-as an application over the ABI. `bsp/<board>/` is a `board.dts` plus one
+`os/wpa`, `os/fdt`, `os/gui`. `projects/` holds buildable images:
+`projects/examples` is the validation suite, the demos and the benches,
+and it is where a custom solution or a rich per-board example lives.
+`apps/` holds the loadable applications: the `hello` and `top` demos and
+`shell`, the shell as an application over the ABI. `bsp/<board>/` is a
+`board.dts` plus one
 image crate per core, with `bsp/current` compiling whichever board is
 selected. `tools/` is the host side: `xtask` the build, flash and test
 automation, `dtc` the device-tree compiler, `suite-report` the suite

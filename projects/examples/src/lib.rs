@@ -2,7 +2,8 @@
 //!
 //! Each example is a module exporting `spawn_all(core, cluster)`, which the
 //! platform hands to the kernel as `BootInfo::app_tasks`. Pick one with
-//! `cargo xtask run <arch> --example <name>`:
+//! `cargo xtask run <arch> --example <name>`; with no example the
+//! image boots straight to the shell:
 //!
 //! | example     | shows                                                    |
 //! | ----------- | -------------------------------------------------------- |
@@ -62,8 +63,3 @@ pub fn spawn_all(core: thyra_kernel::task::CoreId, cluster: thyra_kernel::task::
     thyra_kernel::task::spawn_registered(core, cluster);
 }
 
-#[cfg(not(any(feature = "hello", feature = "pingpong", feature = "multicore", feature = "mutex", feature = "lifecycle", feature = "channel", feature = "shell", feature = "appshell", feature = "suite", feature = "hal-demo")))]
-compile_error!(
-    "select an example: build with `cargo xtask run <arch> --example <name>` \
-     or pass `-F thyra-images/<name>` (hello, pingpong, multicore, mutex, lifecycle, channel, shell, suite, hal-demo)"
-);

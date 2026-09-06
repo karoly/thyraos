@@ -12,13 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 thyra-kernel = { path = "../../../os/kernel" }
-thyra-images = { path = "../../../os/images", optional = true }
+thyra-examples = { path = "../../../projects/examples", optional = true }
 board-current = { path = "../../current", features = ["maix-amigo"] }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-arch-riscv64 = { path = "../../../os/arch/riscv64", features = ["m-mode"] }
-application = { path = "../../../apps/application", optional = true }
 
 [features]
-default = ["application"]
-application = ["dep:application"]
-images = ["dep:thyra-images"]
+default = ["examples"]
+examples = ["dep:thyra-examples"]

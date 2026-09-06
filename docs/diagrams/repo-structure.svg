@@ -37,7 +37,7 @@
   <g>
     <rect class="body" x="294" y="28" width="150" height="40" stroke="#8a3ffc" stroke-width="1.5"/>
     <rect x="294" y="28" width="5" height="40" fill="#8a3ffc"/>
-    <text class="title" x="310" y="46">os/images</text>
+    <text class="title" x="310" y="46">projects/</text>
     <text class="sub" x="310" y="60">demos, validation suite</text>
   </g>
   <g>

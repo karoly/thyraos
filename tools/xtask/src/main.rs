@@ -2,8 +2,8 @@
 //! `cargo xtask <build|run|test> <aarch64|riscv64|disco|duos|pico|t3|xmc|maix|all>
 //!     [--release] [--example NAME]`
 //!
-//! By default the image carries YOUR application (`apps/app`); `--example
-//! NAME` swaps in a demo from `images/` instead (a feature switch on
+//! By default the image boots to the shell; `--example NAME` adds a
+//! project from `projects/examples` instead (a feature switch on
 //! the platform build; no other machinery).
 //!
 //! QEMU platforms boot in the emulator; the hardware targets load over
@@ -197,7 +197,7 @@ fn main() {
     let arch = words.get(1).copied().unwrap_or("all");
     match &example {
         Some(e) => println!("application: example '{e}'"),
-        None => println!("application: apps/application/ (yours)"),
+        None => println!("image: the shell (no example)"),
     }
 
     let selected: Vec<&Platform> = PLATFORMS
@@ -316,8 +316,8 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
         c.env("THYRA_TAPP_TOP", &top_path);
         c.args(["build", "-p", "pico-pi-imx7-m4", "--target", "thumbv7em-none-eabi"]);
         if let Some(e) = example {
-            c.args(["--no-default-features", "-F", "images"]);
-            c.args(["-F", &format!("thyra-images/{e}")]);
+            c.args(["--no-default-features", "-F", "examples"]);
+            c.args(["-F", &format!("thyra-examples/{e}")]);
         }
         if release {
             c.arg("--release");
@@ -343,11 +343,11 @@ fn build(p: &Platform, release: bool, example: &Option<String>) {
         // The peer (nRF5340 net core) runs no example: it is a minimal
         // radio image, not a shell host.
         if let (Some(e), false) = (example, Some(package) == peer_pkg) {
-            // Demo instead of the user's app: swap the application feature.
-            c.args(["--no-default-features", "-F", "images"]);
-            c.args(["-F", &format!("thyra-images/{e}")]);
+            // A named example instead of the base shell image.
+            c.args(["--no-default-features", "-F", "examples"]);
+            c.args(["-F", &format!("thyra-examples/{e}")]);
             for f in p.example_features {
-                c.args(["-F", &format!("thyra-images/{f}")]);
+                c.args(["-F", &format!("thyra-examples/{f}")]);
             }
         }
         if release {

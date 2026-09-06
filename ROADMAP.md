@@ -138,7 +138,7 @@ DTB U-Boot hands us.
 
 `arch/armv7a` is in and **hardware-verified**: the A7 boots over U-Boot
 Y-modem chainload to console, vectors, and preemptive 100 Hz scheduling,
-with the `apps/application/` task running. Third ARM flavour, zero kernel
+with a project task running. Third ARM flavour, zero kernel
 changes. Every gotcha is written up in
 [bsp/pico-pi-imx7/README.md](bsp/pico-pi-imx7/README.md): the two that
 cost the most were `dcache off` silently disabling the **MMU** (making

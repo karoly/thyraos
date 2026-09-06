@@ -238,12 +238,10 @@ fn measure_cpu_hz() -> u32 {
 
 fn no_notify() {}
 
-#[cfg(feature = "application")]
-use application::spawn_all;
-#[cfg(feature = "images")]
-use thyra_images::spawn_all;
-#[cfg(not(any(feature = "application", feature = "images")))]
-compile_error!("build through `cargo xtask` (or enable the `application` feature)");
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(feature = "examples"))]
+compile_error!("build through `cargo xtask`");
 
 #[no_mangle]
 extern "C" fn kmain() -> ! {

@@ -22,12 +22,10 @@ fn irq_init() {
 }
 
 // Which application provides the tasks (see [features] in Cargo.toml).
-#[cfg(feature = "application")]
-use application::spawn_all;
-#[cfg(feature = "images")]
-use thyra_images::spawn_all;
-#[cfg(not(any(feature = "application", feature = "images")))]
-compile_error!("build through `cargo xtask` (or enable the `app` feature)");
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(feature = "examples"))]
+compile_error!("build through `cargo xtask`");
 
 /// The `time` CSR runs at the platform timebase, independent of the
 /// core clock, so cycles-per-tick gives the real frequency.

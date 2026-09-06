@@ -1,31 +1,31 @@
 [package]
-name = "thyra-images"
+name = "thyra-examples"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
 [dependencies]
-thyra-kernel = { path = "../kernel" }
-thyra-cmd = { path = "../cmd" }
-thyra-shell = { path = "../shell" }
+thyra-kernel = { path = "../../os/kernel" }
+thyra-cmd = { path = "../../os/cmd" }
+thyra-shell = { path = "../../os/shell" }
 thyra-app-shell = { path = "../../apps/shell", optional = true }
-thyra-hal = { path = "../hal" }
-thyra-drivers = { path = "../drivers" }
-thyra-gui = { path = "../gui" }
-thyra-net = { path = "../net" }
-thyra-platform = { path = "../platform" }
-thyra-fs = { path = "../fs/fat" }
-thyra-fdt = { path = "../fdt" }
-thyra-api = { path = "../api" }
+thyra-hal = { path = "../../os/hal" }
+thyra-drivers = { path = "../../os/drivers" }
+thyra-gui = { path = "../../os/gui" }
+thyra-net = { path = "../../os/net" }
+thyra-platform = { path = "../../os/platform" }
+thyra-fs = { path = "../../os/fs/fat" }
+thyra-fdt = { path = "../../os/fdt" }
+thyra-api = { path = "../../os/api" }
 thyra-suite-report = { path = "../../tools/suite-report" }
 
 board-current = { path = "../../bsp/current" }
 
 [features]
 suite = []
-# Exactly one example must be selected (xtask does this via --example NAME;
-# the default is multicore). Selecting several is a compile error on purpose.
+# At most one example, selected via `cargo xtask run <board> --example NAME`.
+# With none, the image boots to the shell (the default app).
 hello = []
 pingpong = []
 multicore = []
@@ -52,7 +52,7 @@ board-devices = []
 # only exists on this arch; the dependency is scoped so other targets
 # never compile aarch64 assembly.
 [target.'cfg(target_arch = "aarch64")'.dependencies]
-thyra-arch-aarch64 = { path = "../arch/aarch64" }
+thyra-arch-aarch64 = { path = "../../os/arch/aarch64" }
 
 [target.'cfg(target_arch = "riscv64")'.dependencies]
-thyra-arch-riscv64 = { path = "../arch/riscv64" }
+thyra-arch-riscv64 = { path = "../../os/arch/riscv64" }

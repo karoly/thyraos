@@ -96,12 +96,10 @@ fn reboot() -> ! {
     thyra_arch_riscv64::park()
 }
 
-#[cfg(feature = "application")]
-use application::spawn_all;
-#[cfg(feature = "images")]
-use thyra_images::spawn_all;
-#[cfg(not(any(feature = "application", feature = "images")))]
-compile_error!("build through `cargo xtask` (or enable the `application` feature)");
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(feature = "examples"))]
+compile_error!("build through `cargo xtask`");
 
 /// Entered from `boot.s` on hart 0, in machine mode, with .bss zeroed.
 /// The boot ROM passes nothing useful, so both arguments are ignored.
