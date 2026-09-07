@@ -135,6 +135,33 @@
         thyra,export = "GPIO4";
     };
 
+    /* The Ethernet controller's descriptor rings and frame buffers.
+     * Inside SHARED_ADDR's window, so it inherits the non-cacheable
+     * mapping: the controller moves frames by itself and is not in the
+     * A7's coherency domain, which is the same reason the M4's region
+     * is there. Clear of the message region at the bottom of the window
+     * and of the log ring at 0x80F0_0000. */
+    enet-dma {
+        compatible = "thyra,region";
+        reg = <0x80e80000 0x20000>;
+        thyra,export = "ENET_DMA";
+    };
+
+    /* ENET1: the Ethernet controller behind the RJ45. Read out of the
+     * board's own device tree at the U-Boot prompt: RGMII with the
+     * physical layer chip at management address 1, whose reset line is
+     * GPIO6_IO11 active low. The interrupt is the SoC's peripheral
+     * interrupt 120, which the A7's interrupt controller counts from
+     * 32, hence 152. U-Boot brings this block up far enough to fetch an
+     * address by the dynamic host configuration protocol, so the board
+     * is known good independently of this driver. */
+    ethernet@30be0000 {
+        compatible = "thyra,mmio";
+        reg = <0x30be0000 0x10000>;
+        interrupts = <152>;
+        thyra,export = "ENET1";
+    };
+
     /* GPIO2: the bank carrying the board's one user LED on IO6, active
      * high. Read out of the board's own device tree at the U-Boot
      * prompt (`fdt print /leds/led` gives gpio2 pin 6) and matching

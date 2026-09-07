@@ -2,6 +2,7 @@
 
 pub mod caam;
 pub mod ccm;
+pub mod eth;
 pub mod gpio;
 pub mod i2c;
 pub mod mu;
