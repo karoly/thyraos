@@ -55,37 +55,15 @@ command!("ps", "thread table (all reachable cores)", |_| {
     if let Some(f) = PS_ALL.get() {
         return f();
     }
-    let smp = sched::core_count() > 1;
-    kprintln!(
-        "  id name                 state     prio  stack{}",
-        if smp { "  core" } else { "" }
-    );
+    let single = sched::core_count() == 1;
+    ps_header();
     sched::threads(|id, name, state, prio, base| {
-        let core = match (smp, sched::thread_core(id)) {
-            (false, _) => cell(format_args!("")),
-            (true, Some(c)) => cell(format_args!("  c{c}")),
-            (true, None) => cell(format_args!("  -")),
-        };
-        // High-water mark: how deep this stack has EVER been.
-        let stack = match sched::stack_usage(id) {
-            Some((used, total)) => cell(format_args!("{used}/{total}")),
-            None => cell(format_args!("-")),
-        };
-        if prio == base {
-            kprintln!(
-                "  {:>2} {name:<20} {state:<9} {prio:<4}  {:<12}{}",
-                id.index(),
-                stack.as_str(),
-                core.as_str()
-            );
-        } else {
-            kprintln!(
-                "  {:>2} {name:<20} {state:<9} {prio} (base {base})  {:<12}{}",
-                id.index(),
-                stack.as_str(),
-                core.as_str()
-            );
-        }
+        // On one core every thread belongs to it, running or not. On
+        // several, only a running thread is anywhere in particular.
+        let core = sched::thread_core(id).or(single.then_some(0));
+        // The stack figure is a high-water mark: how deep it has EVER
+        // been, not how deep it is now.
+        ps_row(core, id.index(), name, state, prio, base, sched::stack_usage(id));
     });
 });
 
@@ -127,6 +105,64 @@ fn cell(args: core::fmt::Arguments) -> Cell {
     let mut c = Cell { buf: [0; 24], len: 0 };
     let _ = core::fmt::Write::write_fmt(&mut c, args);
     c
+}
+
+// ---- the thread table ------------------------------------------------------
+// The header and the row live together and share one format string, so
+// a column cannot drift between them. `ps` prints a mixture of rows
+// describing this kernel's threads and a peer kernel's, and until the
+// two shared a renderer they did not agree on which column came first,
+// let alone on its width.
+
+/// What the core column says: the core a thread is running on, or that
+/// it is running on none. A thread that is merely ready belongs to no
+/// core, and saying so is more use than naming the one it last used.
+pub fn ps_header() {
+    kprintln!(
+        "  {:>4}  {:>2}  {:<20} {:<9} {:>4}  {}",
+        "core", "id", "name", "state", "prio", "stack"
+    );
+}
+
+/// One row of the thread table.
+///
+/// The base priority is printed only when it differs from the current
+/// one, and after the last column rather than inside it. A thread whose
+/// priority has been raised by an inheritance is the exception worth
+/// pointing at; printing "(base 255)" against every ordinary thread
+/// costs a column of alignment to say nothing.
+pub fn ps_row(
+    core: Option<usize>,
+    id: usize,
+    name: &str,
+    state: impl core::fmt::Display,
+    prio: u8,
+    base: u8,
+    stack: Option<(usize, usize)>,
+) {
+    let core = match core {
+        Some(c) => cell(format_args!("c{c}")),
+        None => cell(format_args!("-")),
+    };
+    let stack = match stack {
+        Some((used, total)) => cell(format_args!("{used}/{total}")),
+        None => cell(format_args!("-")),
+    };
+    if prio == base {
+        kprintln!(
+            "  {:>4}  {:>2}  {name:<20} {state:<9} {prio:>4}  {}",
+            core.as_str(),
+            id,
+            stack.as_str(),
+        );
+    } else {
+        kprintln!(
+            "  {:>4}  {:>2}  {name:<20} {state:<9} {prio:>4}  {:<12}  (base {base})",
+            core.as_str(),
+            id,
+            stack.as_str(),
+        );
+    }
 }
 
 /// Measuring a core's clock means running on it.

@@ -358,35 +358,28 @@ fn ps_all() {
     // them: the SMP table returned before the peer was ever asked, so
     // giving a board a second scheduled core silently dropped its peer
     // core out of `ps` entirely.
-    let smp = thyra_kernel::sched::core_count() > 1;
-    if smp {
-        // The interesting column is which core each thread is on,
-        // rather than which kernel instance is answering.
-        kprintln!("  id name                 state     prio  core");
-        sched::threads(|id, name, state, prio, base| {
-            match thyra_kernel::sched::thread_core(id) {
-                Some(c) => kprintln!(
-                    "  {:>2} {name:<20} {state:<9} {prio} (base {base})  c{c}",
-                    id.index()
-                ),
-                None => kprintln!(
-                    "  {:>2} {name:<20} {state:<9} {prio} (base {base})  -",
-                    id.index()
-                ),
-            }
-        });
-    } else {
-        kprintln!("  core id name                 state     prio  stack");
-        let here = task::current_core();
-        sched::threads(|id, name, state, prio, base| {
-            // High-water mark: how deep this stack has EVER been.
-            let (used, total) = thyra_kernel::sched::stack_usage(id).unwrap_or((0, 0));
-            kprintln!(
-                "  c{here}  {:>2} {name:<20} {state:<9} {prio} (base {base})  {used}/{total}",
-                id.index()
-            );
-        });
-    }
+    // Both halves are rendered by the shell's own row printer, so the
+    // rows describing this kernel and the rows describing the peer's
+    // land in the same columns. They used to disagree about which
+    // column came first, which made the table hardest to read exactly
+    // where it had the most to say.
+    let single = thyra_kernel::sched::core_count() == 1;
+    let here = task::current_core().0 as usize;
+    thyra_shell::ps_header();
+    sched::threads(|id, name, state, prio, base| {
+        // On one core every thread of this kernel belongs to it; on
+        // several, only a running thread is on one in particular.
+        let core = thyra_kernel::sched::thread_core(id).or(single.then_some(here));
+        thyra_shell::ps_row(
+            core,
+            id.index(),
+            name,
+            state,
+            prio,
+            base,
+            thyra_kernel::sched::stack_usage(id),
+        );
+    });
     if ipc::shared_region().is_none() || task::current_core().0 != 0 {
         return; // single kernel, or already ON the remote core
     }
@@ -407,12 +400,16 @@ fn ps_all() {
             None => return kprintln!("  (peer: no response)"),
             Some(e) => {
                 let name = core::str::from_utf8(&e.name[..e.name_len as usize]).unwrap_or("?");
-                kprintln!(
-                    "  c{peer}  {:>2} {name:<20} {:<9} {} (base {})",
-                    e.id,
+                // The peer runs its own kernel on its own single core,
+                // so every thread it reports belongs to that core.
+                thyra_shell::ps_row(
+                    Some(peer),
+                    e.id as usize,
+                    name,
                     thyra_api::ThreadState::from_code(e.state as u32),
                     e.prio,
-                    e.base_prio
+                    e.base_prio,
+                    (e.stack_len != 0).then_some((e.stack_used as usize, e.stack_len as usize)),
                 );
                 if e.last != 0 {
                     return;
