@@ -2,3 +2,8 @@
 
 # macOS Finder droppings
 .DS_Store
+
+# Vendor documentation kept beside the code but never committed: the
+# i.MX 7Dual reference manual alone is 30 MB, and a binary in the
+# history is paid for by every clone of the repository, for ever.
+docs/*.pdf

@@ -33,7 +33,6 @@ const RTMCTL_SAMP_MASK: u32 = 0b11; // how the oscillator is sampled
 /// default limits describe.
 const RTMCTL_SAMP_RAW: u32 = 0b01;
 const RTMCTL_ACC: u32 = 1 << 5; // allow reading the entropy registers
-const RTMCTL_RST_DEF: u32 = 1 << 6; // restore the check limits, self-clearing
 const RTMCTL_ENT_VAL: u32 = 1 << 10; // a fresh entropy block is ready
 const RTMCTL_PRGM: u32 = 1 << 16; // 1 = program mode, 0 = run mode
 
@@ -107,9 +106,14 @@ impl CaamRng {
     /// silently reset the oscillator divider and the sampling mode to
     /// zero, and zero is not this part's default for either.
     pub fn configure(&self, ent_delay: u32) {
-        // Program mode, and restore the statistical check limits, which
-        // are sized for the sample count and must match it.
-        self.rmw(RTMCTL, RTMCTL_PRGM | RTMCTL_ACC | RTMCTL_RST_DEF, 0);
+        // Program mode. The access bit goes on here because the source
+        // is being written to, and comes off again below.
+        //
+        // The limits are deliberately left alone. Restoring them to
+        // their defaults looks harmless and was tried: the bit that
+        // does it resets more of the source than its name suggests, and
+        // the reference driver does not touch it in this sequence.
+        self.rmw(RTMCTL, RTMCTL_PRGM | RTMCTL_ACC, 0);
         self.w(RTFRQMIN, ent_delay >> 2);
         self.w(RTFRQMAX, ent_delay << 4);
         self.w(RTSDCTL, (ent_delay << 16) | SAMP_SIZE);
