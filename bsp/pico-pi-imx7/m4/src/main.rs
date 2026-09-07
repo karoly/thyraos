@@ -9,8 +9,10 @@
 //!
 //! Core clock MEASURED at 240 MHz (the part's rated M4 speed, already
 //! configured by the boot chain): with the tick first configured for
-//! an assumed 24 MHz, the heartbeat cadence ran 9.8x fast against the
-//! host's wall clock; 240 MHz makes it exact.
+//! an assumed 24 MHz, a once-a-second cadence ran 9.8x fast against the
+//! host's wall clock; 240 MHz makes it exact. The board's user LED now
+//! carries that cadence, which is the same measurement without a
+//! console in the way.
 
 #![no_std]
 #![no_main]
@@ -85,17 +87,72 @@ fn irq_init() {
 }
 
 
-/// Cadence beacon: prints every 500 of its OWN ticks. Captured against
-/// wall clock on the A7 side, this measures the real M4 core clock
-/// (tick rate scales linearly with the actual CPU_HZ vs the assumed).
-static HEARTBEAT: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+// ---- the user LED ----------------------------------------------------------
+// The board has one, on GPIO2_IO6, active high. The pad is EPDC_DATA06
+// and reaches the GPIO bank in mux mode 5. Both facts come from the
+// board's own device tree, read at the U-Boot prompt, and agree with
+// Linux's imx7d-pico-pi.dts.
+//
+// This core owns the LED outright. Nothing on the A7 touches GPIO2 or
+// this pad, so there is no arbitration to do and no lock to hold: the
+// blink is the M4's alone, which is the point of it. A light that keeps
+// its cadence while the A7 is busy is a claim about this core that no
+// amount of console output from it can make, because the console it
+// prints to belongs to the other core.
 
-fn heartbeat() {
-    let mut n = 0u32;
+/// Pad EPDC_DATA06: the mux register selects which block owns the pad,
+/// and the pad register sets its electrical behaviour. Offsets from
+/// Linux's imx7d-pinfunc.h, where the pad's entry reads
+/// `0x004C 0x02BC 0x0000 0x5 0x0`; the 0x14 is the drive setting the
+/// board's own tree asks for.
+const PAD_MUX: usize = 0x004C;
+const PAD_CFG: usize = 0x02BC;
+/// Mux mode 5 is the GPIO one. Bit 4 is SION, which routes the pad back
+/// into the input path even while the pad is an output, and without it
+/// the bank's pad-status register reads an output pin as low for ever.
+/// That costs nothing and is the difference between a light that can be
+/// checked from the other core and one that can only be looked at: with
+/// it clear, the register said the pin was low while the pin was in fact
+/// squarely blinking.
+const PAD_MUX_GPIO: u32 = 0x5 | 0x10;
+const PAD_CFG_LED: u32 = 0x14;
+
+/// The pin within GPIO2.
+const LED_PIN: u8 = 6;
+
+/// SAFETY: the bank's address comes from the board's device tree, and
+/// this core is the only writer to any pin of it.
+static LED_BANK: thyra_drivers::imx7::gpio::Gpio =
+    unsafe { thyra_drivers::imx7::gpio::Gpio::new(board::GPIO2.base) };
+
+/// Route the pad to the GPIO bank and make the pin an output.
+///
+/// The bootloader leaves this pad alone, because it does not use the
+/// LED, so the mux is whatever reset left it and the pin drives
+/// nothing until this runs.
+fn led_init() {
+    // SAFETY: two pad registers belonging to a pad nothing else claims.
+    unsafe {
+        let iomuxc = board::IOMUXC.base;
+        core::ptr::write_volatile((iomuxc + PAD_MUX) as *mut u32, PAD_MUX_GPIO);
+        core::ptr::write_volatile((iomuxc + PAD_CFG) as *mut u32, PAD_CFG_LED);
+    }
+    LED_BANK.set(LED_PIN, false);
+    LED_BANK.dir_output(LED_PIN);
+}
+
+/// One second on, one second off, on this core's own clock.
+static BLINKER: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+
+fn blinker() {
+    led_init();
+    let mut on = false;
     loop {
-        thyra_kernel::sched::sleep(500);
-        n += 1;
-        thyra_kernel::kprintln!("beat {n} at tick {}", thyra_kernel::timer::ticks());
+        on = !on;
+        LED_BANK.set(LED_PIN, on);
+        // Half a second at this kernel's 100 Hz tick, so the light is
+        // slow enough to read as a cadence rather than a flicker.
+        thyra_kernel::sched::sleep(50);
     }
 }
 
@@ -109,7 +166,7 @@ fn platform_tasks() {
     // without this the linker never takes those objects and the core
     // comes up unable to answer anything.
     thyra_platform::anchor();
-    HEARTBEAT.spawn("heartbeat", 1, heartbeat).unwrap();
+    BLINKER.spawn("blink", 1, blinker).unwrap();
 }
 
 #[cfg(feature = "examples")]

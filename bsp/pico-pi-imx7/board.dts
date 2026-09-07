@@ -135,6 +135,17 @@
         thyra,export = "GPIO4";
     };
 
+    /* GPIO2: the bank carrying the board's one user LED on IO6, active
+     * high. Read out of the board's own device tree at the U-Boot
+     * prompt (`fdt print /leds/led` gives gpio2 pin 6) and matching
+     * Linux's imx7d-pico-pi.dts, which routes pad EPDC_DATA06 to
+     * GPIO2_IO6 in mux mode 5. The M4 owns this LED. */
+    gpio@30210000 {
+        compatible = "thyra,mmio";
+        reg = <0x30210000 0x10000>;
+        thyra,export = "GPIO2";
+    };
+
     /* IOMUXC and CCM, for the pad routing and clock root the WiFi
      * bring-up must program itself (U-Boot only touches them for the
      * peripherals it uses). */
