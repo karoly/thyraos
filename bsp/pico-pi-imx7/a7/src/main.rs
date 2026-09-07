@@ -314,6 +314,8 @@ thyra_cmd::command!("caam", "caam: hardware entropy from the crypto engine", |_|
     // twice and confirm the draws differ. Two identical draws would
     // mean a generator that is running but not reseeding, which is
     // worse than one that refuses, because it looks like it works.
+    let (count, version) = thyra_drivers::imx7::caam::JobRing::rng_inventory(board::CAAM.base);
+    thyra_kernel::kprintln!("caam: the engine reports {count} generator(s), version {version}");
     if let Err(e) = CAAM_JR.rng_instantiate(&CAAM) {
         return thyra_kernel::kprintln!(
             "caam: {e} (rtmctl {:#010x}, rdsta {:#010x})",

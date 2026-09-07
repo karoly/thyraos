@@ -244,6 +244,11 @@ impl thyra_hal::Rng for CaamRng {
 // deterministic generator is one such program, and asking it for random
 // bytes is another.
 
+/// The engine's inventory of what it was built with: how many of each
+/// unit, and which version of each.
+const CHAVID_LS: usize = 0xfec;
+const CHANUM_LS: usize = 0xff4;
+
 /// Job ring `n` lives one 4 KiB page past the block base, per ring.
 pub const fn job_ring_base(caam_base: usize, n: usize) -> usize {
     caam_base + 0x1000 * (n + 1)
@@ -430,24 +435,30 @@ impl JobRing {
         let mut last = 0;
         while ent_delay <= ENT_DELAY_MAX {
             trng.configure(ent_delay);
-            let desc = [
-                CMD_DESC_HDR | HDR_ONE | 2,
-                CMD_OPERATION
-                    | OP_TYPE_CLASS1_ALG
-                    | OP_ALG_ALGSEL_RNG
-                    | OP_ALG_AS_INIT
-                    | OP_ALG_PR_ON,
-            ];
-            match self.run(&desc).map_err(Status::Ring)? {
-                0 => return Ok(()),
-                // Anything else is the engine declining. Its own driver
-                // has one remedy, which is to sample the oscillator
-                // further apart and ask again.
-                s => {
-                    last = s;
-                    ent_delay *= 2;
+            // With and then without prediction resistance. Asking for it
+            // makes the generator reseed from the entropy source rather
+            // than run on from what it has, which is what anyone wants;
+            // but a part that cannot do it is entitled to refuse, and
+            // the reference driver only asks where the part advertises
+            // support. Rather than read that advertisement and trust it,
+            // ask for the better one and accept the other.
+            for pr in [OP_ALG_PR_ON, 0] {
+                let desc = [
+                    CMD_DESC_HDR | HDR_ONE | 2,
+                    CMD_OPERATION
+                        | OP_TYPE_CLASS1_ALG
+                        | OP_ALG_ALGSEL_RNG
+                        | OP_ALG_AS_INIT
+                        | pr,
+                ];
+                match self.run(&desc).map_err(Status::Ring)? {
+                    0 => return Ok(()),
+                    s => last = s,
                 }
             }
+            // Both refused. The remaining remedy in the reference
+            // driver is to sample the oscillator further apart.
+            ent_delay *= 2;
         }
         Err(Status::Job(last))
     }
@@ -484,5 +495,18 @@ impl JobRing {
     /// about changing.
     pub fn rdsta(&self, trng: &CaamRng) -> u32 {
         trng.rdsta()
+    }
+
+    /// `(present, version)` for the random number unit, out of the
+    /// engine's own inventory of what it was built with. A refusal from
+    /// a unit the engine says it does not have would mean something
+    /// quite different from a refusal from one it does.
+    pub fn rng_inventory(caam_base: usize) -> (u32, u32) {
+        // SAFETY: two read-only identification registers of the block.
+        unsafe {
+            let num = read_volatile((caam_base + CHANUM_LS) as *const u32);
+            let vid = read_volatile((caam_base + CHAVID_LS) as *const u32);
+            ((num >> 16) & 0xf, (vid >> 16) & 0xf)
+        }
     }
 }
