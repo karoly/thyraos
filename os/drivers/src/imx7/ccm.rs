@@ -33,6 +33,39 @@ pub const PLL_DIV_MAX: u32 = 108;
 /// first of them.
 const ROOT_A7: usize = 0x8000;
 
+/// Clock gates begin here and are 0x10 bytes apart, one per peripheral.
+const CCGR_BASE: usize = 0x4000;
+const CCGR_STRIDE: usize = 0x10;
+/// The low two bits are the domain the gate is open in; 0b11 is "all of
+/// them", which is what a driver that does not manage low-power states
+/// should ask for.
+const CCGR_ALL_DOMAINS: u32 = 0b11;
+
+/// Open a peripheral's clock gate.
+///
+/// A peripheral whose gate is shut does not merely fail to work: reads
+/// of its registers return nothing meaningful and writes are dropped,
+/// which reads exactly like a driver that has the wrong address. The
+/// bootloader opens the gates it needs and no others, so anything it
+/// did not use starts out shut.
+///
+/// # Safety
+/// `ccm_base` must be the CCM block and `index` a real gate on this
+/// part; a wrong index turns on somebody else's clock.
+pub unsafe fn ccgr_on(ccm_base: usize, index: usize) {
+    let reg = (ccm_base + CCGR_BASE + index * CCGR_STRIDE) as *mut u32;
+    write_volatile(reg, read_volatile(reg) | CCGR_ALL_DOMAINS);
+}
+
+/// Whether a peripheral's clock gate is open in any domain.
+///
+/// # Safety
+/// As [`ccgr_on`].
+pub unsafe fn ccgr_is_on(ccm_base: usize, index: usize) -> bool {
+    let reg = (ccm_base + CCGR_BASE + index * CCGR_STRIDE) as *const u32;
+    read_volatile(reg) & CCGR_ALL_DOMAINS != 0
+}
+
 // Target-root fields.
 const ROOT_ON: u32 = 1 << 28;
 const MUX_SHIFT: u32 = 24;

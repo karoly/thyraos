@@ -496,6 +496,11 @@ static HANDLERS: thyra_kernel::irq::HandlerTable<MAX_INTID> =
 
 pub fn irq_register(intid: usize, handler: fn()) {
     if HANDLERS.set(intid, handler) {
+        // Enabling a shared interrupt is not enough: out of reset it
+        // targets no core at all and is simply never delivered. Send it
+        // to whichever core is asking, which is the one that just said
+        // it wants to handle it.
+        gic().set_target(intid as u32, 1 << thyra_kernel::sched::core_id());
         gic().enable(intid as u32);
     }
 }

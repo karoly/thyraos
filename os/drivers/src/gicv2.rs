@@ -10,6 +10,8 @@ use core::ptr;
 const GICD_CTLR: usize = 0x000;
 const GICD_ISENABLER: usize = 0x100;
 const GICD_ICENABLER: usize = 0x180;
+/// One byte per INTID: a bitmask of the CPU interfaces it goes to.
+const GICD_ITARGETSR: usize = 0x800;
 
 // CPU interface registers.
 const GICC_CTLR: usize = 0x000;
@@ -55,6 +57,25 @@ impl GicV2 {
         let (reg, bit) = (intid as usize / 32, intid % 32);
         unsafe {
             ptr::write_volatile(self.dreg(GICD_ICENABLER + reg * 4), 1 << bit);
+        }
+    }
+
+    /// Route a shared interrupt to a set of CPU interfaces.
+    ///
+    /// Shared interrupts come out of reset targeting **no core**, so
+    /// enabling one is not enough to receive it: it stays pending in
+    /// the distributor and is never delivered anywhere, which looks
+    /// exactly like a peripheral that is not raising it. Private
+    /// interrupts (below 32) are banked per core and have no targets
+    /// register, so they are left alone.
+    pub fn set_target(&self, intid: u32, cpu_mask: u8) {
+        if intid >= 32 {
+            unsafe {
+                ptr::write_volatile(
+                    (self.gicd + GICD_ITARGETSR + intid as usize) as *mut u8,
+                    cpu_mask,
+                );
+            }
         }
     }
 

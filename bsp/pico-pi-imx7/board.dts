@@ -47,6 +47,34 @@
         thyra,export = "GICC";
     };
 
+    /* Messaging Unit: the doorbell between the A7 and the M4. It has
+     * two sides and each core holds one, but both are visible from the
+     * A7's address map, which is what lets the A7 check the block, its
+     * clock and its bit positions by itself before the M4 is involved.
+     * Side A is the A7's, side B the M4's; both cores see the block at
+     * the same addresses, checked by reading side B from each of them.
+     *
+     * The two interrupt numbers are in different numbering schemes,
+     * because the two cores count interrupts differently. The SoC calls
+     * them shared peripheral interrupts 88 and 97; the A7's GIC counts
+     * from 32, so side A is INTID 120 there, while the M4's NVIC uses
+     * the peripheral number directly and side B is line 97 on it. Both
+     * were confirmed on silicon: ringing side A while side B's enable
+     * was set left bit 1 of the M4's NVIC ISPR3 set, which is line 97.
+     * Addresses from Linux's imx7s.dtsi. */
+    mu@30aa0000 {
+        compatible = "thyra,mmio";
+        reg = <0x30aa0000 0x10000>;
+        interrupts = <120>;
+        thyra,export = "MU_A";
+    };
+    mu@30ab0000 {
+        compatible = "thyra,mmio";
+        reg = <0x30ab0000 0x10000>;
+        interrupts = <97>;
+        thyra,export = "MU_B";
+    };
+
     /* WDOG1: the reboot path (no architectural reset on this SoC). */
     wdog@30280000 {
         compatible = "thyra,mmio";

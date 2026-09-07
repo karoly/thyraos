@@ -395,6 +395,132 @@ fn mmu_probe_addr() -> usize {
     core::ptr::addr_of!(UART) as usize
 }
 
+// ---- the doorbell ----------------------------------------------------------
+// Two cores sharing memory still need to be told when to look at it.
+// Without that, the side waiting for a message has to wake up and check
+// on its own schedule, and whatever interval it picks is latency added
+// to every message: this board's `prime` roundtrip cost 92 ticks
+// against 71 of actual work, and the difference was entirely waiting to
+// notice. The MU is what the SoC provides instead.
+
+/// The MU's clock gate. `0x4270` in the CCM, and the gates are 0x10
+/// apart from 0x4000, which makes it gate 39. The bootloader opens the
+/// gates it needs and no others, and it does not use the MU.
+const CCGR_MU: usize = 39;
+
+/// This core's side of the MU.
+///
+/// SAFETY: the address comes from this board's device tree.
+static MU: thyra_drivers::imx7::mu::Mu = unsafe { thyra_drivers::imx7::mu::Mu::new(board::MU_A.base) };
+
+/// The M4's side, which this core can also see. Only bring-up reads it:
+/// checking that a ring on side A really does arrive on side B is how
+/// the register offsets and the bit numbering get confirmed without the
+/// M4 having to be part of the experiment.
+///
+/// SAFETY: as above.
+static MU_PEER: thyra_drivers::imx7::mu::Mu =
+    unsafe { thyra_drivers::imx7::mu::Mu::new(board::MU_B.base) };
+
+/// Doorbell 0 carries "there is something in shared memory for you".
+/// The MU has four and the other three are unclaimed; one is enough
+/// while the payload says everything and the ring says nothing.
+const DOORBELL: u32 = 0;
+
+fn mu_clock_on() {
+    // SAFETY: the CCM base is the board's, and gate 39 is the MU's.
+    unsafe { thyra_drivers::imx7::ccm::ccgr_on(board::CCM.base, CCGR_MU) };
+}
+
+/// Doorbells taken here. One per message, which is the number worth
+/// checking: a doorbell that is never acknowledged is level-triggered
+/// into a permanent storm, and from the other core a storming peer
+/// looks exactly like a very fast one.
+static DOORBELLS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The M4 rang. Nothing here needs to know what about: the message is
+/// in shared memory and the kernel's IPC layer is what reads it. This
+/// only has to clear the interrupt and say that something happened.
+fn mu_doorbell() {
+    DOORBELLS_TAKEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    MU.ack_all();
+    thyra_kernel::ipc::doorbell_isr();
+}
+
+/// Tell the M4 to look at shared memory. This is `BootInfo::ipc_notify`.
+fn ring_m4() {
+    MU.ring(DOORBELL);
+}
+
+/// Open the doorbell in both directions on this side.
+///
+/// The clock first, because the block is dead without it and reads back
+/// as zeroes, which looks like the wrong address. Then acknowledge
+/// anything left ringing from a previous boot: DDR and the MU both
+/// survive our reset, and a stale pending bit under a level-triggered
+/// interrupt is an immediate storm.
+fn mu_init() {
+    mu_clock_on();
+    MU.ack_all();
+    MU.listen(DOORBELL);
+    if let Some(intid) = board::MU_A.irq {
+        thyra_arch_armv7a::irq_register(intid as usize, mu_doorbell);
+    }
+}
+
+thyra_cmd::command!("mu", "mu [ring]: the A7 <-> M4 doorbell", |args| {
+    use thyra_drivers::imx7::ccm;
+
+    // SAFETY: reading this board's own clock gate.
+    let gated = !unsafe { ccm::ccgr_is_on(board::CCM.base, CCGR_MU) };
+    if gated {
+        thyra_kernel::kprintln!("mu: clock gate was shut; opening it");
+        mu_clock_on();
+    }
+
+    match args.trim() {
+        // Ring side A and look at side B. They are two halves of one
+        // block, so this proves the offsets, the bit numbering and the
+        // clock in a single step, with nothing on the other core
+        // needing to be right. It deliberately does not acknowledge:
+        // that belongs to the receiving side, and leaving it ringing is
+        // what makes the interrupt it raises there observable.
+        "ring" => {
+            MU.ring(DOORBELL);
+            thyra_kernel::kprintln!(
+                "mu: rang doorbell {DOORBELL} on side A, side B {}",
+                if MU_PEER.pending(DOORBELL) { "sees it" } else { "DID NOT see it" },
+            );
+        }
+        // Acknowledge on the M4's behalf, for bring-up.
+        "ack" => {
+            let mask = MU_PEER.ack_all();
+            thyra_kernel::kprintln!("mu: acknowledged side B doorbells {mask:#x}");
+        }
+        _ => {}
+    }
+
+    let (asr, acr) = MU.raw();
+    let (bsr, bcr) = MU_PEER.raw();
+    thyra_kernel::kprintln!(
+        "  side A (ours, INTID {}): SR {asr:#010x} CR {acr:#010x}",
+        board::MU_A.irq.unwrap_or(0),
+    );
+    thyra_kernel::kprintln!(
+        "  doorbells taken here: {}",
+        DOORBELLS_TAKEN.load(core::sync::atomic::Ordering::Relaxed),
+    );
+    // The M4's half, which this core can read but does not own. A ring
+    // showing as outstanding here is the normal state during traffic
+    // rather than a fault: every message over a shared channel rings,
+    // and the read lands in the microseconds before the M4 takes it.
+    // The M4's own `mu` command is the authority on its side.
+    thyra_kernel::kprintln!(
+        "  side B (the M4's, its NVIC {}): SR {bsr:#010x} CR {bcr:#010x}",
+        board::MU_B.irq.unwrap_or(0),
+    );
+});
+
 // ---- the second A7 ---------------------------------------------------------
 // Releasing a core and scheduling on it are separate problems, and this
 // is the first: power the core's domain, point it at the arch's
@@ -939,6 +1065,10 @@ fn wifi_snonce_fallback() -> [u8; 32] {
 fn irq_init() {
     thyra_arch_armv7a::init_irqs_and_timer(board::GICD.base, board::GICC.base);
     thyra_arch_armv7a::init_ipi();
+    // The doorbell, before the M4 is released: it comes up expecting to
+    // be able to ring, and a ring into a block whose clock is off goes
+    // nowhere.
+    mu_init();
 }
 
 /// Reset the SoC. The i.MX7 has no architectural reset, so drive WDOG1's
@@ -996,11 +1126,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         cluster_id: 0,
         shared_ipc: board::M4_IPC_ADDR,
         irq_register: thyra_arch_armv7a::irq_register,
-        // No doorbell on this SoC yet: the i.MX7's MU would be one
-        // (MU-A at 0x30aa_0000, GIC SPI 88). Without it the peer's
-        // service side polls, which the IPC layer does on its own when
-        // no notify hook is installed.
-        ipc_notify: None,
+        ipc_notify: Some(ring_m4),
         app_tasks: spawn_all,
         platform_tasks,
         cores: 2,

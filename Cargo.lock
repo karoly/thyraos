@@ -86,6 +86,7 @@ version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-armv7em",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-examples",
  "thyra-kernel",

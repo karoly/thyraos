@@ -17,6 +17,7 @@ thyra-arch-armv7em = { path = "../../../os/arch/armv7em" }
 # Named directly, and called, so its cross-core services link into this
 # image: see thyra_platform::anchor.
 thyra-platform = { path = "../../../os/platform" }
+thyra-cmd = { path = "../../../os/cmd" }
 thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
 
 [features]

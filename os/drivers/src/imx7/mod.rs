@@ -4,5 +4,6 @@ pub mod caam;
 pub mod ccm;
 pub mod gpio;
 pub mod i2c;
+pub mod mu;
 pub mod uart;
 pub mod usdhc;

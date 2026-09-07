@@ -29,8 +29,59 @@ fn putc(b: u8) {
     RING.push(b);
 }
 
+/// This core's side of the MU, the doorbell to the A7. Same address
+/// from here as from there: the two cores see this block identically,
+/// which was checked by reading it from each.
+///
+/// SAFETY: the address comes from the board's device tree.
+static MU: thyra_drivers::imx7::mu::Mu =
+    unsafe { thyra_drivers::imx7::mu::Mu::new(board::MU_B.base) };
+
+/// The doorbell both sides use. Its meaning is "look at shared memory".
+const DOORBELL: u32 = 0;
+
+/// Doorbells taken. Evidence rather than inference: a doorbell that is
+/// never cleared is level-triggered into a permanent storm, and a
+/// storm looks from the other core exactly like a fast machine.
+static DOORBELLS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The A7 rang. Clear it and let the IPC layer wake whoever was waiting.
+fn mu_doorbell() {
+    DOORBELLS_TAKEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    MU.ack_all();
+    thyra_kernel::ipc::doorbell_isr();
+}
+
+thyra_cmd::command!("mu", "mu: this core's side of the doorbell", |_| {
+    let (sr, cr) = MU.raw();
+    thyra_kernel::kprintln!(
+        "  side B at {:#010x}: SR {sr:#010x} CR {cr:#010x}",
+        board::MU_B.base
+    );
+    thyra_kernel::kprintln!(
+        "  doorbells taken: {}",
+        DOORBELLS_TAKEN.load(core::sync::atomic::Ordering::Relaxed)
+    );
+});
+
+/// Tell the A7 to look at shared memory. This is `BootInfo::ipc_notify`.
+fn ring_a7() {
+    MU.ring(DOORBELL);
+}
+
 fn irq_init() {
     thyra_arch_armv7em::init_irqs_and_timer(CPU_HZ);
+    // The A7 owns the MU's clock and opens it before releasing this
+    // core, so there is nothing to do here but clear anything left
+    // ringing and start listening. The interrupt number is this core's
+    // own: the NVIC counts peripheral interrupts where the A7's GIC
+    // counts from 32, so the same block is line 97 here and INTID 120
+    // there.
+    MU.ack_all();
+    MU.listen(DOORBELL);
+    if let Some(irq) = board::MU_B.irq {
+        thyra_arch_armv7em::irq_register(irq as usize, mu_doorbell);
+    }
 }
 
 
@@ -97,7 +148,7 @@ extern "C" fn kmain() -> ! {
         // cache, so both see the same bytes with no maintenance.
         shared_ipc: board::M4_IPC_ADDR,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: None,
+        ipc_notify: Some(ring_a7),
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,
