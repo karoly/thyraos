@@ -144,12 +144,19 @@ impl<'a, H: SdHost> Wlan<'a, H> {
         // has brought the WLAN side up.
         let ioe = sdio::io_rw_direct(host, 0, 0x02, None)?;
         sdio::io_rw_direct(host, 0, 0x02, Some(ioe | 1 << 2))?;
+        // Wait in wall-clock rather than in poll counts, and sleep
+        // between looks. Two hundred thousand back-to-back commands is
+        // an unknown amount of time that depends on the bus clock, and
+        // it is spent without yielding: a firmware that never readies
+        // took the console down with it, which made every failed
+        // attempt cost a power cycle.
         let mut ready = false;
-        for _ in 0..200_000 {
+        for _ in 0..500 {
             if sdio::io_rw_direct(host, 0, 0x03, None)? & 1 << 2 != 0 {
                 ready = true;
                 break;
             }
+            thyra_kernel::sched::sleep_ms(10);
         }
         if !ready {
             return Err(WlanError::Timeout);
