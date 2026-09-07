@@ -137,6 +137,19 @@ changes.
     CCU clock domain (`SCU_CLK.CLKSET.CCUCEN`); without the latter every
     register reads 0. Its slices also need the module prescaler started
     (`GIDLC.SPRB`), not just their idle bit cleared.
+  - The CCU4 prescaler only divides by powers of two, so a tick is
+    never exactly a microsecond: from 144 MHz the choices are 1.125 MHz
+    and 562.5 kHz. It used to pick the first rate at or *below* 1 MHz
+    and call each tick a microsecond, so **every µs this board reported
+    was 1.78 real ones and every measurement was 44 % short**, on this
+    bench and anywhere else quoting `micros`. It now picks the faster
+    rate and scales ticks into real microseconds. Nothing caught it for
+    as long as it did because nothing compared the timebase against
+    another clock; `cat /dev/timer0` does, against the kernel tick.
+  - `micros` extends a 16-bit counter in software as it is called, so a
+    caller that goes quiet for more than 65 ms loses a wrap. Sleeping
+    through a measurement window reports the timebase as 176 times too
+    slow; poll it instead.
   - FCE's gate lives in **CGATCLR2** (bit 6), a different set from most
     peripherals. It computes CRC-32/MPEG-2, verified identical to the
     STM32 CRC unit on the same data (0x24964540).
@@ -172,7 +185,32 @@ changes.
     spinning per edge, twice, at priority 1; it is two now. Stopping the
     counter is still only safe once calibration has printed its result.
 
-  Planned: VADC, GPDMA, CAN, CCU8/PWM, WDT. **Not** ERU-for-buttons:
+  - **GPDMA0** does memory-to-memory blocks, polled (`dmatest` copies
+    1 KiB of flash into RAM and compares every word against a CPU read).
+    Two DesignWare habits to know: a channel is only enabled if the
+    write-enable bit eight positions up is set in the same `CHENREG`
+    write, and one block is at most 4095 transfers, so anything longer
+    is several.
+  - **WDT** bites and says so afterwards. `wdg bite [ms]` arms it with
+    nobody servicing; `cat /dev/wdt0` after the reset reports
+    "watchdog" from `RSTSTAT`. Three things it wanted:
+    - `SCU_CLK.CLKSET.WDTCEN`, a clock *domain* enable on top of the
+      peripheral gate, exactly the trap CCU4 has one bit over. Without
+      it the counter sits at zero while every register reads back what
+      was written, so it looks armed and is not.
+    - `CTR.DSP` reads opposite to its name: 0 stops the timer during
+      halting-mode debug, 1 keeps it running. It stays clear so a
+      breakpoint does not reboot the board.
+    - fWDT is nowhere near its nominal 24 MHz (the RM says of fOFI that
+      it "is never an accurate 24 MHz"), so `arm` measures the counter
+      against the kernel tick and computes the window from that. A
+      timeout taken from the nominal number was out by more than an
+      order of magnitude.
+  - `RSTSTAT` **accumulates** reset causes until something clears it,
+    so the board latches and clears it at boot; otherwise "why did it
+    reboot" answers with every reset since power-on at once.
+
+  Planned: VADC, CAN, CCU8/PWM, ERU. **Not** ERU-for-buttons:
   the plan that used to sit here assumed the buttons could raise pin
   interrupts, and they cannot. `BUTTON1` and `BUTTON2` are on P15.13
   and P15.12, and no P14 or P15 pin appears anywhere in the ERU input
@@ -181,7 +219,8 @@ changes.
   it just cannot replace the polled button on this board.
 - **`/dev`** holds everything this board drives, not just its storage:
   `sd0`, `flash0`, `console`, `rtc0` (calendar, settable), `temp0` (die
-  temperature), `timer0` (the microsecond timebase) and `crc0` (the FCE).
+  temperature), `timer0` (the microsecond timebase) and `crc0` (the FCE), `dma0` (GPDMA0) and `wdt0` (the watchdog and the
+  last reset's cause).
   `cat /dev/<name>` reads one. The `temp` and `now` commands are gone
   because that is all they did; `crc` stays, because it proves the
   engine against a software implementation rather than reporting a

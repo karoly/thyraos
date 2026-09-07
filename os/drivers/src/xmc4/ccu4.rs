@@ -1,9 +1,22 @@
 //! CCU4 timers: a free-running microsecond timebase on CCU40 slice 0.
 //!
 //! Each CCU4 module has four 16-bit slices; slice 0 is run as a
-//! free-running counter with the prescaler set so one tick is 1 µs. The
-//! counter is 16-bit, so [`micros`] extends it to 32 bits in software by
-//! accumulating wraps: call it more often than every 65 ms.
+//! free-running counter. The counter is 16-bit, so [`micros`] extends
+//! it to 32 bits in software by accumulating wraps: call it more often
+//! than every 65 ms.
+//!
+//! The prescaler only divides by powers of two, so a tick is never
+//! exactly a microsecond: from this board's 144 MHz the closest rates
+//! are 1.125 MHz and 562.5 kHz. The rate is chosen at or above 1 MHz
+//! to keep resolution, and [`micros`] scales ticks into real
+//! microseconds rather than pretending one tick is one.
+//!
+//! It used to pretend. The selection loop stopped at the first rate at
+//! or *below* 1 MHz, which is 562.5 kHz here, so every microsecond
+//! this returned was 1.78 real ones and every measurement quoted in
+//! them, on every board bench, was 44 % short. Nothing caught it
+//! because nothing compared the timebase against another clock; `cat
+//! /dev/timer0` does now.
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -32,6 +45,10 @@ const TIMER: usize = CC40 + 0x70;
 
 static LAST: AtomicU32 = AtomicU32::new(0);
 static HIGH: AtomicU32 = AtomicU32::new(0);
+/// The slice's actual tick rate, from the prescaler `micros_init`
+/// picked. Zero until then, which makes [`micros`] return raw ticks
+/// rather than divide by it.
+static TICK_HZ: AtomicU32 = AtomicU32::new(0);
 
 /// Start the 1 MHz timebase. `module_clock_hz` is the CCU clock (fCCU).
 pub fn micros_init(module_clock_hz: u32) {
@@ -44,12 +61,7 @@ pub fn micros_init(module_clock_hz: u32) {
                 break;
             }
         }
-        // Prescaler: fCCU / 2^PSC = 1 MHz (144 MHz → 2^7 = 128 → 1.125 MHz;
-        // close enough for interval timing, exact for 128 MHz inputs).
-        let mut psc = 0u32;
-        while (module_clock_hz >> psc) > 1_000_000 && psc < 15 {
-            psc += 1;
-        }
+        let psc = psc_used(module_clock_hz);
         write_volatile(GCTRL as *mut u32, 0); // module clock = fCCU, no suspend
         // CS0I: slice 0 out of idle; SPRB: start the module prescaler;
         // without the prescaler running the slice gets no clock and TIMER
@@ -65,6 +77,19 @@ pub fn micros_init(module_clock_hz: u32) {
     }
     LAST.store(0, Ordering::Relaxed);
     HIGH.store(0, Ordering::Relaxed);
+    TICK_HZ.store(module_clock_hz >> psc_used(module_clock_hz), Ordering::Relaxed);
+}
+
+/// The prescaler exponent to use: the fastest setting that still
+/// leaves the tick at or above 1 MHz, so a tick is never longer than a
+/// microsecond and [`micros`] only ever divides. One function, so the
+/// rate stored and the rate programmed cannot drift apart.
+fn psc_used(module_clock_hz: u32) -> u32 {
+    let mut psc = 0u32;
+    while psc < 15 && (module_clock_hz >> (psc + 1)) >= 1_000_000 {
+        psc += 1;
+    }
+    psc
 }
 
 /// Microseconds since [`micros_init`], extended to 32 bits in
@@ -80,5 +105,9 @@ pub fn micros() -> u32 {
     if now < last {
         HIGH.fetch_add(1, Ordering::Relaxed);
     }
-    (HIGH.load(Ordering::Relaxed) << 16) | now
+    let ticks = (HIGH.load(Ordering::Relaxed) << 16) | now;
+    match TICK_HZ.load(Ordering::Relaxed) {
+        0 => ticks, // not started; raw ticks are the best on offer
+        hz => ((ticks as u64 * 1_000_000) / hz as u64) as u32,
+    }
 }
