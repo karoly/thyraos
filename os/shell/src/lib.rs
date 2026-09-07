@@ -128,6 +128,49 @@ fn cell(args: core::fmt::Arguments) -> Cell {
     c
 }
 
+/// Measuring a core's clock means running on it.
+///
+/// A pinned probe is the only honest way to fill the column for a
+/// sibling core, and whether it gets picked up at all is the same
+/// evidence the AMP peer probe reports: a core that never runs the
+/// thread is a core that is not running threads.
+static CLOCK_PROBE: Task<4096> = Task::new();
+static PROBE_HZ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn clock_probe() {
+    let hz = (thyra_kernel::platform().measure_cpu_hz)();
+    // Zero is the "has not answered" value, so a core whose measurement
+    // genuinely comes back zero must not read as silent.
+    PROBE_HZ.store(hz.max(1), core::sync::atomic::Ordering::Release);
+}
+
+/// Measure `core`'s clock on `core`. `None` if it never ran the probe.
+fn measure_on(core: usize) -> Option<u32> {
+    use core::sync::atomic::Ordering;
+    PROBE_HZ.store(0, Ordering::Release);
+    let id = CLOCK_PROBE.spawn_on("clockprobe", 2, 1 << core, clock_probe).ok()?;
+    // Bounded, because the whole point is to report on a core that may
+    // not be running anything: waiting for it would hang the shell on
+    // exactly the board this is meant to diagnose. The measurement
+    // itself is a 20 ms window.
+    for _ in 0..40 {
+        if PROBE_HZ.load(Ordering::Acquire) != 0 {
+            break;
+        }
+        sched::sleep_ms(5);
+    }
+    let hz = PROBE_HZ.load(Ordering::Acquire);
+    if hz == 0 {
+        // Still sitting Ready on a core that is not scheduling. Leave
+        // the slot taken rather than free one a thread still owns; the
+        // next `lscore` reports it silent again, which is the truth.
+        return None;
+    }
+    sched::join(id);
+    CLOCK_PROBE.release();
+    Some(hz)
+}
+
 command!("lscore", "cores of this SoC, arch and clock", |_| {
     let p = thyra_kernel::platform();
     if p.cpus.is_empty() {
@@ -137,12 +180,27 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
     // Measured against a clock source independent of the core, so a
     // stale constant or an unexpected bootloader setup shows up here
     // rather than being quietly repeated back to us.
-    let measured_khz = (p.measure_cpu_hz)() / 1000;
+    //
+    // On an SMP image the measurement has to be pinned. It counts
+    // cycles on the core it starts on and reads the counter again at
+    // the end of the window, so a thread that migrates in between
+    // subtracts one core's cycle counter from another's. Unpinned on
+    // this board it reported 1924.56 MHz for a core running at 792.
+    let smp = sched::core_count() > 1;
+    let measured_khz = if smp {
+        measure_on(p.core_id as usize).unwrap_or(0) / 1000
+    } else {
+        (p.measure_cpu_hz)() / 1000
+    };
     kprintln!("  core    arch         MHz  measured  cluster  state");
     for c in p.cpus {
-        // Only the core running this kernel can be measured, or reported
-        // as running; an AMP peer may not even be powered.
+        // Three kinds of core, and they are answered differently. This
+        // one, measured directly. A sibling this kernel schedules on,
+        // measured by a thread pinned to it. An AMP peer, which runs a
+        // kernel of its own and may not even be powered, asked over IPC.
         let this = c.id == p.core_id;
+        let sibling = !this && smp && c.cluster.is_some() && (c.id as usize) < sched::core_count();
+        let sibling_khz = if sibling { measure_on(c.id as usize).map(|hz| hz / 1000) } else { None };
         let nominal = if c.mhz == 0 {
             cell(format_args!("-"))
         } else {
@@ -153,9 +211,14 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
         // shrug for a core that may be answering queries right now. An
         // answering peer measures its own clock and reports it, so the
         // measured column fills for every core that can be asked.
-        let probe = if this { None } else { peer_probe(c.id) };
+        let probe = if this || sibling { None } else { peer_probe(c.id) };
         let state = if this {
             "running ThyraOS"
+        } else if sibling {
+            match sibling_khz {
+                Some(_) => "scheduling for this kernel",
+                None => "in this image, not scheduling",
+            }
         } else {
             match probe {
                 Some(PeerState::Answering { .. }) => "online (answered probe)",
@@ -165,6 +228,8 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
         };
         let mkhz = if this {
             measured_khz
+        } else if sibling {
+            sibling_khz.unwrap_or(0)
         } else {
             match probe {
                 Some(PeerState::Answering { measured_hz }) => measured_hz / 1000,
