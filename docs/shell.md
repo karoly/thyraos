@@ -93,5 +93,7 @@ core with cluster, load, and thread table.
 Board-specific commands prove drivers on silicon: the DISCO's
 (`temp`, `i2cscan`, `pwm`, `dac`, `date`, `wdg`, `resetcause`, `hsem`,
 `sdinfo`, `sdread`, `flashid`, `dmatest`, `crc`, `mkfs`), the XMC's
-(`temp`, `now`, `crc`, `sdinfo`, `sddiag`), and the LED/button
-commands shared by every board that declares devices (`led`, `button`).
+(`temp`, `now`, `crc`, `sddiag`), and the LED/button commands shared
+by every board that declares devices (`led`, `button`). What a device
+*is doing* is not among them on the XMC: that is `cat /dev/<name>`,
+per ADR 0003.

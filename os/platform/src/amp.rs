@@ -90,7 +90,9 @@ pub fn probe_peer(_core: u8) -> Option<thyra_shell::PeerState> {
 
 /// Remote shell server: a full shell session on the peer core, fed by the
 /// keystroke tunnel; its output rides the log ring home. Cluster 1 exists
-/// only on AMP parts, so single-kernel boards simply never spawn it.
+/// only on AMP parts, so single-kernel boards simply never spawn it: the
+/// `peer-kernel` feature keeps its 8 KiB stack out of their images too.
+#[cfg(feature = "peer-kernel")]
 #[task(name = "rshell", prio = 2, stack = 8192, on = cluster(1))]
 fn rshell_main(_: usize) {
     fn read_key() -> u8 {
@@ -425,7 +427,9 @@ fn ps_all() {
 // `kill cN`; `core` is board policy and lives in the bench) further down.
 
 /// Serves control requests on the peer core. Exits immediately on
-/// single-kernel systems, freeing its slot.
+/// single-kernel systems, where the `peer-kernel` feature also keeps
+/// its 6 KiB stack out of the image.
+#[cfg(feature = "peer-kernel")]
 #[task(name = "ctl", prio = 3, stack = 6144, on = worker_placement())]
 fn ctl_main(_: usize) {
     use crate::comm::*;
@@ -478,6 +482,7 @@ fn ctl_main(_: usize) {
 /// Receive a name chunk plus payload chunks and hand them to this
 /// kernel's app loader: the disk-loading path with the bytes arriving
 /// over shared memory instead of FAT.
+#[cfg(feature = "peer-kernel")]
 fn ctl_spawn(ctld: &'static crate::comm::CtlDataChan) -> crate::comm::CtlReply {
     use crate::comm::*;
     let fail = CtlReply { op: OP_SPAWN, status: ST_ERR, value: 0 };

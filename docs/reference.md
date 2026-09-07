@@ -201,7 +201,7 @@ the same word does a different thing on a different board.
 | `echo` | any shell | Prints its arguments. |
 | `eth` | `--example shell` with a bench that has Ethernet | Reads the Ethernet physical layer chip over its management interface, and reports its identity, its link state and the negotiated mode. |
 | `exit` | any shell | Closes the shell session. The next byte on the console opens a new one. |
-| `flashid` | XMC4700, Thingy:53, and `--example shell` | Reads the identity of the on board flash memory and prints the manufacturer and device it names. |
+| `flashid` | Thingy:53, and `--example shell` on the DISCO | Reads the identity of the on board flash memory and prints the manufacturer and device it names. On the XMC4700 this is `cat /dev/flash0`. |
 | `fsum` | the platform crate | Prints a checksum of a file, which is how a copy is checked against its original. |
 | `gui` | `--example shell` with `stm32h7-bench` | Draws the widget set on the panel and follows the touchscreen until the on screen exit is pressed. |
 | `heartbeat` | any shell | Turns a periodic liveness message on or off. |
@@ -233,7 +233,7 @@ the same word does a different thing on a different board.
 | `reboot` | any shell | Resets the part through the board's reset hook. On a secondary core of a multiple kernel board it restarts only that core's image. |
 | `resetcause` | `--example shell` with `stm32h7-bench` | Prints why the part last reset, and clears the recorded cause when asked. |
 | `sddiag` | XMC4700, DISCO | Exercises the card or the embedded storage under load, reporting progress. The XMC4700 form soaks a number of blocks; the DISCO form runs staged read diagnostics at a chosen clock. |
-| `sdinfo` | XMC4700, DISCO | Identifies the storage device: the card in the slot on the XMC4700, the embedded device on the DISCO. |
+| `sdinfo` | DISCO | Identifies the embedded storage device. On the XMC4700 the card in the slot is `cat /dev/sd0`. |
 | `sdram` | `--example shell` with `stm32h7-bench` | Brings up the external memory controller and tests the memory behind it with a pattern. |
 | `sdread` | DISCO | Prints the first 64 bytes of a block, by block number. |
 | `smp` | Pico-Pi | Reports the second application core: its hardware identity, its scheduler index and the interrupts each core has taken. `smp start` releases it by hand if it is not already running, and `smp spin` starts two unpinned busy threads and reports which cores the scheduler placed them on. |

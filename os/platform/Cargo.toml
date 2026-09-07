@@ -38,3 +38,16 @@ eth-imx7 = ["dep:thyra-net", "dep:thyra-drivers", "dep:board-current"]
 
 # The IP stack over a BCM43xx WiFi module the image attaches at boot.
 wifi-bcm43xx = ["dep:thyra-net", "dep:thyra-drivers"]
+
+# This image runs the peer-core services alongside a second kernel (the
+# pico's A7 and M4). Two of them only ever run on such a board: the
+# remote shell server, whose placement is a cluster that single-kernel
+# parts do not have, and the control server, which returns immediately
+# when there are no peer channels. Their task stacks are statics, so on
+# a single-kernel board they cost 14 KiB of RAM to do nothing, which is
+# a quarter of what the XMC4700 has left after its buffers. A board
+# that wants them asks by name.
+#
+# The DISCO has a second kernel too but links none of this module, so
+# it neither needs the feature nor loses anything without it.
+peer-kernel = []

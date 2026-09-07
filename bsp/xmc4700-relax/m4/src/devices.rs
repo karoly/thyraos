@@ -5,9 +5,10 @@
 //! examples), which is what lets a bare application build have a
 //! usable `/dev`, `/mnt`, and disk-loaded programs.
 //!
-//! [`register`] is called from the platform's `platform_tasks`. The
-//! storage-diagnostic commands (`sdinfo`, `sddiag`, `flashid`) live
-//! here too and go through the registry's own handles.
+//! [`register`] is called from the platform's `platform_tasks`. What
+//! each device is doing is read with `cat /dev/<name>`, through the
+//! `status` hooks below; `sddiag` stays a command because it is a
+//! soak that hammers the card, not a reading. See ADR 0003.
 
 use board_current as board;
 use thyra_drivers::sd::{CardError, SdCard};
@@ -49,7 +50,7 @@ static SD_DEVICE: dev::Device = dev::Device {
     block: Some(&SD),
     flash: None,
     reserved: 0,
-    status: None,
+    status: Some(sd_status),
 };
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
@@ -61,17 +62,20 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     status: None,
 };
 
-thyra_cmd::command!("sdinfo", "identify the card in the microSD slot", |_| {
+/// The card that is actually in the slot, which is the one thing about
+/// this device that no `info` line can know: an empty slot and a card
+/// that will not identify read the same from outside.
+fn sd_status() {
     match SD.with(|c| Ok((c.name(), c.capacity_blocks(), c.block_addressed()))) {
-        Err(_) => kprintln!("sd: no card answered (slot empty?)"),
+        Err(_) => kprintln!("  no card answered (slot empty?)"),
         Ok((name, cap, ccs)) => kprintln!(
-            "sd: '{}' {} MiB ({}, 24 MHz, 1-bit)",
+            "  '{}' {} MiB ({}, 24 MHz, 1-bit)",
             core::str::from_utf8(&name).unwrap_or("?????").trim(),
             cap / 2048,
             if ccs { "SDHC/SDXC" } else { "SDSC" },
         ),
     }
-});
+}
 
 thyra_cmd::command!("sddiag", "sddiag [blocks]: bulk-read soak with progress", |args| {
     let count: u32 = args.trim().parse().unwrap_or(1024);
@@ -139,26 +143,29 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     block: Some(&FLASH),
     flash: Some(&FLASH),
     reserved: 0,
-    status: None,
+    status: Some(flash_status),
 };
 
-thyra_cmd::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {
+/// The identity the part itself answers with. The `info` line says
+/// what this board is supposed to have; this says what replied, and
+/// the two disagreeing is the whole point of asking.
+fn flash_status() {
     let r = FLASH.with(|f| {
         let id = f.nor().jedec_id();
         kprintln!(
-            "jedec {:02x} {:02x} {:02x}: {} KiB{}",
+            "  jedec {:02x} {:02x} {:02x}: {} KiB{}",
             id[0],
             id[1],
             id[2],
             (1usize << id[2]) / 1024,
-            if id == [0x20, 0xBA, 0x16] { " (Micron N25Q032A): PASS" } else { "" },
+            if id == [0x20, 0xBA, 0x16] { " (Micron N25Q032A)" } else { "" },
         );
         Ok(())
     });
     if r.is_err() {
-        kprintln!("qspi: no response (bus floats)");
+        kprintln!("  no response (the bus floats)");
     }
-});
+}
 
 /// Put this board's devices in the registry. Called once from the
 /// platform's `platform_tasks`, in every image.
