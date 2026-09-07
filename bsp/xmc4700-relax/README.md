@@ -129,8 +129,10 @@ changes.
     dual/quad switch); plain SPI wants the index meaningless.
 - **Drivers**: USIC-UART, USIC-SPI, GPIO, SCU, CCU4 (µs timebase),
   FCE (CRC-32), DTS (die temperature), SDMMC (microSD), ETH (RMII
-  ethernet), RTC (free-running calendar), SPI-NOR (shared `spinor`). Shell bench: `now`, `crc`,
-  `temp`, `sdinfo`, `sddiag`, `flashid`, plus the net commands above.
+  ethernet), RTC (calendar), SPI-NOR (shared `spinor`). Shell bench:
+  `crc`, `sddiag`, `date`, plus the net commands above. The rest of
+  what those commands used to report is `cat /dev/<name>`: `sdinfo`,
+  `flashid`, `temp` and `now` are gone (ADR 0003).
   - CCU4 needs **two** gates: the peripheral gate (CGATCLR0) *and* the
     CCU clock domain (`SCU_CLK.CLKSET.CCUCEN`); without the latter every
     register reads 0. Its slices also need the module prescaler started
