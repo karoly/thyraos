@@ -129,7 +129,7 @@ changes.
     dual/quad switch); plain SPI wants the index meaningless.
 - **Drivers**: USIC-UART, USIC-SPI, GPIO, SCU, CCU4 (µs timebase),
   FCE (CRC-32), DTS (die temperature), SDMMC (microSD), ETH (RMII
-  ethernet), SPI-NOR (shared `spinor`). Shell bench: `now`, `crc`,
+  ethernet), RTC (free-running calendar), SPI-NOR (shared `spinor`). Shell bench: `now`, `crc`,
   `temp`, `sdinfo`, `sddiag`, `flashid`, plus the net commands above.
   - CCU4 needs **two** gates: the peripheral gate (CGATCLR0) *and* the
     CCU clock domain (`SCU_CLK.CLKSET.CCUCEN`); without the latter every
@@ -141,8 +141,35 @@ changes.
   - DTS conversion is `T[°C] = (RESULT − 605) / 2.05` (datasheet V1.1
     §3.2.5), valid with `DTSCON.BGTRIM = 8`, `REFTRIM = 4`, which the
     driver programs. ±1 °C linearity, ±6 °C offset.
-  Planned: ERU (pin interrupts, replacing the polled button), VADC,
-  GPDMA, CAN.
+  - **RTC** reads but cannot be set, and the second half is a hardware
+    fact rather than a missing feature. The calendar lives in the
+    hibernate domain, runs off the 32.768 kHz crystal, and survives
+    resets and reflashes, so `cat /dev/rtc0` reports how long it is
+    since the last cold start. Writes to `TIM1` (year, month) retire
+    normally; writes to **`TIM0`** (hours, minutes, seconds and the day
+    of the month) are never retired by the domain. `MIRRSTS` keeps its
+    TIM0 bit set indefinitely and every later update queues behind it,
+    which freezes the calendar as the CPU sees it while the counter
+    underneath keeps time; a reset clears the view. Tried on silicon
+    with the counter running (Infineon's own `XMC_RTC_SetTime`
+    sequence), with the counter stopped and verified frozen first, with
+    the hibernate domain freshly out of reset and the counter never
+    enabled, and with the counter enabled after staging the write.
+    `CTR`, `HDCR` and `OSCULCTRL` writes retire in all of those, so the
+    mirror interface is healthy and this is specific to TIM0. Settling
+    it needs the RM's RTC chapter at register level.
+  - `cpuclk::calibrate` **busy-polls the RTC seconds**, so anything that
+    stops the RTC while it runs starves it and the console goes silent
+    (hit while probing the above). Stopping the counter is only safe
+    once calibration has printed its result.
+
+  Planned: VADC, GPDMA, CAN, CCU8/PWM, WDT. **Not** ERU-for-buttons:
+  the plan that used to sit here assumed the buttons could raise pin
+  interrupts, and they cannot. `BUTTON1` and `BUTTON2` are on P15.13
+  and P15.12, and no P14 or P15 pin appears anywhere in the ERU input
+  map (checked against Infineon's `xmc4_eru_map.h`), because those are
+  the analog ports. ERU is still worth having for the digital ports;
+  it just cannot replace the polled button on this board.
 - **Devices** (all hardware-verified, named by silkscreen label):
   `LED1` = P5.9, `LED2` = P5.8, `BUTTON1` = P15.13, `BUTTON2` = P15.12
   (buttons active low). Check them with `led` / `button` in the shell.

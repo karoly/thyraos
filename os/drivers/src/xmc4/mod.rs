@@ -15,6 +15,7 @@ pub mod eth;
 pub mod fce;
 pub mod gpio;
 pub mod pins;
+pub mod rtc;
 pub mod scu;
 pub mod sdmmc;
 pub mod usic_spi;

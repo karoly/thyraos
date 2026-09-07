@@ -117,7 +117,11 @@ mod glue {
         eth::Eth::up(&board::ETH_SRAM, mac, speed100, full_duplex)
     }
 
-    /// No settable RTC wired on this board yet.
+    /// The XMC has a calendar and it runs, but nothing here can set
+    /// it: a write to the register holding the time is never retired by
+    /// the hibernate domain. `thyra_drivers::xmc4::rtc::set_hms` has
+    /// the evidence. `ntp` still reports the network time; it just
+    /// cannot store it on this board.
     pub fn rtc_set(_y: u16, _mo: u8, _d: u8, _h: u8, _mi: u8, _s: u8) -> Option<bool> {
         None
     }

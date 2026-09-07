@@ -167,10 +167,49 @@ fn flash_status() {
     }
 }
 
+// ---- the calendar (RTC, in the hibernate domain) ----------------------------
+// A system reset does not touch the hibernate domain, so this keeps
+// counting across resets and reflashes. `cat /dev/rtc0` says so: a
+// board that has been told the time once reports it still ticking
+// after the next flash, which is the whole proof that the domain
+// survives.
+
+/// The calendar, read with `cat /dev/rtc0`. There is no verb to set it:
+/// see `xmc4::rtc::set_hms` for why the part will not take one.
+fn rtc_status() {
+    use thyra_drivers::xmc4::rtc;
+    let Some((source, kept)) = rtc::init() else {
+        return kprintln!("  the hibernate domain does not answer");
+    };
+    let (h, mi, s, y, mo, d) = rtc::now();
+    kprintln!("  {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} (counting from the last cold start)");
+    kprintln!(
+        "  {}, {}",
+        match source {
+            rtc::Source::Osi => "internal 32.768 kHz oscillator, about 1 % off",
+            rtc::Source::Ulp => "32.768 kHz crystal",
+        },
+        if kept { "kept running across the last reset" } else { "started this boot" },
+    );
+    if rtc::view_frozen() {
+        kprintln!("  the reading above is FROZEN (a pending TIM0 mirror write); reset clears it");
+    }
+}
+
+static RTC_DEVICE: dev::Device = dev::Device {
+    name: "rtc0",
+    class: dev::Class::Other("rtc"),
+    info: "calendar in the hibernate domain, free-running (survives reset; cannot be set)",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(rtc_status),
+};
+
 /// Put this board's devices in the registry. Called once from the
 /// platform's `platform_tasks`, in every image.
 pub fn register() {
-    for d in [&SD_DEVICE, &QFLASH_DEVICE, &CONSOLE_DEVICE] {
+    for d in [&SD_DEVICE, &QFLASH_DEVICE, &CONSOLE_DEVICE, &RTC_DEVICE] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);
         }
