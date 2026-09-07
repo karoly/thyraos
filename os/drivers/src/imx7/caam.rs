@@ -14,36 +14,26 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
+/// Security configuration, at the base of the block rather than in the
+/// entropy source's own registers, which is part of why it went unnoticed.
+const SCFGR: usize = 0x00c;
+/// Take the generator out of deterministic mode.
+const SCFGR_RNGSH0: u32 = 1 << 9;
+/// Random differential power analysis resistance.
+const SCFGR_RANDDPAR: u32 = 1 << 8;
+
 // Offsets from the CAAM base to the RNG (rng4tst) registers.
 const RTMCTL: usize = 0x600; // misc control
-const RTSDCTL: usize = 0x610; // seed control (entropy delay, sample size)
-const RTFRQMIN: usize = 0x618; // frequency-count minimum limit
-const RTFRQMAX: usize = 0x61c; // frequency-count maximum limit
 const RDSTA: usize = 0x6c0; // DRNG status (instantiation state)
 const RTENT0: usize = 0x640; // first of 16 entropy registers
 const RTENT_COUNT: usize = 16;
 
 // RTMCTL bits.
-const RTMCTL_SAMP_MASK: u32 = 0b11; // how the oscillator is sampled
-/// Raw samples into both the entropy shifter and the statistical
-/// checker. This is the part's own reset default, and what the
-/// reference driver selects; the alternative de-biases the stream
-/// before the checker sees it, which needs about four times as many
-/// raw samples and moves every count out of the range the checker's
-/// default limits describe.
-const RTMCTL_SAMP_RAW: u32 = 0b01;
 const RTMCTL_ACC: u32 = 1 << 5; // allow reading the entropy registers
+const RTMCTL_RST_DEF: u32 = 1 << 6; // restore defaults, self-clearing
 const RTMCTL_ENT_VAL: u32 = 1 << 10; // a fresh entropy block is ready
 const RTMCTL_PRGM: u32 = 1 << 16; // 1 = program mode, 0 = run mode
 
-/// Entropy delay: the TRNG samples the oscillator this many cycles
-/// apart. The reference driver starts here and doubles on failure.
-const ENT_DELAY: u32 = 3200;
-/// The reference driver's ceiling; past this the part is not going to
-/// produce entropy that satisfies its own checker.
-const ENT_DELAY_MAX: u32 = 12800;
-/// Samples taken per entropy generation.
-const SAMP_SIZE: u32 = 512;
 
 /// How long boot is willing to wait for each attempt. Every register
 /// read here crosses to a peripheral mapped Device, so these are much
@@ -75,58 +65,36 @@ impl CaamRng {
         unsafe { write_volatile((self.base + off) as *mut u32, v) }
     }
 
-    /// Configure and start the TRNG so it produces validated entropy.
+    /// Bring the entropy source up so that it produces validated blocks.
     ///
-    /// The statistical checks fail at the reference manual's default
-    /// entropy delay on many i.MX parts, and the remedy is the same one
-    /// the reference driver uses: try again with the oscillator sampled
-    /// further apart. `true` once a block validates.
+    /// Two bits in the security configuration register are the whole of
+    /// it, and they are not in the entropy source's own registers,
+    /// which is part of why they went unnoticed for so long: taking the
+    /// generator out of deterministic mode, and enabling the
+    /// differential power analysis resistance. Without them this part
+    /// counts its oscillator, collects its samples, passes all seven of
+    /// its statistical checks and then never declares a block valid.
+    /// With them a block validates immediately.
+    ///
+    /// Nothing else needs configuring. The entropy delay, the sample
+    /// size, the frequency limits and the sampling mode are all correct
+    /// at the part's own defaults, and a long detour was spent tuning
+    /// each of them in turn against a fault that was none of them.
+    /// `RST_DEF` puts them back and this leaves them alone.
     pub fn init(&self) -> bool {
-        let mut ent_delay = ENT_DELAY;
-        while ent_delay <= ENT_DELAY_MAX {
-            self.configure(ent_delay);
-            if self.probe_for(BOOT_SPINS) & RTMCTL_ENT_VAL != 0 {
-                return true;
-            }
-            ent_delay *= 2;
-        }
-        false
-    }
-
-    /// Program the TRNG with an entropy delay and start it.
-    ///
-    /// The frequency limits are derived from the delay rather than
-    /// fixed, because the count they bound is a count of oscillator
-    /// edges within one delay: a quarter of it and sixteen times it are
-    /// what the reference driver uses, and they scale with the delay by
-    /// construction.
-    ///
-    /// Every write to the control register preserves the bits it is not
-    /// setting. Writing it whole is how this went wrong before: it
-    /// silently reset the oscillator divider and the sampling mode to
-    /// zero, and zero is not this part's default for either.
-    pub fn configure(&self, ent_delay: u32) {
-        // Program mode. The access bit goes on here because the source
-        // is being written to, and comes off again below.
-        //
-        // The limits are deliberately left alone. Restoring them to
-        // their defaults looks harmless and was tried: the bit that
-        // does it resets more of the source than its name suggests, and
-        // the reference driver does not touch it in this sequence.
-        self.rmw(RTMCTL, RTMCTL_PRGM | RTMCTL_ACC, 0);
-        self.w(RTFRQMIN, ent_delay >> 2);
-        self.w(RTFRQMAX, ent_delay << 4);
-        self.w(RTSDCTL, (ent_delay << 16) | SAMP_SIZE);
-        self.rmw(RTMCTL, RTMCTL_SAMP_RAW, RTMCTL_SAMP_MASK);
-        // Run mode, and hand the entropy source back to the hardware.
-        //
-        // Clearing the access bit is the point. It means "software is
-        // reading the entropy registers", and while it is set the
-        // generator cannot draw from the source: asking it to
-        // instantiate in that state is answered with a hardware error
-        // from the generator itself, at the offending descriptor's
-        // index. That is precisely what this board reported.
-        self.rmw(RTMCTL, 0, RTMCTL_PRGM | RTMCTL_ACC);
+        self.rmw(RTMCTL, RTMCTL_PRGM, 0);
+        self.rmw(RTMCTL, RTMCTL_RST_DEF, 0);
+        // Pulsing access forces the source to start a fresh block
+        // rather than carry on with whatever state it was left in.
+        self.rmw(RTMCTL, RTMCTL_ACC, 0);
+        self.rmw(RTMCTL, 0, RTMCTL_ACC);
+        self.rmw(SCFGR, SCFGR_RNGSH0 | SCFGR_RANDDPAR, 0);
+        self.rmw(RTMCTL, 0, RTMCTL_PRGM);
+        // Claim the entropy registers and wait for the first block, so
+        // that success here means a block actually validated rather
+        // than that the writes were accepted.
+        self.rmw(RTMCTL, RTMCTL_ACC, 0);
+        self.probe_for(BOOT_SPINS) & RTMCTL_ENT_VAL != 0
     }
 
     /// Read, modify, write. `set` wins over `clear`.
@@ -435,34 +403,27 @@ impl JobRing {
     /// reference driver starts at the manual's default and doubles.
     pub fn rng_instantiate(&self, trng: &CaamRng) -> Result<(), Status> {
         self.init().map_err(Status::Ring)?;
-        let mut ent_delay = ENT_DELAY;
+        if !trng.init() {
+            return Err(Status::Ring("the entropy source produced no valid block"));
+        }
+        // With and then without prediction resistance. Asking for it
+        // makes the generator reseed from the entropy source rather
+        // than run on from what it holds, so it is worth asking for;
+        // a part that cannot do it is entitled to refuse.
         let mut last = 0;
-        while ent_delay <= ENT_DELAY_MAX {
-            trng.configure(ent_delay);
-            // With and then without prediction resistance. Asking for it
-            // makes the generator reseed from the entropy source rather
-            // than run on from what it has, which is what anyone wants;
-            // but a part that cannot do it is entitled to refuse, and
-            // the reference driver only asks where the part advertises
-            // support. Rather than read that advertisement and trust it,
-            // ask for the better one and accept the other.
-            for pr in [OP_ALG_PR_ON, 0] {
-                let desc = [
-                    CMD_DESC_HDR | HDR_ONE | 2,
-                    CMD_OPERATION
-                        | OP_TYPE_CLASS1_ALG
-                        | OP_ALG_ALGSEL_RNG
-                        | OP_ALG_AS_INIT
-                        | pr,
-                ];
-                match self.run(&desc).map_err(Status::Ring)? {
-                    0 => return Ok(()),
-                    s => last = s,
-                }
+        for pr in [OP_ALG_PR_ON, 0] {
+            let desc = [
+                CMD_DESC_HDR | HDR_ONE | 2,
+                CMD_OPERATION
+                    | OP_TYPE_CLASS1_ALG
+                    | OP_ALG_ALGSEL_RNG
+                    | OP_ALG_AS_INIT
+                    | pr,
+            ];
+            match self.run(&desc).map_err(Status::Ring)? {
+                0 => return Ok(()),
+                s => last = s,
             }
-            // Both refused. The remaining remedy in the reference
-            // driver is to sample the oscillator further apart.
-            ent_delay *= 2;
         }
         Err(Status::Job(last))
     }

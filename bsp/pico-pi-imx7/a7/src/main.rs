@@ -49,13 +49,10 @@ fn platform_tasks() {
     m4_stop();
     M4_RING.reset(thyra_arch_armv7a::dcache_clean);
 
-    // Instantiate the crypto engine's generator once, so entropy is
-    // ready when WiFi needs a nonce (and for the `caam` command). The
-    // entropy source feeds it and is configured as part of this; the
-    // source's own registers never produce a validated block on this
-    // part, which is why the engine is asked instead of read.
-    if let Err(e) = CAAM_JR.rng_instantiate(&CAAM) {
-        thyra_kernel::kprintln!("caam: {e} (a nonce will use the fallback)");
+    // Bring the entropy source up once, so hardware randomness is ready
+    // when WiFi needs a nonce (and for the `caam` command).
+    if !CAAM.init() {
+        thyra_kernel::kprintln!("caam: no entropy (a nonce will use the fallback)");
     }
 
     // The IP stack runs on the WiFi module once it is joined.
@@ -310,38 +307,35 @@ thyra_cmd::command!("pmic", "pmic: the PFUZE3000's rails", |_| {
 });
 
 thyra_cmd::command!("caam", "caam: hardware entropy from the crypto engine", |_| {
-    // Instantiate again in case it did not take at boot, then draw
-    // twice and confirm the draws differ. Two identical draws would
-    // mean a generator that is running but not reseeding, which is
-    // worse than one that refuses, because it looks like it works.
-    let (count, version) = thyra_drivers::imx7::caam::JobRing::rng_inventory(board::CAAM.base);
-    thyra_kernel::kprintln!("caam: the engine reports {count} generator(s), version {version}");
-    if let Err(e) = CAAM_JR.rng_instantiate(&CAAM) {
+    if !CAAM.init() {
         return thyra_kernel::kprintln!(
-            "caam: {e} (rtmctl {:#010x}, rdsta {:#010x})",
+            "caam: the entropy source produced no valid block (rtmctl {:#010x})",
             CAAM.rtmctl(),
-            CAAM.rdsta(),
         );
     }
-    thyra_kernel::kprintln!(
-        "caam: generator instantiated, rdsta {:#010x}",
-        CAAM.rdsta()
-    );
+    // Two draws, because a source that is running but not regenerating
+    // is worse than one that refuses: it looks exactly like it works.
     let mut a = [0u8; 16];
     let mut b = [0u8; 16];
-    match (CAAM_JR.rng_fill(&mut a), CAAM_JR.rng_fill(&mut b)) {
-        (Ok(()), Ok(())) => {
-            thyra_kernel::kprintln!("caam: draw1 {:02x?}", a);
-            thyra_kernel::kprintln!("caam: draw2 {:02x?}", b);
-            if a == b {
-                thyra_kernel::kprintln!("caam: WARNING two draws identical");
-            } else {
-                thyra_kernel::kprintln!("caam: OK (hardware entropy, draws differ)");
-            }
-        }
-        (Err(e), _) | (_, Err(e)) => thyra_kernel::kprintln!("caam: {e}"),
+    if !CAAM.fill(&mut a) || !CAAM.fill(&mut b) {
+        return thyra_kernel::kprintln!("caam: a draw did not complete");
     }
+    thyra_kernel::kprintln!("caam: draw1 {:02x?}", a);
+    thyra_kernel::kprintln!("caam: draw2 {:02x?}", b);
+    if a == b {
+        return thyra_kernel::kprintln!("caam: WARNING two draws identical");
+    }
+    thyra_kernel::kprintln!("caam: OK (hardware entropy, draws differ)");
 });
+
+// The deterministic generator behind this source is a better thing to
+// draw from when it works, being a standardised construction rather
+// than raw samples. It does not work here: asked to instantiate through
+// a job ring it either refuses or does not finish, and the attempt
+// leaves the entropy source unable to produce until it is brought up
+// again. So it is not on the path to hardware randomness, and nothing
+// calls it. The ring driver itself is sound and submits jobs that
+// complete, which is what the engine's other uses will need.
 
 static M4_IMAGE: &[u8] = include_bytes!(env!("THYRA_M4_IMAGE"));
 
@@ -1096,17 +1090,6 @@ fn wifi_join(rest: &str) {
         thyra_kernel::kprintln!("wifi: {e}");
     }
 }
-
-/// The crypto engine's first job ring, and the memory it works out of.
-///
-/// SAFETY: both come from this board's device tree, and nothing else
-/// uses either.
-static CAAM_JR: thyra_drivers::imx7::caam::JobRing = unsafe {
-    thyra_drivers::imx7::caam::JobRing::new(
-        thyra_drivers::imx7::caam::job_ring_base(board::CAAM.base, 0),
-        board::CAAM_DMA.base,
-    )
-};
 
 /// The CAAM TRNG, the board's hardware entropy source.
 static CAAM: thyra_drivers::imx7::caam::CaamRng =
