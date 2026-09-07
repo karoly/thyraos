@@ -23,7 +23,7 @@ banner with a system summary.
 Any crate adds commands with no registration list:
 
 ```rust
-thyra_kernel::command!("mycmd", "one-line help", |args| {
+thyra_cmd::command!("mycmd", "one-line help", |args| {
     kprintln!("got: {args}");
 });
 ```
@@ -31,13 +31,16 @@ thyra_kernel::command!("mycmd", "one-line help", |args| {
 The macro places an entry in the `.thyra_commands` linker section; the
 shell walks the section. `help` lists everything present in the image.
 
-## Built-ins (kernel)
+Every command, and the condition under which it is present, is listed
+in [reference.md](reference.md).
+
+## Built-ins (the shell crate)
 
 | command | does |
 | --- | --- |
 | `help` | list every command in this image |
 | `ps` / `stacks` | thread table (every reachable core on AMP boards) / per-thread stack high-water marks |
-| `uptime`, `ticks` | time since boot |
+| `uptime` | time since boot, in seconds and in ticks |
 | `lscore` / `lsmem` | cores (with **measured** clock, peers probed live) / memory map |
 | `kill [cN] <id>` | terminate a thread, on this core or a peer (ids from `ps`; idle is protected) |
 | `reboot` | reset via the platform hook (on an AMP secondary: restart just that core's image) |

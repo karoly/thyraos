@@ -13,8 +13,9 @@
 //! });
 //! ```
 //!
-//! Builtins: help, echo, uptime, ps (this core), free, kill, heartbeat,
-//! overflow (stack-guard recovery test).
+//! Builtins: help, echo, uptime, ps, stacks, lscore, lsmem, kill,
+//! heartbeat, reboot and exit. `help` is the authority for a given
+//! build, since a command exists exactly when its crate is linked.
 
 use thyra_cmd::{command, registry};
 use thyra_kernel::hook::AtomicHook;

@@ -14,6 +14,7 @@ ARMv8-A and RISC-V, on six boards and two emulators.
 | bring up a new board | [os.md](os.md#which-board-is-used-and-adding-a-new-one), then `bsp/README.md` |
 | write a program that loads at run time | [apps.md](apps.md) |
 | drive the board from its console | [shell.md](shell.md) |
+| look up a build feature or a command | [reference.md](reference.md) |
 | know what is tested and how fast it is | [testing.md](testing.md) |
 | avoid known hardware traps | [tips.md](tips.md) |
 
