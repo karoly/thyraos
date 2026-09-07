@@ -339,12 +339,33 @@ impl<'a, H: SdHost> Backplane<'a, H> {
         self.write_bulk(nv_addr, nvram, scratch)
             .map_err(|e| stage("nvram download", e))?;
 
-        // Spot-check both ends before releasing the CPU on them.
-        let mut probe = [0u8; 8];
-        self.read_bulk(RAMBASE, &mut probe)?;
-        if probe != fw[..8] {
+        // Read the whole image back and compare it, rather than the
+        // first eight bytes. Eight bytes prove the transfer started;
+        // they say nothing about half a megabyte of it, and a firmware
+        // that is downloaded intact but does not run is a different
+        // fault from one that arrives corrupted.
+        let mut bad = 0usize;
+        let mut first_bad = None;
+        for (i, want) in fw.chunks(256).enumerate() {
+            let off = i * 256;
+            let got = &mut scratch[..want.len()];
+            self.read_bulk(RAMBASE + off as u32, got)?;
+            if got != want {
+                bad += 1;
+                if first_bad.is_none() {
+                    let at = want.iter().zip(got.iter()).position(|(a, b)| a != b).unwrap_or(0);
+                    first_bad = Some((off + at, want[at], got[at]));
+                }
+            }
+        }
+        if let Some((off, want, got)) = first_bad {
+            thyra_kernel::kprintln!(
+                "wifi: firmware read-back differs in {bad} of {} chunks, first at {off:#x}: wrote {want:#04x}, read {got:#04x}",
+                fw.len().div_ceil(256),
+            );
             return Err(SdioError::Host(thyra_hal::BusError::Bus));
         }
+        thyra_kernel::kprintln!("wifi: firmware read-back matches all {} bytes", fw.len());
 
         // Clear the SDIO device core's interrupt status, park the
         // reset vector (the firmware's first word) at address 0, and
@@ -363,6 +384,10 @@ impl<'a, H: SdHost> Backplane<'a, H> {
     /// return `console_addr` out of it.
     pub fn console_addr(&self) -> Result<u32, SdioError> {
         let shared_ptr = self.read32(RAMBASE + RAMSIZE - 4)?;
+        // The firmware replaces the NVRAM length token here when it
+        // boots, so this word is the difference between a running
+        // firmware and a silent one.
+        thyra_kernel::kprintln!("wifi: shared area pointer {shared_ptr:#010x}");
         if shared_ptr == 0 || shared_ptr & 3 != 0 || shared_ptr < RAMBASE || shared_ptr >= RAMBASE + RAMSIZE {
             return Err(SdioError::NotReady);
         }
@@ -378,6 +403,11 @@ impl<'a, H: SdHost> Backplane<'a, H> {
         let mut log = [0u8; 12];
         self.read_bulk(console + 8, &mut log)?;
         let buf = u32::from_le_bytes(log[0..4].try_into().unwrap());
+        thyra_kernel::kprintln!(
+            "wifi: console at {console:#010x}, ring buf {buf:#010x} size {} idx {}",
+            u32::from_le_bytes(log[4..8].try_into().unwrap()),
+            u32::from_le_bytes(log[8..12].try_into().unwrap()),
+        );
         let size = u32::from_le_bytes(log[4..8].try_into().unwrap());
         let idx = u32::from_le_bytes(log[8..12].try_into().unwrap());
         if buf == 0 || size == 0 || size > 0x1_0000 || idx > size {
