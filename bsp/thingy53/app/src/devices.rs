@@ -44,6 +44,7 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     block: Some(&FLASH),
     flash: Some(&FLASH),
     reserved: 0,
+    status: None,
 };
 
 static CONSOLE_DEVICE: dev::Device = dev::Device {
@@ -53,6 +54,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     block: None,
     flash: None,
     reserved: 0,
+    status: None,
 };
 
 thyra_cmd::command!("flashid", "JEDEC id of the on-board NOR flash", |_| {

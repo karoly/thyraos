@@ -49,6 +49,7 @@ static SD_DEVICE: dev::Device = dev::Device {
     block: Some(&SD),
     flash: None,
     reserved: 0,
+    status: None,
 };
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
@@ -57,6 +58,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     block: None,
     flash: None,
     reserved: 0,
+    status: None,
 };
 
 thyra_cmd::command!("sdinfo", "identify the card in the microSD slot", |_| {
@@ -137,6 +139,7 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     block: Some(&FLASH),
     flash: Some(&FLASH),
     reserved: 0,
+    status: None,
 };
 
 thyra_cmd::command!("flashid", "JEDEC id of the QSPI NOR flash", |_| {

@@ -55,13 +55,13 @@ static DISK1: LazyBlock<RamDev, NoDevice> = LazyBlock::new(up1);
 static ABSENT: LazyBlock<RamDev, NoDevice> = LazyBlock::new(up_none);
 
 static DEV0: dev::Device =
-    dev::Device { name: "ram0", class: dev::Class::Block, info: "RAM disk 0", block: Some(&DISK0), flash: None, reserved: 0 };
+    dev::Device { name: "ram0", class: dev::Class::Block, info: "RAM disk 0", block: Some(&DISK0), flash: None, reserved: 0, status: None };
 static DEV1: dev::Device =
-    dev::Device { name: "ram1", class: dev::Class::Block, info: "RAM disk 1", block: Some(&DISK1), flash: None, reserved: 0 };
+    dev::Device { name: "ram1", class: dev::Class::Block, info: "RAM disk 1", block: Some(&DISK1), flash: None, reserved: 0, status: None };
 static DEV2: dev::Device =
-    dev::Device { name: "ram2", class: dev::Class::Block, info: "never answers", block: Some(&ABSENT), flash: None, reserved: 0 };
+    dev::Device { name: "ram2", class: dev::Class::Block, info: "never answers", block: Some(&ABSENT), flash: None, reserved: 0, status: None };
 static CONSOLE: dev::Device =
-    dev::Device { name: "con", class: dev::Class::Console, info: "not storage", block: None, flash: None, reserved: 0 };
+    dev::Device { name: "con", class: dev::Class::Console, info: "not storage", block: None, flash: None, reserved: 0, status: None };
 
 // A NOR-shaped RAM device: 64 erase blocks of 4 KiB, erase-before-write,
 // registered as both a block and a flash device the way the boards'
@@ -135,6 +135,7 @@ static FLASH0: dev::Device = dev::Device {
     block: Some(&NORDEV),
     flash: Some(&NORDEV),
     reserved: 0,
+    status: None,
 };
 
 static LOCK: Mutex<()> = Mutex::new(());

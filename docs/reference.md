@@ -154,6 +154,26 @@ Four sources between them provide every command:
 4. A board support package provides the commands for its own board, and
    those exist nowhere else.
 
+### A command is a verb, and a device is read with `cat`
+
+Two different questions used to be asked the same way. "What is this
+part doing?" is a reading, and it is interesting for every device;
+"start this, join that, change this clock" is an action. Only the
+second needs a word of its own.
+
+So every device a board brings up appears in `/dev`, whether or not it
+stores bytes, and `cat /dev/<name>` prints what it is followed by what
+it is doing: `cat /dev/eth0` gives the clock gates, the link and the
+negotiated speed, `cat /dev/wlan0` gives the association, `cat
+/dev/rng0` draws twice from the random generator, `cat /dev/pmic0`
+gives the supply rails. The commands that used to do those four things
+on the Pico-Pi (`phy`, `wifi status`, `caam`, `pmic`) are gone. This is
+ADR 0003.
+
+`ls /dev` is therefore the list of what came up, and `ls /dt` stays the
+list of what the hardware description says exists. The two differ
+exactly where a driver failed, which is the useful reading.
+
 The table below gives the condition in the "present when" column. Where
 one name has several implementations, the row describes each, because
 the same word does a different thing on a different board.
@@ -165,8 +185,7 @@ the same word does a different thing on a different board.
 | `app` | `--example shell` | Runs the application that is built into the image, by handing it the binary interface table directly. It proves the table without a loader in the way. |
 | `board` | Pico-Pi with `--board-app` | Prints the board's features and a live status line from the showcase application. |
 | `button` | a bench board with `board-devices` | Reads a button by number or by name, and prints its state. |
-| `caam` | Pico-Pi | Draws twice from the cryptographic accelerator's random number generator and reports whether the draws differ. It prints the generator's control and status words on failure. |
-| `cat` | the platform crate | Prints a file, a device, or a node of the hardware description. |
+| `cat` | the platform crate | Prints a file, a device, or a node of the hardware description. For a device it prints what the device is, and then what it is doing right now: a link's speed, a generator's output, a rail's voltage. |
 | `cd`, `pwd` | the platform crate | Changes the working directory, and prints it. Relative paths and `..` both work. |
 | `colorcycle` | Thingy:53 with `nrf53-bench` | Turns a five second hue sweep on the three colour light on or off. |
 | `connect` | the platform crate | Opens a shell session on the peer core, tunnelled over shared memory. Typing `exit`, or pressing Ctrl-D, closes it and returns to the local shell. |
@@ -207,8 +226,6 @@ the same word does a different thing on a different board.
 | `ntp` | a connectivity feature | Asks a time server for the time and sets the real time clock from it, in coordinated universal time. |
 | `peek`, `poke` | the platform crate | Reads words of memory, and writes one. Neither checks anything: a bad address ends the shell thread. |
 | `pin` | XpressReal T3 | Runs a busy thread pinned to one core, and reports the core the scheduler actually put it on. |
-| `phy` | Pico-Pi | Reports the Ethernet controller's clock gates and management divider, then the identity and link state of the physical layer chip on its management bus. It only reads, so it answers "is this wired the way I think" without disturbing a link that is carrying traffic. |
-| `pmic` | Pico-Pi | Prints the power management chip's supply rails and their voltages. |
 | `prime` | the platform crate | Asks the worker core whether a number is prime, and reports both the time the worker spent and the round trip, which is how the cost of the cross core path is measured. |
 | `ps` | any shell | Prints the thread table with the state, the priority and the core of each thread. On a board with a peer core it asks that core for its table too. |
 | `ptest` | `--example shell` | Runs the kernel primitives against themselves, covering the timers, the events, the ring, the queue, the pool and the notification path. |
@@ -229,7 +246,7 @@ the same word does a different thing on a different board.
 | `touch` | `--example shell` with `stm32h7-bench` | Prints touches from the touchscreen controller for ten seconds. |
 | `uptime` | any shell | Prints the time since boot, in seconds and in ticks. |
 | `wdg` | `--example shell` with `stm32h7-bench` | Sets the independent watchdog's timeout in seconds. The argument `bite` lets it expire, which resets the part, since the watchdog cannot be stopped once started. |
-| `wifi` | Pico-Pi | Scans for networks, joins one with a name and a passphrase, or reports the link state of the wireless module. |
+| `wifi` | Pico-Pi | Brings the wireless module up, scans for networks, and joins one with a name and a passphrase. What the radio is currently doing is `cat /dev/wlan0`. |
 
 ### One command that is not a command
 

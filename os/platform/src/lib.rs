@@ -70,6 +70,13 @@ pub use net::net_up;
 pub use net::net_up_wifi;
 #[cfg(feature = "wifi-bcm43xx")]
 pub use net::attach_wifi;
+// The live state of each link, for the board's `/dev` entries: the
+// links are the platform's, so what they are doing is its answer to
+// give. See ADR 0003.
+#[cfg(feature = "wifi-bcm43xx")]
+pub use net::wlan_status;
+#[cfg(feature = "eth-imx7")]
+pub use net::eth_status;
 
 // ---- device tree (firmware-passed FDT) -------------------------------------
 
@@ -1134,7 +1141,13 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
     let path = resolved.as_str();
     if let Some(name) = path.strip_prefix("/dev/") {
         return match thyra_kernel::dev::by_name(name.trim_end_matches('/')) {
-            Some(d) => kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info),
+            Some(d) => {
+                kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info);
+                // What it is, then what it is doing.
+                if let Some(status) = d.status {
+                    status();
+                }
+            }
             None => kprintln!("cat: no such device"),
         };
     }

@@ -239,6 +239,34 @@ mod wireless {
         *WIFI.lock() = Some(w);
     }
 
+    /// What the radio is doing, printed under `cat /dev/wlan0`. The
+    /// module is asked rather than a cached flag read: a join that
+    /// dropped is exactly the case worth reporting.
+    pub fn status() {
+        let Some(w) = *WIFI.lock() else {
+            return thyra_kernel::kprintln!("  no WiFi module attached to this image");
+        };
+        let s = w.status();
+        thyra_kernel::kprintln!(
+            "  {}",
+            match (s.up, s.joined) {
+                (false, _) => "down (`wifi` brings the interface up)",
+                (true, false) => "up, not joined (`wifi join <ssid> <passphrase>`)",
+                (true, true) => "joined (`net` brings IP up over it)",
+            }
+        );
+        // Only once joined: the module reports its station address as
+        // zeroes until it has associated, and a zeroed MAC printed as
+        // fact reads like a driver that lost it.
+        if s.joined {
+            let m = s.mac;
+            thyra_kernel::kprintln!(
+                "  mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                m[0], m[1], m[2], m[3], m[4], m[5]
+            );
+        }
+    }
+
     /// The link is up once the module has joined and holds keys.
     pub fn up() -> Result<(Dev, [u8; 6]), &'static str> {
         let w = (*WIFI.lock()).ok_or("no WiFi module attached to this image")?;
@@ -298,6 +326,57 @@ mod wired {
         }
         let (speed, full_duplex) = phy::negotiated_gbit(&mut bus, addr);
         eth::Eth::up(board::ENET1.base, &board::ENET_DMA, speed, full_duplex)
+    }
+
+    /// What the socket is doing, printed under `cat /dev/eth0`: the
+    /// clock gates, then the physical layer chip's own answer. Every
+    /// line is read from hardware, because the half that can be wrong
+    /// on its own is the half worth asking.
+    pub fn status() {
+        // SAFETY: reading this board's own clock gates.
+        let (axi, ipg) = unsafe {
+            (
+                ccm::ccgr_is_on(board::CCM.base, CCGR_ENET_AXI),
+                ccm::ccgr_is_on(board::CCM.base, CCGR_ENET1),
+            )
+        };
+        thyra_kernel::kprintln!(
+            "  clock gates: interconnect {}, controller {}",
+            if axi { "open" } else { "SHUT" },
+            if ipg { "open" } else { "SHUT" },
+        );
+        if !axi || !ipg {
+            // Nothing on the management bus answers through a shut
+            // gate, and reporting "no PHY" for that would be a lie.
+            return thyra_kernel::kprintln!("  the management bus cannot be read through a shut gate");
+        }
+        // SAFETY: the address comes from the board tree, and the bus is
+        // used here and then dropped.
+        let mut bus = unsafe { eth::Fec::new(board::ENET1.base) };
+        let mscr = bus.mdio_setup(ENET_IPG_HZ);
+        let Some(addr) = phy::find(&mut bus, board::ETH_PHY_ADDR) else {
+            return thyra_kernel::kprintln!(
+                "  management divider {mscr:#06x}, no PHY answering (pads, clock or reset line)"
+            );
+        };
+        // The link bit latches low across a drop, so a stale one would
+        // report a cable that has since been plugged back in as absent.
+        let _ = phy::bmsr(&mut bus, addr);
+        let bmsr = phy::bmsr(&mut bus, addr);
+        let link = bmsr & phy::BMSR_LINK != 0;
+        thyra_kernel::kprintln!(
+            "  phy {addr}: link {}, negotiation {}",
+            if link { "UP" } else { "down (cable?)" },
+            if bmsr & phy::BMSR_ANEG_DONE != 0 { "done" } else { "not finished" },
+        );
+        if link {
+            let (speed, full_duplex) = phy::negotiated_gbit(&mut bus, addr);
+            thyra_kernel::kprintln!(
+                "  {} Mbit/s, {} duplex",
+                speed.as_str(),
+                if full_duplex { "full" } else { "half" }
+            );
+        }
     }
 
     /// Whether a cable is in and the far end is talking. Asked before
@@ -441,6 +520,10 @@ mod link {
 
 #[cfg(feature = "wifi-bcm43xx")]
 pub use link::attach as attach_wifi;
+#[cfg(feature = "wifi-bcm43xx")]
+pub use wireless::status as wlan_status;
+#[cfg(feature = "eth-imx7")]
+pub use wired::status as eth_status;
 
 static NET: Mutex<Option<Netif<link::Dev>>> = Mutex::new(None);
 

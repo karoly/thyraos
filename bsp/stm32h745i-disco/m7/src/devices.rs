@@ -46,6 +46,7 @@ static EMMC_DEVICE: dev::Device = dev::Device {
     block: Some(&EMMC),
     flash: None,
     reserved: 0,
+    status: None,
 };
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
@@ -54,6 +55,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     block: None,
     flash: None,
     reserved: 0,
+    status: None,
 };
 static RNG_DEVICE: dev::Device = dev::Device {
     name: "rng0",
@@ -62,6 +64,7 @@ static RNG_DEVICE: dev::Device = dev::Device {
     block: None,
     flash: None,
     reserved: 0,
+    status: None,
 };
 
 thyra_cmd::command!("sdinfo", "identify the on-board eMMC (SDMMC1)", |_| {

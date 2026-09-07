@@ -175,6 +175,17 @@ pub struct Device {
     /// (the pico's eMMC holds U-Boot from LBA 2). `mkfs` starts the
     /// partition after them. 0 for a device that is ours entirely.
     pub reserved: u32,
+    /// Live state, printed by `cat /dev/<name>` under the `info` line.
+    ///
+    /// `info` says what a device *is* and never changes; this says what
+    /// it is *doing*, and is where a link's speed, a generator's output
+    /// or a radio's association belong. Without it every device that
+    /// had something to report grew a command of its own, which is how
+    /// one board ended up with `phy`, `caam` and `pmic` all meaning
+    /// "print the state of one device" in three different spellings.
+    ///
+    /// `None` for a device whose `info` is the whole story.
+    pub status: Option<fn()>,
 }
 
 const SLOTS: usize = 8;
