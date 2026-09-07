@@ -59,3 +59,12 @@ SECTIONS
 
     /DISCARD/ : { *(.comment .note .eh_frame* .ARM.exidx*) }
 }
+
+/* Everything above has to fit below the window the A7 copies the M4's
+ * image into. Nothing derives one from the other, so without this the
+ * image simply grows into it: .bss had already crossed the old
+ * 0x80A0_0000 line, and the only symptom was that starting the M4 and
+ * loading an app corrupted each other. M4_IMAGE_ADDR in board.dts. */
+__m4_image_addr = 0x80C00000;
+ASSERT(__stack_top <= __m4_image_addr,
+    "A7 image, .bss and stacks run into the M4 image window: raise M4_IMAGE_ADDR in board.dts (and the M4's link.ld with it)")

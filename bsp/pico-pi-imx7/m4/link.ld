@@ -9,7 +9,8 @@ EXTERN(_irq_vectors)
 
 MEMORY
 {
-    DDR (rwx) : ORIGIN = 0x80A00000, LENGTH = 2M
+    /* M4_IMAGE_ADDR / M4_IMAGE_MAX in board.dts. Keep in step. */
+    DDR (rwx) : ORIGIN = 0x80C00000, LENGTH = 2M
 }
 
 __stack_top = ORIGIN(DDR) + LENGTH(DDR);

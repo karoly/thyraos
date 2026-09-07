@@ -341,6 +341,15 @@ thyra_cmd::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_
 
 static M4_IMAGE: &[u8] = include_bytes!(env!("THYRA_M4_IMAGE"));
 
+/// The image has to fit the window it is copied into, and nothing else
+/// was checking: the copy would simply run past the end of it. Const,
+/// so an M4 that outgrows its window fails the build rather than the
+/// board.
+const _: () = assert!(
+    include_bytes!(env!("THYRA_M4_IMAGE")).len() <= board::M4_IMAGE_MAX,
+    "the M4 image is larger than M4_IMAGE_MAX (board.dts)"
+);
+
 // What the core is really translating through. `kmain` builds the
 // table; this reports what the hardware has, which is a different
 // question and the only one worth asking.

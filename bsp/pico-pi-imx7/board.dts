@@ -142,12 +142,20 @@
         m-ocram { label = "OCRAM"; kind = "sram"; reg = <0x00900000 0x20000>; };
     };
 
-    /* DDR layout: U-Boot enters the A7 image at LOAD_ADDR; the A7
-     * copies the M4's image to M4_IMAGE_ADDR (2 MiB window, its stack
-     * at the top) and both share the non-coherent log ring. */
+    /* DDR layout. U-Boot enters the A7 image at LOAD_ADDR; the A7 copies
+     * the M4's image to M4_IMAGE_ADDR (2 MiB window, its stack at the
+     * top) and both share the non-coherent log ring.
+     *
+     * The A7 gets 4 MiB, and that is a measured number rather than a
+     * round one. M4_IMAGE_ADDR used to be 0x80A0_0000, which the A7's
+     * own .bss had quietly grown past: `m4 start` copied 110 KB of the
+     * M4's image into the loader's app arena, so starting the M4 and
+     * loading an app were a corruption waiting for someone to do both.
+     * The A7's linker script asserts against this number; the two are
+     * not derived from one another, so nothing else would notice. */
     constants-usize {
         LOAD_ADDR = <0x80800000>;
-        M4_IMAGE_ADDR = <0x80A00000>;
+        M4_IMAGE_ADDR = <0x80C00000>;
         M4_IMAGE_MAX = <0x200000>;
         M4_LOG_RING_ADDR = <0x80F00000>;
     };
