@@ -269,7 +269,11 @@ pub struct BootInfo {
     /// alias), for cross-core channels; 0 on single-kernel platforms.
     pub shared_ipc: usize,
     /// Ring the peer core's IPC doorbell (no-op on single-kernel platforms).
-    pub ipc_notify: fn(),
+    /// Ring the peer core's doorbell, or `None` where the platform has
+    /// none. Not the same as a hook that does nothing: a board with no
+    /// doorbell has to poll shared memory instead, and the kernel can
+    /// only know to do that if the absence is stated.
+    pub ipc_notify: Option<fn()>,
     /// Bind a handler to an interrupt-controller line (NVIC/GIC/PLIC);
     /// no-op where dynamic registration isn't wired yet.
     pub irq_register: fn(usize, fn()),

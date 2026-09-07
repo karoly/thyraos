@@ -354,36 +354,48 @@ fn peer_table_hook(core: u32, slot: u32, out: &mut thyra_api::AbiThreadInfo) -> 
 
 /// The every-core thread table, plugged into the kernel's `ps`.
 fn ps_all() {
-    // On an SMP image the interesting column is which core each thread
-    // is on, not which kernel instance is answering.
-    if thyra_kernel::sched::core_count() > 1 {
+    // An image can be both SMP and AMP, and this could only be one of
+    // them: the SMP table returned before the peer was ever asked, so
+    // giving a board a second scheduled core silently dropped its peer
+    // core out of `ps` entirely.
+    let smp = thyra_kernel::sched::core_count() > 1;
+    if smp {
+        // The interesting column is which core each thread is on,
+        // rather than which kernel instance is answering.
         kprintln!("  id name                 state     prio  core");
         sched::threads(|id, name, state, prio, base| {
-            let core = match thyra_kernel::sched::thread_core(id) {
-                Some(c) => c as i32,
-                None => -1,
-            };
-            if core >= 0 {
-                kprintln!("  {:>2} {name:<20} {state:<9} {prio} (base {base})  c{core}", id.index());
-            } else {
-                kprintln!("  {:>2} {name:<20} {state:<9} {prio} (base {base})  -", id.index());
+            match thyra_kernel::sched::thread_core(id) {
+                Some(c) => kprintln!(
+                    "  {:>2} {name:<20} {state:<9} {prio} (base {base})  c{c}",
+                    id.index()
+                ),
+                None => kprintln!(
+                    "  {:>2} {name:<20} {state:<9} {prio} (base {base})  -",
+                    id.index()
+                ),
             }
         });
-        return;
+    } else {
+        kprintln!("  core id name                 state     prio  stack");
+        let here = task::current_core();
+        sched::threads(|id, name, state, prio, base| {
+            // High-water mark: how deep this stack has EVER been.
+            let (used, total) = thyra_kernel::sched::stack_usage(id).unwrap_or((0, 0));
+            kprintln!(
+                "  c{here}  {:>2} {name:<20} {state:<9} {prio} (base {base})  {used}/{total}",
+                id.index()
+            );
+        });
     }
-    kprintln!("  core id name                 state     prio  stack");
-    let here = task::current_core();
-    sched::threads(|id, name, state, prio, base| {
-        // High-water mark: how deep this stack has EVER been.
-        let (used, total) = thyra_kernel::sched::stack_usage(id).unwrap_or((0, 0));
-        kprintln!(
-            "  c{here}  {:>2} {name:<20} {state:<9} {prio} (base {base})  {used}/{total}",
-            id.index()
-        );
-    });
     if ipc::shared_region().is_none() || task::current_core().0 != 0 {
         return; // single kernel, or already ON the remote core
     }
+    // Where the peer's rows say they are. `cpus!` numbers the clustered
+    // cores first and a `solo` peer after them, so the peer kernel's
+    // core is the one just past the last core we schedule on. Hardcoded
+    // c1 was right only while every AMP board had a single core of its
+    // own.
+    let peer = thyra_kernel::sched::core_count();
     let _client = PS_CLIENT.lock();
     let (psq, psr) = ps_channels();
     while psr.try_recv().is_some() {}
@@ -396,7 +408,7 @@ fn ps_all() {
             Some(e) => {
                 let name = core::str::from_utf8(&e.name[..e.name_len as usize]).unwrap_or("?");
                 kprintln!(
-                    "  c1  {:>2} {name:<20} {:<9} {} (base {})",
+                    "  c{peer}  {:>2} {name:<20} {:<9} {} (base {})",
                     e.id,
                     thyra_api::ThreadState::from_code(e.state as u32),
                     e.prio,

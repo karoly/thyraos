@@ -95,7 +95,6 @@ fn irq_init() {
     thyra_kernel::irq::register(USIC0_SR0_IRQ, usic_rx_irq);
 }
 
-fn no_notify() {}
 
 #[cfg(feature = "examples")]
 use thyra_examples::spawn_all;
@@ -135,7 +134,7 @@ extern "C" fn kmain() -> ! {
         cluster_id: 0,
         shared_ipc: 0,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: no_notify,
+        ipc_notify: None,
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,

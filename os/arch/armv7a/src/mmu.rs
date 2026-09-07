@@ -48,9 +48,11 @@ const XN: u64 = 1 << 54;
 /// `MAIR0` attribute slots this file uses.
 const ATTR_DEVICE: u64 = 0 << 2;
 const ATTR_NORMAL: u64 = 1 << 2;
+const ATTR_NC: u64 = 2 << 2;
 
-/// attr0 Device-nGnRnE, attr1 Normal write-back write-allocate.
-const MAIR0: u32 = 0x0000_ff00;
+/// attr0 Device-nGnRnE, attr1 Normal write-back write-allocate,
+/// attr2 Normal non-cacheable.
+const MAIR0: u32 = 0x0044_ff00;
 
 /// Four entries of 1 GiB each cover a 32-bit space, and the table must
 /// be aligned to its own size.
@@ -76,9 +78,17 @@ static mut TTBR0: u32 = 0;
 /// peripheral as Normal lets the core cache, reorder and speculate
 /// against it.
 ///
+/// `uncached` names a window inside `dram` to map Normal
+/// **non-cacheable**, for memory shared with a core outside this
+/// coherency domain: a companion MCU sees DRAM directly, so anything
+/// this core caches is a message the peer never receives. Normal and
+/// not Device, because `LDREX`/`STREX` is UNPREDICTABLE on Device
+/// memory and a shared ring's indices are atomics. It must be whole
+/// 2 MiB blocks, since that is the granularity an attribute has here.
+///
 /// # Safety
 /// Call once, on the boot core, before any secondary is started.
-pub unsafe fn take_over(dram_base: usize, dram_len: usize) {
+pub unsafe fn take_over(dram_base: usize, dram_len: usize, uncached: Option<(usize, usize)>) {
     let l1 = &mut *addr_of_mut!(L1);
     let l2 = &mut *addr_of_mut!(L2);
 
@@ -99,12 +109,20 @@ pub unsafe fn take_over(dram_base: usize, dram_len: usize) {
         // A partially covered block stays Device. One block cannot have
         // two attributes, and guessing the generous way would map a
         // peripheral as cacheable.
-        let normal = pa >= dram_base && pa + TWO_MIB <= dram_base + dram_len;
+        let covers = |(base, len): (usize, usize)| pa >= base && pa + TWO_MIB <= base + len;
+        let normal = covers((dram_base, dram_len));
+        let shared = uncached.is_some_and(covers);
         *e = (pa as u64)
             | AF
             | AP_RW
             | BLOCK
-            | if normal { SH_INNER | ATTR_NORMAL } else { ATTR_DEVICE | XN };
+            | match (shared, normal) {
+                // Checked first: the window is inside DRAM, so it would
+                // otherwise be swallowed by the cacheable case.
+                (true, _) => SH_INNER | ATTR_NC | XN,
+                (_, true) => SH_INNER | ATTR_NORMAL,
+                _ => ATTR_DEVICE | XN,
+            };
     }
 
     // The A7 joins the coherency domain only in SMP mode, and its
@@ -221,6 +239,19 @@ pub fn descriptor_for(va: usize) -> Option<u64> {
 /// Whether a long descriptor says inner or outer shareable.
 pub fn is_shareable(descriptor: u64) -> bool {
     (descriptor >> 8) & 0b11 != 0
+}
+
+/// What a long descriptor's `AttrIndx` names, in this file's `MAIR0`.
+pub fn attr_name(descriptor: u64) -> &'static str {
+    match (descriptor >> 2) & 0b111 {
+        0 => "Device",
+        1 => "Normal cacheable",
+        2 => "Normal non-cacheable",
+        n => {
+            let _ = n;
+            "unknown attribute"
+        }
+    }
 }
 
 /// The table the boot core established, for a secondary to adopt.

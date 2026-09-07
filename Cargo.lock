@@ -89,6 +89,7 @@ dependencies = [
  "thyra-drivers",
  "thyra-examples",
  "thyra-kernel",
+ "thyra-platform",
  "thyra-shell",
 ]
 

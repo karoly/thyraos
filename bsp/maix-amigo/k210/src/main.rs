@@ -75,7 +75,6 @@ fn irq_init() {
     thyra_arch_riscv64::init_irqs_and_timer(board::TIMEBASE_HZ);
 }
 
-fn no_notify() {}
 
 /// `rdcycle` counts core cycles while the CLINT's mtime ticks at a
 /// fixed 7.8 MHz, so their ratio is the real core clock; the board
@@ -129,7 +128,7 @@ extern "C" fn kmain(_hartid: usize, _dtb: usize) -> ! {
         cluster_id: 0,
         shared_ipc: 0,
         irq_register: thyra_arch_riscv64::irq_register,
-        ipc_notify: no_notify,
+        ipc_notify: None,
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,

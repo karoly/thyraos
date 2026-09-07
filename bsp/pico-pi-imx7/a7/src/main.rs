@@ -369,12 +369,23 @@ thyra_cmd::command!("mmu", "mmu: the translation tables this core runs on", |_| 
     match mmu::descriptor_for(here) {
         None => thyra_kernel::kprintln!("  no mapping to report with the MMU off"),
         Some(d) => thyra_kernel::kprintln!(
-            "  block for {here:#010x}: {d:#018x}, {}",
+            "  block for {here:#010x}: {d:#018x}, {}, {}",
+            mmu::attr_name(d),
             if mmu::is_shareable(d) {
                 "SHAREABLE (two cores can share it)"
             } else {
                 "non-shareable (a second core could not see these writes)"
             },
+        ),
+    }
+    // The window the M4 is spoken to through: it has no cache, so
+    // anything left in ours is a message it never receives.
+    match mmu::descriptor_for(board::SHARED_ADDR) {
+        None => thyra_kernel::kprintln!("  no mapping for the shared window"),
+        Some(d) => thyra_kernel::kprintln!(
+            "  shared window {:#010x}: {d:#018x}, {}",
+            board::SHARED_ADDR,
+            mmu::attr_name(d),
         ),
     }
 });
@@ -456,7 +467,7 @@ fn a7_core1_released() -> bool {
 
 static SMP_UP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
 
-/// Bring up every core this image schedules on, and say how it went.
+/// Bring the board's other cores up, and say how it went.
 fn smp_bring_up() {
     let cores = thyra_kernel::sched::core_count();
     if cores > 1 && !a7_core1_released() {
@@ -471,6 +482,18 @@ fn smp_bring_up() {
     let mask = thyra_arch_armv7a::online_mask();
     let online = (0..cores).filter(|c| mask & (1 << c) != 0).count();
     thyra_kernel::kprintln!("smp: {online} of {cores} cores scheduling");
+
+    // The M4 too, now that there is a shared region for it to answer
+    // over. It is not one of ours to schedule on: it runs its own
+    // kernel and the platform's peer services live there, so leaving it
+    // in reset means `ps`, `lscore` and `prime` have nobody to ask.
+    //
+    // After the A7 pair, deliberately. `chan-init` resets the channels
+    // and it has certainly run by now; the M4 comes up straight into
+    // them. `core stop` still takes it away again.
+    if !m4_running() {
+        m4_start();
+    }
 }
 
 /// Two unpinned spinners at once: proof that the second core executes
@@ -932,7 +955,6 @@ fn reboot() -> ! {
     thyra_arch_armv7a::park()
 }
 
-fn no_notify() {}
 
 
 fn no_irq_register(_irq: usize, _handler: fn()) {}
@@ -972,9 +994,13 @@ extern "C" fn kmain(dtb: usize) -> ! {
         memories: &board::MEMORIES,
         core_id: 0,
         cluster_id: 0,
-        shared_ipc: 0,
+        shared_ipc: board::M4_IPC_ADDR,
         irq_register: thyra_arch_armv7a::irq_register,
-        ipc_notify: no_notify,
+        // No doorbell on this SoC yet: the i.MX7's MU would be one
+        // (MU-A at 0x30aa_0000, GIC SPI 88). Without it the peer's
+        // service side polls, which the IPC layer does on its own when
+        // no notify hook is installed.
+        ipc_notify: None,
         app_tasks: spawn_all,
         platform_tasks,
         cores: 2,
@@ -1010,7 +1036,13 @@ fn own_translation_tables() {
     };
     // SAFETY: the boot core, with interrupts still masked, before any
     // secondary exists and before the scheduler runs.
-    unsafe { thyra_arch_armv7a::mmu::take_over(dram.base, dram.len) };
+    unsafe {
+        thyra_arch_armv7a::mmu::take_over(
+            dram.base,
+            dram.len,
+            Some((board::SHARED_ADDR, board::SHARED_LEN)),
+        )
+    };
 }
 
 #[panic_handler]

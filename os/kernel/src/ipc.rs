@@ -51,8 +51,12 @@ static WAITERS: crate::waitset::WaitSet = crate::waitset::WaitSet::new();
 static NOTIFY_PEER: AtomicHook<fn()> = AtomicHook::new();
 
 /// Install the platform's peer-notification hook (from `BootInfo`).
-pub fn set_notify(f: fn()) {
-    NOTIFY_PEER.set(f);
+/// `None` means this board has no doorbell at all, which is what makes
+/// blocking cross-core waits poll instead.
+pub fn set_notify(f: Option<fn()>) {
+    if let Some(f) = f {
+        NOTIFY_PEER.set(f);
+    }
 }
 
 fn wake_local() {
@@ -89,7 +93,26 @@ fn event_snapshot() -> u32 {
 /// Block until an IPC event newer than `seen` occurs. Callers loop
 /// re-checking their own condition: an event is "something changed",
 /// not "your thing changed".
+/// How long an image with no doorbell sleeps before looking at shared
+/// memory again. The peer is answering queries, not carrying traffic.
+const POLL_TICKS: u32 = 2;
+
 fn wait_event(seen: u32) {
+    // A wait here ends on an event raised *on this core*, and a peer
+    // core writing to shared memory is not one: it reaches us as the
+    // doorbell interrupt the platform installs. Where there is no
+    // doorbell there is nothing to arrive, so a thread waiting on a
+    // cross-core channel would wait forever, and the peer's whole
+    // service side is exactly such a thread. It polls instead.
+    //
+    // Only where a shared region exists. A single-kernel image has no
+    // peer to miss, every wakeup is local, and waking it 50 times a
+    // second to learn that would be pure waste.
+    if NOTIFY_PEER.get().is_none() && shared_region().is_some() {
+        let deadline = crate::timer::ticks().wrapping_add(POLL_TICKS);
+        wait_event_until(seen, Some(deadline));
+        return;
+    }
     wait_event_until(seen, None);
 }
 

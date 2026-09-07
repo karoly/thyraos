@@ -145,7 +145,7 @@ extern "C" fn kmain() -> ! {
         cluster_id: 1,
         shared_ipc: SHARED_IPC,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: ring_m7,
+        ipc_notify: Some(ring_m7),
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,

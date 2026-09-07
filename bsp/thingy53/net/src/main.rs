@@ -32,7 +32,6 @@ fn measure_cpu_hz() -> u32 {
     0
 }
 
-fn no_notify() {}
 
 fn idle_spin() {}
 
@@ -67,7 +66,7 @@ extern "C" fn kmain() -> ! {
         cluster_id: 1,
         shared_ipc: 0,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: no_notify,
+        ipc_notify: None,
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,

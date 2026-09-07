@@ -33,7 +33,6 @@ fn irq_init() {
     thyra_arch_armv7em::init_irqs_and_timer(CPU_HZ);
 }
 
-fn no_notify() {}
 
 /// Cadence beacon: prints every 500 of its OWN ticks. Captured against
 /// wall clock on the A7 side, this measures the real M4 core clock
@@ -53,6 +52,12 @@ fn heartbeat() {
 thyra_kernel::default_app!("shell", thyra_shell::spawn_hook);
 
 fn platform_tasks() {
+    // The peer half of the AMP services (the `ps` responder, the
+    // control channel, the prime worker) is registered by
+    // thyra-platform. Nothing else in this image names that crate, so
+    // without this the linker never takes those objects and the core
+    // comes up unable to answer anything.
+    thyra_platform::anchor();
     HEARTBEAT.spawn("heartbeat", 1, heartbeat).unwrap();
 }
 
@@ -88,9 +93,11 @@ extern "C" fn kmain() -> ! {
         memories: &board::MEMORIES,
         core_id: 2,
         cluster_id: 1,
-        shared_ipc: 0,
+        // The A7 maps this window non-cacheable; this core has no data
+        // cache, so both see the same bytes with no maintenance.
+        shared_ipc: board::M4_IPC_ADDR,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: no_notify,
+        ipc_notify: None,
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,

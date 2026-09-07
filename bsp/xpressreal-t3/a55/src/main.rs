@@ -200,7 +200,6 @@ fn platform_tasks() {
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
 }
 
-fn no_notify() {}
 
 
 #[cfg(feature = "examples")]
@@ -237,7 +236,7 @@ extern "C" fn kmain(_argc: usize, _argv: usize) -> ! {
         cluster_id: 0,
         shared_ipc: 0,
         irq_register: thyra_arch_aarch64::irq_register,
-        ipc_notify: no_notify,
+        ipc_notify: None,
         app_tasks: spawn_all,
         platform_tasks,
         cores: 4,

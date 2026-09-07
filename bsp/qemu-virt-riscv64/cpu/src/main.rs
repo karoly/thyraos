@@ -54,7 +54,7 @@ extern "C" fn kmain(_hartid: usize, dtb: usize) -> ! {
         cluster_id: 0,
         shared_ipc: 0,
         irq_register: thyra_arch_riscv64::irq_register,
-        ipc_notify: no_notify,
+        ipc_notify: None,
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,
@@ -107,7 +107,6 @@ fn platform_tasks() {
 /// `interrupts-extended`, not architectural.
 const PLIC_CONTEXT_S_MODE: usize = 1;
 
-fn no_notify() {}
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {

@@ -29,10 +29,28 @@ extern crate std;
 #[cfg(test)]
 mod tests;
 
-/// Referencing any symbol of this crate pulls its whole object (one
-/// codegen unit), so its command! and #[task] registrations link. An
-/// image with a shell references this to anchor the crate.
+/// Pull this crate's `command!` and `#[task]` registrations into an
+/// image that does not otherwise name it.
+///
+/// They are `#[used]` statics in a linker section, and `#[used]` only
+/// keeps a static within the object it is in: the linker still takes an
+/// object out of an rlib only when something references a symbol in it.
+/// A primary image references this crate for real (its network bring-up,
+/// its mounts) and gets the registrations as a side effect. A peer image
+/// references nothing, and came up with no cross-core services at all:
+/// the pico's M4 linked exactly one registered task where the A7 linked
+/// seven, so every `ps` and `lscore` query to it went unanswered by a
+/// core that was otherwise running perfectly well.
+///
+/// One reference is not enough either, because rustc puts each module in
+/// its own codegen unit. Hence the anchor below rather than an empty
+/// body: it names a symbol in the module whose registrations a peer
+/// needs, and `#[used]` on a static holding it keeps the relocation that
+/// makes the linker go and get that object.
 pub fn anchor() {}
+
+#[used]
+static ANCHOR_AMP: fn(u8) -> Option<thyra_shell::PeerState> = amp::probe_peer;
 
 #[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4", feature = "wifi-bcm43xx"))]
 mod net;
