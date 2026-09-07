@@ -95,6 +95,148 @@ pub unsafe fn set_core_index(i: usize) {
     asm!("mcr p15, 0, {}, c13, c0, 4", "isb", in(reg) i as u32);
 }
 
+// ---- secondary cores -------------------------------------------------------
+
+/// How many cores this arch can name, and so how many stack blocks and
+/// MPIDR slots it keeps.
+const MAX_CORES: usize = thyra_kernel::sched::MAX_CORES;
+
+/// One block per core, carved into the five per-mode stacks by the
+/// entry stub. `SEC_BLOCK` in `boot.s` is the same number; they have to
+/// agree, and the stub is where the carving is described.
+///
+/// Slot 0 exists and is unused: the boot core runs on the stacks the
+/// linker script gives it. Paying 32 KiB of `.bss` for a slot nothing
+/// enters is cheaper than an index that means different things in
+/// assembly and in Rust.
+const SEC_BLOCK: usize = 0x8000;
+
+/// The procedure standard wants an 8-byte-aligned stack, and a bare
+/// `[u8; N]` has alignment 1: the first `strd` a secondary's compiler
+/// emits to spill a register pair faults on a misaligned one, with no
+/// vectors installed yet to say so. That is exactly how the first
+/// version of this board's bring-up probe died.
+#[repr(C, align(16))]
+struct SecondaryStacks([[u8; SEC_BLOCK]; MAX_CORES]);
+
+#[no_mangle]
+static mut _THYRA_SECONDARY_STACKS: SecondaryStacks =
+    SecondaryStacks([[0; SEC_BLOCK]; MAX_CORES]);
+
+/// Which core the primary is currently starting. The entry stub reads
+/// its index from here; bring-up is serialized by the caller, which
+/// waits for the online bit before starting another.
+#[no_mangle]
+static mut _THYRA_PENDING_CORE: usize = 0;
+
+/// Cores that reached Rust on their own stacks, adopted the primary's
+/// translation tables and finished their own setup. Evidence, not
+/// intent: bit N is set by core N itself. Core 0 is online by virtue
+/// of being the one asking.
+static ONLINE: AtomicUsize = AtomicUsize::new(1);
+
+/// Each core's MPIDR as it reported itself, `usize::MAX` for a core
+/// that has never run.
+static CORE_MPIDR: [AtomicUsize; MAX_CORES] =
+    [const { AtomicUsize::new(usize::MAX) }; MAX_CORES];
+
+extern "C" {
+    /// The entry stub in `boot.s`, and a secondary's first instruction.
+    fn _thyra_secondary_start();
+}
+
+/// Where to point a core that is about to be released from reset.
+///
+/// How it is released is the board's business: this arch has no PSCI
+/// to ask, so the platform writes this address wherever its reset
+/// controller reads an entry point from.
+pub fn secondary_entry() -> usize {
+    _thyra_secondary_start as *const () as usize
+}
+
+/// Which cores have reported themselves online.
+pub fn online_mask() -> usize {
+    ONLINE.load(Ordering::Acquire)
+}
+
+/// The MPIDR core `i` reported, or `None` if it has never run.
+pub fn core_mpidr(i: usize) -> Option<usize> {
+    let v = CORE_MPIDR.get(i)?.load(Ordering::Acquire);
+    (v != usize::MAX).then_some(v)
+}
+
+/// Name the core that is about to be started, and make DRAM the truth
+/// for everything it touches before its MMU is on.
+///
+/// A core released from reset runs with its caches off: it reads DRAM
+/// directly, so anything still dirty here is invisible to it, and it
+/// writes DRAM directly, so anything cached here for those addresses
+/// becomes stale the moment it does. Both halves matter, and the
+/// second one bites later and stranger: the secondary's own stack,
+/// written before its MMU is on, would be read back through a line
+/// this core still held.
+///
+/// So: clean, to publish what the secondary must read, then invalidate,
+/// so nothing is left to contradict what it writes. The tables are only
+/// cleaned; the secondary reads those through its MMU, coherently.
+pub fn prepare_secondary(core: usize) {
+    // SAFETY: the target core is still in reset, so nothing else is
+    // reading or writing any of this, and this core does not use the
+    // secondary stacks itself.
+    unsafe {
+        _THYRA_PENDING_CORE = core;
+        let pending = core::ptr::addr_of!(_THYRA_PENDING_CORE) as usize;
+        let stacks = core::ptr::addr_of!(_THYRA_SECONDARY_STACKS) as usize;
+        let stacks_len = core::mem::size_of::<SecondaryStacks>();
+        dcache_clean(pending, core::mem::size_of::<usize>());
+        dcache_clean(stacks, stacks_len);
+        dcache_invalidate(pending, core::mem::size_of::<usize>());
+        dcache_invalidate(stacks, stacks_len);
+    }
+    crate::mmu::publish();
+}
+
+/// A secondary core's Rust entry, called from the stub in `boot.s` on
+/// that core's own stacks, with its MMU and caches still off.
+///
+/// The order is the whole content of this function. Every Rust atomic
+/// compiles to `LDREX`/`STREX`, which is UNPREDICTABLE on the
+/// Strongly-Ordered memory a core sees with its MMU off, so the
+/// primary's table has to be adopted before anything that locks,
+/// counts, or reports. Adopting it is also what puts this core in the
+/// same coherency domain as the primary, which is what makes shared
+/// memory mean anything afterwards.
+#[no_mangle]
+extern "C" fn _thyra_secondary_main(core: usize) -> ! {
+    let ttbr0 = crate::mmu::ttbr0();
+    if ttbr0 == 0 {
+        // The primary never published a table. There is nothing safe to
+        // do next and no way to say so, since even a lock would hang.
+        crate::park();
+    }
+    // SAFETY: this core's own configuration, and a table the primary
+    // built, flushed and published before releasing us.
+    unsafe {
+        crate::mmu::set_smp_mode();
+        crate::mmu::l1_dcache_invalidate();
+        crate::mmu::apply(ttbr0);
+    }
+
+    // Atomics work from here, so the core can start saying things.
+    init_cpu();
+    // The GICv2 CPU interface (PMR, CTLR) is banked per core, so this
+    // core has to open its own. The distributor write repeats the
+    // primary's and is harmless.
+    gic().init();
+
+    CORE_MPIDR[core.min(MAX_CORES - 1)].store(mpidr(), Ordering::Release);
+    ONLINE.fetch_or(1 << core.min(MAX_CORES - 1), Ordering::AcqRel);
+
+    loop {
+        wait_for_interrupt();
+    }
+}
+
 /// Current SCTLR, for boot-time diagnosis of the inherited state.
 pub fn sctlr() -> u32 {
     let v: u32;

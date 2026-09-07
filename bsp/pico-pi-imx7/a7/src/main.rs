@@ -367,26 +367,23 @@ thyra_cmd::command!("mmu", "mmu: the translation tables this core runs on", |_| 
 
 /// An address in the kernel's own DRAM, to ask the mapping about.
 fn mmu_probe_addr() -> usize {
-    core::ptr::addr_of!(BEACON) as usize
+    core::ptr::addr_of!(UART) as usize
 }
 
 // ---- the second A7 ---------------------------------------------------------
-// Bring-up probe, not SMP yet. Releasing the core and scheduling on it
-// are separate problems, and this settles the first one on its own:
-// if the core does not come out of reset, nothing above it matters.
+// Releasing a core and scheduling on it are separate problems, and this
+// is the first: power the core's domain, point it at the arch's
+// secondary entry, and let it out of reset. What it does once it gets
+// there is not board-specific and lives in the arch.
 //
-// The scheduler is already built for several cores (per-core CURRENT,
-// a recursive big lock, affinity masks, cross-core kicks) and aarch64
-// boards already schedule on four. Coherent memory is no longer the
-// obstacle either: `kmain` maps DRAM inner shareable now. What is left
-// is a secondary entry path that adopts that map, an IPI to kick the
-// other core with, and the core index this probe does not bother to
-// claim.
+// The core arrives with its MMU and caches off, adopts core 0's
+// translation tables, and joins the coherency domain. Its online bit is
+// the proof that it did: an ordinary atomic in ordinary cacheable
+// memory, with no cache maintenance on either side, which is exactly
+// what could not work under the bootloader's non-shareable map.
 //
-// Until it has them the second core runs with its MMU and caches off,
-// where all memory is Strongly-Ordered and its stores go straight to
-// DRAM. Core 0 reaches it exactly as it reaches the M4: clean before
-// handing memory over, invalidate before reading it back.
+// Register facts from this SoC's reference manual, cross-checked
+// against U-Boot's i.MX7 support.
 
 const SRC_BASE: usize = 0x3039_0000;
 /// Core reset control. Bit 1 releases A7 core 1.
@@ -402,168 +399,18 @@ const GPC_PGC_C1: usize = GPC_BASE + 0x840;
 const GPC_CPU_PGC_SW_PUP_REQ: usize = GPC_BASE + 0x0f0;
 const PUP_REQ_CORE1: u32 = 1 << 1;
 
-/// What core 1 writes so core 0 can see it is alive.
-///
-/// A cache line to itself: core 0 invalidates around it, and must not
-/// drag a neighbour's dirty data out from under itself doing so.
-#[repr(C, align(64))]
-struct Beacon {
-    magic: u32,
-    mpidr: u32,
-    laps: u32,
-    /// The stack pointer core 1 actually started with, so a stack that
-    /// is not where it was put shows up as a number rather than a hang.
-    sp: u32,
-    /// How far core 1 got: 1 is "running", 2 is "and its stack works".
-    stage: u32,
-    _pad: [u32; 11],
-}
-
-const BEACON_MAGIC: u32 = 0x5a37_0001;
-
-static mut BEACON: Beacon =
-    Beacon { magic: 0, mpidr: 0, laps: 0, sp: 0, stage: 0, _pad: [0; 11] };
-
-/// Core 1's stack while it is a probe. It never calls far.
-///
-/// The alignment is not decoration. A bare `[u8; N]` is byte-aligned,
-/// and the procedure standard requires an 8-byte-aligned stack: the
-/// first `strd` the compiler emits to spill a pair faults on a
-/// misaligned one. That is what killed the first version of this
-/// probe, and because core 1 had no vector table of its own the abort
-/// ran off into memory and took the whole board down with it.
-const SEC_STACK_LEN: usize = 4096;
-
-#[repr(C, align(16))]
-struct SecStack([u8; SEC_STACK_LEN]);
-
-static mut SEC_STACK: SecStack = SecStack([0; SEC_STACK_LEN]);
-
-/// Where the entry stub loads its stack pointer from. A static rather
-/// than a linker symbol, so nothing has to change in the layout for a
-/// probe that may yet be replaced.
-#[no_mangle]
-static mut A7_SEC_SP: usize = 0;
-
-core::arch::global_asm!(
-    ".section .text, \"ax\"",
-    // Core 1's exception vectors: park, whatever happens. Without
-    // these an abort on this core jumps to whatever address 0 holds
-    // and executes it, which on the first run of this probe reset the
-    // board. A core that faults should stop, not take the machine
-    // with it. VBAR wants 32-byte alignment.
-    ".balign 32",
-    "a7_core1_vectors:",
-    "  b .",
-    "  b .",
-    "  b .",
-    "  b .",
-    "  b .",
-    "  b .",
-    "  b .",
-    "  b .",
-    ".global a7_core1_entry",
-    "a7_core1_entry:",
-    // The core arrives with interrupts unmasked and in whatever mode
-    // the SRC leaves it. Both get pinned down before anything else.
-    "  cpsid if",
-    "  mrs r0, cpsr",
-    "  bic r0, r0, #0x1f",
-    "  orr r0, r0, #0x13",
-    "  msr cpsr_c, r0",
-    // Low vectors (SCTLR.V clear) so VBAR is the one that counts,
-    // then our own table.
-    "  mrc p15, 0, r0, c1, c0, 0",
-    "  bic r0, r0, #0x2000",
-    "  mcr p15, 0, r0, c1, c0, 0",
-    "  ldr r0, =a7_core1_vectors",
-    "  mcr p15, 0, r0, c12, c0, 0",
-    "  isb",
-    "  ldr r0, =A7_SEC_SP",
-    "  ldr sp, [r0]",
-    "  b a7_core1_main",
-);
-
-extern "C" {
-    /// The stub above, and core 1's first instruction.
-    fn a7_core1_entry();
-}
-
-/// The stub's address, taken through a pointer rather than cast
-/// straight to an integer.
-fn entry_addr() -> usize {
-    a7_core1_entry as *const () as usize
-}
-
-/// Core 1's whole life for now: say who it is, then count.
-///
-/// The counter is the point. A single store would prove only that the
-/// core executed one instruction; a number core 0 watches advance
-/// proves it is still running.
-#[no_mangle]
-extern "C" fn a7_core1_main() -> ! {
-    let mpidr: u32;
-    let sp: u32;
-    // SAFETY: reading this core's own affinity register and stack
-    // pointer. Both are answers to "did the stub do its job?".
-    unsafe {
-        core::arch::asm!("mrc p15, 0, {}, c0, c0, 5", out(reg) mpidr);
-        core::arch::asm!("mov {}, sp", out(reg) sp);
-    }
-    let b = core::ptr::addr_of_mut!(BEACON);
-    // SAFETY: core 0 published this line and does not write it again;
-    // with the MMU off these stores go straight to DRAM.
-    unsafe {
-        core::ptr::write_volatile(core::ptr::addr_of_mut!((*b).mpidr), mpidr);
-        core::ptr::write_volatile(core::ptr::addr_of_mut!((*b).sp), sp);
-        core::ptr::write_volatile(core::ptr::addr_of_mut!((*b).stage), 1);
-        core::ptr::write_volatile(core::ptr::addr_of_mut!((*b).magic), BEACON_MAGIC);
-
-        // Everything above lives in registers. This is the first thing
-        // that needs the stack, and it is exactly what killed the
-        // earlier probe: its delay loop spilled a counter and the core
-        // went silent. Write a frame and read it back.
-        let mut frame = [0u32; 8];
-        for (i, slot) in frame.iter_mut().enumerate() {
-            core::ptr::write_volatile(slot, 0xa5a5_0000 | i as u32);
-        }
-        let mut sum: u32 = 0;
-        for slot in frame.iter() {
-            sum = sum.wrapping_add(core::ptr::read_volatile(slot));
-        }
-        if sum == (0xa5a5_0000u32.wrapping_mul(8)).wrapping_add(0 + 1 + 2 + 3 + 4 + 5 + 6 + 7) {
-            core::ptr::write_volatile(core::ptr::addr_of_mut!((*b).stage), 2);
-        }
-        let mut laps: u32 = 0;
-        loop {
-            laps = laps.wrapping_add(1);
-            core::ptr::write_volatile(core::ptr::addr_of_mut!((*b).laps), laps);
-            // Pause between laps. With the MMU off every one of these
-            // stores is Strongly-Ordered straight to DRAM, and a core
-            // spinning on that saturates the bus: core 0's console
-            // audibly slows down. A probe should be observable, not
-            // expensive.
-            for _ in 0..50_000 {
-                core::arch::asm!("nop", options(nomem, nostack));
-            }
-        }
-    }
-}
-
 /// Power up core 1's domain and let it out of reset.
 fn a7_core1_start() {
-    use thyra_arch_armv7a::dcache_clean;
+    // Everything core 1 reads before its MMU is on has to be in DRAM
+    // rather than in core 0's cache: its index, its stacks, and the
+    // table it is about to adopt.
+    thyra_arch_armv7a::prepare_secondary(1);
+    let entry = thyra_arch_armv7a::secondary_entry() as u32;
 
-    // Hand over memory the core will use before it can touch it: these
-    // lines are dirty in core 0's cache from `.bss` being zeroed, and a
-    // later eviction would write those zeros over core 1's work.
-    // SAFETY: core 1 is still in reset, so nothing else is using these.
+    // SAFETY: core 1 is still in reset, so nothing else is using any of
+    // this; these are the SoC's own reset and power registers.
     unsafe {
-        A7_SEC_SP = core::ptr::addr_of!(SEC_STACK.0) as usize + SEC_STACK_LEN;
-        dcache_clean(core::ptr::addr_of!(A7_SEC_SP) as usize, 4);
-        dcache_clean(core::ptr::addr_of!(SEC_STACK) as usize, SEC_STACK_LEN);
-        dcache_clean(core::ptr::addr_of!(BEACON) as usize, 64);
-        core::ptr::write_volatile(SRC_CORE1_ENTRY as *mut u32, entry_addr() as u32);
+        core::ptr::write_volatile(SRC_CORE1_ENTRY as *mut u32, entry);
 
         // Power domain first. The GPC wants its per-core gate opened,
         // the request raised, and the gate shut again once the request
@@ -586,82 +433,50 @@ fn a7_core1_start() {
     }
 }
 
-/// Read the beacon as core 1 last left it in DRAM.
-fn a7_core1_beacon() -> (u32, u32, u32) {
-    let (m, i, l, _, _) = a7_core1_beacon_full();
-    (m, i, l)
+/// Whether core 1 has been let out of reset, which is a different
+/// question from whether it got anywhere.
+fn a7_core1_released() -> bool {
+    // SAFETY: reading the SoC's reset controller.
+    unsafe { core::ptr::read_volatile(SRC_A7RCR1 as *const u32) & A7_CORE1_ENABLE != 0 }
 }
 
-/// Every field of the beacon, invalidated first.
-fn a7_core1_beacon_full() -> (u32, u32, u32, u32, u32) {
-    use thyra_arch_armv7a::dcache_invalidate;
-    // SAFETY: invalidate first or this reads core 0's own stale zeros.
-    unsafe {
-        dcache_invalidate(core::ptr::addr_of!(BEACON) as usize, 64);
-        let b = core::ptr::addr_of!(BEACON);
-        (
-            core::ptr::read_volatile(core::ptr::addr_of!((*b).magic)),
-            core::ptr::read_volatile(core::ptr::addr_of!((*b).mpidr)),
-            core::ptr::read_volatile(core::ptr::addr_of!((*b).laps)),
-            core::ptr::read_volatile(core::ptr::addr_of!((*b).sp)),
-            core::ptr::read_volatile(core::ptr::addr_of!((*b).stage)),
-        )
-    }
-}
+thyra_cmd::command!("smp", "smp [start]: the second A7", |args| {
+    use thyra_arch_armv7a as arch;
 
-thyra_cmd::command!("smp", "smp [start]: the second A7 (bring-up probe)", |args| {
     if args.trim() == "start" {
-        let rcr = unsafe { core::ptr::read_volatile(SRC_A7RCR1 as *const u32) };
-        if rcr & A7_CORE1_ENABLE != 0 {
-            return thyra_kernel::kprintln!("smp: core 1 is already out of reset");
+        if a7_core1_released() {
+            thyra_kernel::kprintln!("smp: core 1 is already out of reset");
+        } else {
+            a7_core1_start();
+            thyra_kernel::kprintln!("smp: core 1 released at {:#010x}", arch::secondary_entry());
+            // It has a table to adopt and a cache to invalidate before
+            // it can report anything, none of which takes long.
+            for _ in 0..20 {
+                if arch::online_mask() & 2 != 0 {
+                    break;
+                }
+                thyra_kernel::sched::sleep_ms(5);
+            }
         }
-        a7_core1_start();
-        thyra_kernel::kprintln!("smp: core 1 released at {:#010x}", entry_addr());
-        thyra_kernel::sched::sleep_ms(50);
     }
 
-    // Core 0 first, because "which core am I" now has a real answer
-    // rather than a hardcoded zero, and this is where it shows.
     thyra_kernel::kprintln!(
         "core 0: MPIDR {:#010x}, scheduler index {}",
-        thyra_arch_armv7a::mpidr(),
-        thyra_arch_armv7a::core_id(),
+        arch::mpidr(),
+        arch::core_id(),
     );
-
-    let (magic, mpidr, laps, sp, stage) = a7_core1_beacon_full();
-    if magic != BEACON_MAGIC {
-        let rcr = unsafe { core::ptr::read_volatile(SRC_A7RCR1 as *const u32) };
-        return thyra_kernel::kprintln!(
-            "core 1: {} (SRC_A7RCR1 {rcr:#010x}, no beacon)",
-            if rcr & A7_CORE1_ENABLE == 0 { "held in reset (try `smp start`)" } else { "released but silent" },
-        );
+    let online = arch::online_mask();
+    match (online & 2 != 0, arch::core_mpidr(1), a7_core1_released()) {
+        // The MPIDR is core 1's own report, read back out of ordinary
+        // cacheable memory. That it arrived at all is the coherency
+        // result; the value is only the signature on it.
+        (true, Some(m), _) => thyra_kernel::kprintln!(
+            "core 1: online, MPIDR {m:#010x}, running on core 0's tables"
+        ),
+        (_, _, false) => thyra_kernel::kprintln!("core 1: held in reset (try `smp start`)"),
+        _ => thyra_kernel::kprintln!("core 1: released but never reported in"),
     }
-    // Sample across an interval longer than a lap. Two reads back to
-    // back always match, which reads as a stall that is not there, and
-    // the pause between laps is deliberately long enough to be felt.
-    const WINDOW_MS: u32 = 250;
-    thyra_kernel::sched::sleep_ms(WINDOW_MS);
-    let (_, _, laps2) = a7_core1_beacon();
-    let moved = laps2.wrapping_sub(laps);
-    thyra_kernel::kprintln!(
-        "core 1: MPIDR {mpidr:#010x}, sp {sp:#010x}, stage {stage} ({})",
-        match stage {
-            0 => "entered but wrote nothing",
-            1 => "running, but its STACK FAULTED",
-            _ => "running, stack good",
-        },
-    );
-    thyra_kernel::kprintln!(
-        "  {laps2} laps, {} in the last {WINDOW_MS} ms{}",
-        moved,
-        if moved == 0 { "  <-- STOPPED" } else { "" },
-    );
-    thyra_kernel::kprintln!(
-        "  running with its MMU off, so its stores go straight to DRAM. Sharing"
-    );
-    thyra_kernel::kprintln!(
-        "  core 0's inner-shareable map is what it needs before it can schedule"
-    );
+    thyra_kernel::kprintln!("online mask {online:#04x}");
 });
 
 const OCRAM_S: usize = 0x0018_0000;

@@ -37,6 +37,16 @@ mod stub {
         0
     }
     pub unsafe fn set_core_index(_i: usize) {}
+    pub fn secondary_entry() -> usize {
+        0
+    }
+    pub fn online_mask() -> usize {
+        1
+    }
+    pub fn core_mpidr(_i: usize) -> Option<usize> {
+        None
+    }
+    pub fn prepare_secondary(_core: usize) {}
     pub fn irq_save() -> usize {
         0
     }

@@ -68,3 +68,76 @@ _start:
 park:
     wfi
     b       park
+
+// Where a core released by the platform lands. Everything here happens
+// before any Rust runs, and the order is not negotiable.
+//
+// The core arrives with its MMU and caches off, interrupts unmasked, in
+// whatever mode the reset controller chose, and with no stack. A fault
+// in that state branches through address zero and executes whatever is
+// there, which on this board reset the machine rather than reporting
+// anything, so the vectors are installed before anything can fault.
+//
+// The five stacks are not optional either: ARMv7-A banks SP per mode,
+// and a secondary that shared the primary's SP_irq would corrupt it on
+// its first timer interrupt. The sizes and their order match what the
+// linker script gives the primary.
+    .set SEC_BLOCK, 0x8000         // per-core, and _THYRA_SECONDARY_STACKS agrees
+    .set SEC_SVC,   0x4000
+    .set SEC_IRQ,   0x2000
+    .set SEC_ABT,   0x1000
+    .set SEC_UND,   0x0800         // FIQ takes what is left
+    .section .text.boot, "ax"
+    .global _thyra_secondary_start
+_thyra_secondary_start:
+    cpsid   if
+    mrs     r0, cpsr
+    bic     r0, r0, #0x1f
+    orr     r0, r0, #0x13          // SVC
+    msr     cpsr_c, r0
+
+    // Low vectors (SCTLR.V clear) so VBAR is the one that counts, then
+    // the kernel's own table: the same one the primary installs. The
+    // alignment check goes too, in the same write rather than later in
+    // Rust: unaligned accesses are what the compiler assumes it may
+    // emit, and the faults would land before `init_cpu` ever runs.
+    mrc     p15, 0, r0, c1, c0, 0
+    bic     r0, r0, #0x2000        // V: vectors at VBAR, not 0xffff0000
+    bic     r0, r0, #0x2           // A: no strict alignment checking
+    mcr     p15, 0, r0, c1, c0, 0
+    ldr     r0, =_vector_table
+    mcr     p15, 0, r0, c12, c0, 0
+    isb
+
+    // Our index, from the slot the primary published and flushed to
+    // DRAM. Bring-up is serialized, so one slot is exact; reading it
+    // from a register the reset controller loaded would mean trusting
+    // a value we did not write.
+    ldr     r0, =_THYRA_PENDING_CORE
+    ldr     r4, [r0]
+    mcr     p15, 0, r4, c13, c0, 4 // TPIDRPRW: name this core
+
+    ldr     r1, =_THYRA_SECONDARY_STACKS
+    mov     r2, #SEC_BLOCK
+    mla     r1, r4, r2, r1
+    add     r1, r1, r2             // the top of this core's block
+
+    mov     sp, r1                 // SVC, the mode we are already in
+    sub     r1, r1, #SEC_SVC
+    msr     cpsr_c, #0xd2          // IRQ mode, interrupts masked
+    mov     sp, r1
+    sub     r1, r1, #SEC_IRQ
+    msr     cpsr_c, #0xd7          // Abort mode
+    mov     sp, r1
+    sub     r1, r1, #SEC_ABT
+    msr     cpsr_c, #0xdb          // Undefined mode
+    mov     sp, r1
+    sub     r1, r1, #SEC_UND
+    msr     cpsr_c, #0xd1          // FIQ mode
+    mov     sp, r1
+    msr     cpsr_c, #0xd3          // back to SVC
+
+    mov     r0, r4
+    bl      _thyra_secondary_main
+2:  wfi
+    b       2b

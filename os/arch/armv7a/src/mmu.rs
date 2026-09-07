@@ -32,7 +32,7 @@
 //! Rust atomic compiles to exactly that.
 
 use core::arch::asm;
-use core::ptr::addr_of_mut;
+use core::ptr::{addr_of, addr_of_mut};
 
 const GIB: usize = 1024 * 1024 * 1024;
 const TWO_MIB: usize = 2 * 1024 * 1024;
@@ -234,15 +234,53 @@ pub fn owned() -> bool {
     ttbr0() != 0
 }
 
+/// Push the table, and the pointer to it, out to DRAM.
+///
+/// A core released from reset reads both with its own caches off, so
+/// it sees DRAM and not this core's dirty lines. `take_over` writes
+/// `TTBR0` after its full clean, so that one word in particular is
+/// still sitting in cache when a secondary would need it, and a
+/// secondary that read it as zero would carry on with its MMU off and
+/// hang on the first atomic.
+pub fn publish() {
+    crate::dcache_clean(addr_of!(TTBR0) as usize, core::mem::size_of::<u32>());
+    crate::dcache_clean(addr_of!(L1) as usize, core::mem::size_of::<Level1>());
+    crate::dcache_clean(addr_of!(L2) as usize, core::mem::size_of::<Level2>());
+}
+
 extern "C" {
     /// Clean and invalidate every data cache level, by set and way.
     /// Written in assembly because the set/way walk needs more free
     /// registers than an `asm!` block can promise.
     fn _thyra_dcache_clean_inv_all();
+    /// Invalidate the level 1 data cache, and nothing below it.
+    fn _thyra_l1_dcache_inv();
 }
 
 unsafe fn dcache_clean_invalidate_all() {
     _thyra_dcache_clean_inv_all();
+}
+
+/// Invalidate this core's own level 1 data cache, discarding whatever
+/// it holds.
+///
+/// What a core's caches hold out of reset is UNKNOWN, and enabling
+/// them with a stale valid line present lets that line hit. Cleaning
+/// is the wrong instrument for the same reason: it would write those
+/// unknown bytes out over DRAM.
+///
+/// **Level 1 only.** The obvious version of this walks every level the
+/// CLIDR reports, which is what the boot core does, and on an MPCore
+/// that reaches the L2 the cores share. A secondary doing it discards
+/// the primary's dirty L2 lines: on this board the device registry
+/// went empty the moment core 1 came up, because the writes that
+/// registered the eMMC were still sitting in L2 and core 1 threw them
+/// away. A core may only invalidate what belongs to it alone.
+///
+/// # Safety
+/// Every line in this core's L1 data cache is lost.
+pub unsafe fn l1_dcache_invalidate() {
+    _thyra_l1_dcache_inv();
 }
 
 core::arch::global_asm!(
@@ -292,5 +330,41 @@ core::arch::global_asm!(
     "  dsb",
     "  isb",
     "  pop {{r4-r11, lr}}",
+    "  bx lr",
+);
+
+// Level 1 only: CSSELR is set to level 0 explicitly rather than walking
+// the levels the CLIDR reports, because the next level down is shared
+// with the other core.
+core::arch::global_asm!(
+    ".section .text, \"ax\"",
+    ".global _thyra_l1_dcache_inv",
+    "_thyra_l1_dcache_inv:",
+    "  push {{r4-r8, lr}}",
+    "  dmb",
+    "  mov r0, #0",
+    "  mcr p15, 2, r0, c0, c0, 0",   // CSSELR: level 0, data cache
+    "  isb",
+    "  mrc p15, 1, r0, c0, c0, 0",   // CCSIDR for that level
+    "  and r1, r0, #7",
+    "  add r1, r1, #4",              // log2 of the line size
+    "  ldr r2, =0x3ff",
+    "  and r2, r2, r0, lsr #3",      // ways - 1
+    "  clz r3, r2",                  // bit position of the way field
+    "  ldr r4, =0x7fff",
+    "  and r4, r4, r0, lsr #13",     // sets - 1
+    "8:",                            // for each set
+    "  mov r5, r2",
+    "9:",                            // for each way
+    "  lsl r6, r5, r3",
+    "  orr r6, r6, r4, lsl r1",
+    "  mcr p15, 0, r6, c7, c6, 2",   // DCISW
+    "  subs r5, r5, #1",
+    "  bge 9b",
+    "  subs r4, r4, #1",
+    "  bge 8b",
+    "  dsb",
+    "  isb",
+    "  pop {{r4-r8, lr}}",
     "  bx lr",
 );
