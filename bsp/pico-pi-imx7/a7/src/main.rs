@@ -420,167 +420,6 @@ const PHY_ADDR: u8 = 1;
 /// against the chip answering rather than assumed to be right.
 const ENET_IPG_HZ: u32 = 250_000_000;
 
-/// The wired link, once brought up. Bring-up is a command for now: the
-/// board also has WiFi, and which of the two the IP stack should run on
-/// is a decision the platform does not yet have a way to make.
-static WIRED: thyra_kernel::sync::Mutex<Option<thyra_drivers::imx7::eth::Eth>> =
-    thyra_kernel::sync::Mutex::new(None);
-
-thyra_cmd::command!("eth", "eth [up|test]: the wired Ethernet link", |args| {
-    use thyra_drivers::{imx7::eth::Eth, phy};
-    use thyra_hal::EthDevice;
-
-    match args.trim() {
-        "up" => {
-            if WIRED.lock().is_some() {
-                return thyra_kernel::kprintln!("eth: already up");
-            }
-            enet_clocks_on();
-            ENET.mdio_setup(ENET_IPG_HZ);
-            let mut bus = unsafe { thyra_drivers::imx7::eth::Fec::new(board::ENET1.base) };
-            let Some(addr) = phy::find(&mut bus, PHY_ADDR) else {
-                return thyra_kernel::kprintln!("eth: no chip on the management bus");
-            };
-            // The link bit latches low across a drop, so ask twice
-            // before believing a "down".
-            let _ = phy::bmsr(&mut bus, addr);
-            if phy::bmsr(&mut bus, addr) & phy::BMSR_LINK == 0 {
-                return thyra_kernel::kprintln!("eth: no link (cable?)");
-            }
-            let (speed, full_duplex) = phy::negotiated_gbit(&mut bus, addr);
-            match Eth::up(board::ENET1.base, &board::ENET_DMA, speed, full_duplex) {
-                Err(e) => thyra_kernel::kprintln!("eth: {e}"),
-                Ok((dev, mac)) => {
-                    thyra_kernel::kprintln!(
-                        "eth: up at {} Mbit/s {}, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                        speed.as_str(),
-                        if full_duplex { "full duplex" } else { "half duplex" },
-                        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-                    );
-                    *WIRED.lock() = Some(dev);
-                }
-            }
-        }
-        // Proof that both rings work. Receiving is shown by counting
-        // frames, which any live segment supplies on its own. Sending
-        // cannot be shown that way: a transmit descriptor the
-        // controller hands back only says it read the descriptor, not
-        // that anything reached the wire. So this asks a question that
-        // only the network can answer, and waits to be answered.
-        //
-        // The address to ask about is taken from the traffic itself.
-        // Asking about a made-up address proves nothing, because
-        // nobody answers for an address nobody owns: the first
-        // version asked who had 0.0.0.0 and was met, correctly, with
-        // silence.
-        "test" => {
-            let mut guard = WIRED.lock();
-            let Some(dev) = guard.as_mut() else {
-                return thyra_kernel::kprintln!("eth: not up (try `eth up`)");
-            };
-            let mut frame = [0u8; 1536];
-            let mut seen = 0u32;
-            let mut target = None;
-            for _ in 0..400 {
-                while let Some(n) = dev.recv(&mut frame) {
-                    seen += 1;
-                    if target.is_none() {
-                        target = sender_ip(&frame[..n]);
-                    }
-                }
-                thyra_kernel::sched::sleep_ms(1);
-            }
-            thyra_kernel::kprintln!("eth: {seen} frames received while listening");
-            let Some(target) = target else {
-                return thyra_kernel::kprintln!(
-                    "eth: nothing on the segment named an address to ask about"
-                );
-            };
-            thyra_kernel::kprintln!(
-                "eth: asking who has {}.{}.{}.{}",
-                target[0], target[1], target[2], target[3],
-            );
-
-            let mac = dev.station_address();
-            let probe = arp_request(&mac, &target);
-            if !dev.send(&probe) {
-                return thyra_kernel::kprintln!("eth: the transmit ring would not take a frame");
-            }
-            for _ in 0..500 {
-                while let Some(n) = dev.recv(&mut frame) {
-                    // An ARP reply addressed to us, which is the answer
-                    // to the question we just asked.
-                    if n >= 42
-                        && frame[12] == 0x08
-                        && frame[13] == 0x06
-                        && frame[21] == 2
-                        && frame[0..6] == mac[..]
-                    {
-                        return thyra_kernel::kprintln!(
-                            "eth: reply from {}.{}.{}.{} at {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                            frame[28], frame[29], frame[30], frame[31],
-                            frame[22], frame[23], frame[24], frame[25], frame[26], frame[27],
-                        );
-                    }
-                }
-                thyra_kernel::sched::sleep_ms(2);
-            }
-            thyra_kernel::kprintln!("eth: no answer to the address request");
-        }
-        _ => {
-            let up = WIRED.lock().is_some();
-            thyra_kernel::kprintln!("eth: link {}", if up { "up" } else { "not brought up" });
-        }
-    }
-});
-
-/// The address whoever sent this frame was using, if the frame says.
-///
-/// A request for an address is answered only by the machine that owns
-/// it, so the only useful address to ask about is one already in use,
-/// and the traffic on any live segment is full of them.
-fn sender_ip(frame: &[u8]) -> Option<[u8; 4]> {
-    let ethertype = u16::from_be_bytes([*frame.get(12)?, *frame.get(13)?]);
-    let ip: [u8; 4] = match ethertype {
-        // An address resolution frame carries its sender's address at
-        // a fixed place, whether it is a question or an answer.
-        0x0806 if frame.len() >= 42 => frame[28..32].try_into().ok()?,
-        // An internet datagram carries its source in its header.
-        0x0800 if frame.len() >= 34 => frame[26..30].try_into().ok()?,
-        _ => return None,
-    };
-    // The unspecified address and the broadcast one belong to nobody.
-    (ip != [0, 0, 0, 0] && ip != [255, 255, 255, 255]).then_some(ip)
-}
-
-/// An address resolution request for one address, sent to everyone.
-///
-/// The sender address is left unspecified, which is what a host with no
-/// address of its own is entitled to send, and which makes this a
-/// question rather than a claim on the network.
-fn arp_request(mac: &[u8; 6], target: &[u8; 4]) -> [u8; 42] {
-    let mut f = [0u8; 42];
-    f[0..6].copy_from_slice(&[0xff; 6]); // to everyone
-    f[6..12].copy_from_slice(mac);
-    f[12..14].copy_from_slice(&0x0806u16.to_be_bytes()); // address resolution
-    f[14..16].copy_from_slice(&1u16.to_be_bytes()); // over Ethernet
-    f[16..18].copy_from_slice(&0x0800u16.to_be_bytes()); // for IPv4
-    f[18] = 6; // hardware address length
-    f[19] = 4; // protocol address length
-    f[20..22].copy_from_slice(&1u16.to_be_bytes()); // a request
-    f[22..28].copy_from_slice(mac);
-    f[38..42].copy_from_slice(target);
-    f
-}
-
-fn enet_clocks_on() {
-    // SAFETY: the two gates this controller sits behind, on this board.
-    unsafe {
-        thyra_drivers::imx7::ccm::ccgr_on(board::CCM.base, CCGR_ENET_AXI);
-        thyra_drivers::imx7::ccm::ccgr_on(board::CCM.base, CCGR_ENET1);
-    }
-}
-
 thyra_cmd::command!("phy", "phy: the Ethernet controller and the chip on its management bus", |_| {
     use thyra_drivers::imx7::{ccm, eth::phy};
 
@@ -1246,7 +1085,10 @@ fn wifi_join(rest: &str) {
         Ok(_) => thyra_kernel::kprintln!("wifi: link UP (4-way handshake complete, keys installed)"),
         Err(e) => return thyra_kernel::kprintln!("wifi: {e}"),
     }
-    if let Err(e) = thyra_platform::net_up() {
+    // Over the radio, explicitly. This board also has a socket, and
+    // asking for whichever link is ready would hand a joined station
+    // the cable instead.
+    if let Err(e) = thyra_platform::net_up_wifi() {
         thyra_kernel::kprintln!("wifi: {e}");
     }
 }

@@ -52,10 +52,22 @@ pub fn anchor() {}
 #[used]
 static ANCHOR_AMP: fn(u8) -> Option<thyra_shell::PeerState> = amp::probe_peer;
 
-#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4", feature = "wifi-bcm43xx"))]
+#[cfg(any(
+    feature = "eth-stm32h7",
+    feature = "eth-xmc4",
+    feature = "eth-imx7",
+    feature = "wifi-bcm43xx"
+))]
 mod net;
-#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4", feature = "wifi-bcm43xx"))]
+#[cfg(any(
+    feature = "eth-stm32h7",
+    feature = "eth-xmc4",
+    feature = "eth-imx7",
+    feature = "wifi-bcm43xx"
+))]
 pub use net::net_up;
+#[cfg(feature = "wifi-bcm43xx")]
+pub use net::net_up_wifi;
 #[cfg(feature = "wifi-bcm43xx")]
 pub use net::attach_wifi;
 

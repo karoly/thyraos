@@ -166,9 +166,18 @@ mod link {
         "ETH_SRAM: netd stack runs past the region"
     );
 
+    /// Which link to bring up. This board has one, so the choice is
+    /// only ever the obvious one; the type exists so that a board with
+    /// two and a board with one are asked the same question.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Want {
+        Either,
+        Wired,
+    }
+
     /// PHY link negotiated, MAC and DMA up. Returns the device and its
     /// station address, or the error text for the shell.
-    pub fn up() -> Result<(Dev, [u8; 6]), &'static str> {
+    pub fn up(_want: Want) -> Result<(Dev, [u8; 6]), &'static str> {
         let mut mdio = glue::mdio_up();
         let addr = phy::find(&mut mdio, board::ETH_PHY_ADDR).ok_or("no PHY on MDIO")?;
         let mut bmsr = 0;
@@ -212,9 +221,9 @@ mod link {
     }
 }
 
+/// The board's radio, where it has one.
 #[cfg(feature = "wifi-bcm43xx")]
-mod link {
-    use core::cell::UnsafeCell;
+mod wireless {
     use thyra_drivers::bcm43xx::wifi::{WifiDevice, WifiEth};
     use thyra_kernel::sync::Mutex;
 
@@ -240,6 +249,167 @@ mod link {
         Ok((WifiEth(w), s.mac))
     }
 
+}
+
+/// The board's socket, where it has one. The controller and its
+/// physical layer chip are the board's; what the link negotiated is
+/// asked of the chip rather than assumed, because the controller
+/// cannot see it and has to be told.
+#[cfg(feature = "eth-imx7")]
+mod wired {
+    use board_current as board;
+    use thyra_drivers::imx7::{ccm, eth};
+    use thyra_drivers::phy;
+    use thyra_kernel::sched;
+
+    pub type Dev = eth::Eth;
+
+    /// The two clock gates the controller sits behind, from the
+    /// offsets Linux's i.MX7 clock driver uses: the interconnect at
+    /// 0x4060 is gate 6 and the controller's own at 0x4700 is gate 112.
+    const CCGR_ENET_AXI: usize = 6;
+    const CCGR_ENET1: usize = 112;
+
+    /// The interconnect clock, used only when there is no management
+    /// divider to inherit from the boot stage.
+    const ENET_IPG_HZ: u32 = 250_000_000;
+
+    pub fn up() -> Result<(Dev, [u8; 6]), &'static str> {
+        // SAFETY: the two gates this controller needs, on this board.
+        unsafe {
+            ccm::ccgr_on(board::CCM.base, CCGR_ENET_AXI);
+            ccm::ccgr_on(board::CCM.base, CCGR_ENET1);
+        }
+        // SAFETY: the address comes from the board tree, and the bus is
+        // used here and then dropped.
+        let mut bus = unsafe { eth::Fec::new(board::ENET1.base) };
+        bus.mdio_setup(ENET_IPG_HZ);
+        let addr = phy::find(&mut bus, board::ETH_PHY_ADDR).ok_or("no PHY on the management bus")?;
+        let mut bmsr = 0;
+        for _ in 0..40 {
+            bmsr = phy::bmsr(&mut bus, addr);
+            if bmsr & phy::BMSR_ANEG_DONE != 0 && bmsr & phy::BMSR_LINK != 0 {
+                break;
+            }
+            sched::sleep_ms(100);
+        }
+        if bmsr & phy::BMSR_LINK == 0 {
+            return Err("no link (cable?)");
+        }
+        let (speed, full_duplex) = phy::negotiated_gbit(&mut bus, addr);
+        eth::Eth::up(board::ENET1.base, &board::ENET_DMA, speed, full_duplex)
+    }
+
+    /// Whether a cable is in and the far end is talking. Asked before
+    /// anything is reset, so that preferring the socket over the radio
+    /// costs nothing when there is no cable.
+    pub fn carrier() -> bool {
+        // SAFETY: as above; this only reads.
+        let mut bus = unsafe { eth::Fec::new(board::ENET1.base) };
+        // SAFETY: the gates, in case nothing has opened them yet.
+        unsafe {
+            ccm::ccgr_on(board::CCM.base, CCGR_ENET_AXI);
+            ccm::ccgr_on(board::CCM.base, CCGR_ENET1);
+        }
+        bus.mdio_setup(ENET_IPG_HZ);
+        let Some(addr) = phy::find(&mut bus, board::ETH_PHY_ADDR) else {
+            return false;
+        };
+        // The link bit latches low across a drop, so a stale one would
+        // report a cable that has since been plugged back in as absent.
+        let _ = phy::bmsr(&mut bus, addr);
+        phy::bmsr(&mut bus, addr) & phy::BMSR_LINK != 0
+    }
+}
+
+/// One image, up to two links.
+///
+/// A board with both a socket and a radio does not choose between them
+/// when it is built. Which one carries traffic depends on whether a
+/// cable is in, and that is not knowable until the machine is running,
+/// so the choice is made when the link comes up and can be overridden
+/// by whoever is asking.
+#[cfg(any(feature = "wifi-bcm43xx", feature = "eth-imx7"))]
+mod link {
+    use core::cell::UnsafeCell;
+
+    #[cfg(feature = "wifi-bcm43xx")]
+    pub use super::wireless::attach;
+
+    /// Which links this image has, named so the shell can ask for one.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Want {
+        /// Whichever is ready, the socket first.
+        Either,
+        #[cfg(feature = "eth-imx7")]
+        Wired,
+        #[cfg(feature = "wifi-bcm43xx")]
+        Wireless,
+    }
+
+    /// The device the interface runs on. An enum rather than a trait
+    /// object because the interface is generic over one device type and
+    /// there are exactly two of them, both known at build time.
+    pub enum Dev {
+        #[cfg(feature = "eth-imx7")]
+        Wired(super::wired::Dev),
+        #[cfg(feature = "wifi-bcm43xx")]
+        Wireless(super::wireless::Dev),
+    }
+
+    impl thyra_hal::EthDevice for Dev {
+        fn send(&mut self, frame: &[u8]) -> bool {
+            match self {
+                #[cfg(feature = "eth-imx7")]
+                Dev::Wired(d) => d.send(frame),
+                #[cfg(feature = "wifi-bcm43xx")]
+                Dev::Wireless(d) => d.send(frame),
+            }
+        }
+
+        fn recv(&mut self, out: &mut [u8]) -> Option<usize> {
+            match self {
+                #[cfg(feature = "eth-imx7")]
+                Dev::Wired(d) => d.recv(out),
+                #[cfg(feature = "wifi-bcm43xx")]
+                Dev::Wireless(d) => d.recv(out),
+            }
+        }
+    }
+
+    /// Bring up the link `want` asks for.
+    ///
+    /// A named link is brought up or the failure is reported. Falling
+    /// back to the other one would be worse than useless: somebody who
+    /// names a link is telling us something we do not otherwise know,
+    /// and quietly using the other one hides exactly the fault they
+    /// were investigating.
+    pub fn up(want: Want) -> Result<(Dev, [u8; 6]), &'static str> {
+        match want {
+            #[cfg(feature = "eth-imx7")]
+            Want::Wired => super::wired::up().map(|(d, mac)| (Dev::Wired(d), mac)),
+            #[cfg(feature = "wifi-bcm43xx")]
+            Want::Wireless => super::wireless::up().map(|(d, mac)| (Dev::Wireless(d), mac)),
+            Want::Either => either(),
+        }
+    }
+
+    /// The socket first, and only when a cable is actually carrying: a
+    /// wired link that is merely present is worse than a radio that has
+    /// joined. Asking the physical layer chip whether it has carrier
+    /// costs nothing and resets nothing, so the question is worth
+    /// asking before either link is touched.
+    fn either() -> Result<(Dev, [u8; 6]), &'static str> {
+        #[cfg(feature = "eth-imx7")]
+        if super::wired::carrier() {
+            return super::wired::up().map(|(d, mac)| (Dev::Wired(d), mac));
+        }
+        #[cfg(feature = "wifi-bcm43xx")]
+        return super::wireless::up().map(|(d, mac)| (Dev::Wireless(d), mac));
+        #[cfg(not(feature = "wifi-bcm43xx"))]
+        Err("no cable, and this image has no other link")
+    }
+
     struct Scratch<T>(UnsafeCell<T>);
     // SAFETY: handed out exactly once, under the `NET` lock.
     unsafe impl<T> Sync for Scratch<T> {}
@@ -257,12 +427,13 @@ mod link {
         (STACK.0.get() as *mut u8, 8192)
     }
 
-    /// A WiFi station cannot listen to other stations' traffic.
+    /// Only a wired controller can be told to listen to traffic that is
+    /// not addressed to it; a radio joined to an access point cannot.
     pub fn promiscuous(_dev: &mut Dev, _on: bool) -> bool {
         false
     }
 
-    /// No settable RTC on this board.
+    /// Neither of this board's links comes with a settable clock.
     pub fn rtc_set(_y: u16, _mo: u8, _d: u8, _h: u8, _mi: u8, _s: u8) -> Option<bool> {
         None
     }
@@ -279,12 +450,12 @@ fn now_ms() -> u32 {
 
 /// Link up and the interface built, no addresses yet. Returns the
 /// error text for the shell on failure.
-fn link_up() -> Result<(), &'static str> {
+fn link_up(want: link::Want) -> Result<(), &'static str> {
     let mut net = NET.lock();
     if net.is_some() {
         return Ok(());
     }
-    let (dev, mac) = link::up()?;
+    let (dev, mac) = link::up(want)?;
     let (rx, tx) = link::scratch();
     *net = Some(Netif::new(dev, mac, rx, tx, now_ms, sched::sleep_ms));
     drop(net); // netd polls under the same lock
@@ -364,10 +535,23 @@ fn civil(secs: u32) -> (u16, u8, u8, u8, u8, u8) {
 
 // ---- shell commands ---------------------------------------------------------
 
-thyra_cmd::command!("net", "net [sniff|renew]: DHCP bring-up, status, sniffer", |args| {
+thyra_cmd::command!("net", "net [eth|wifi|sniff|renew]: DHCP bring-up, status, sniffer", |args| {
     match args.trim() {
+        // Naming a link is how a board with two is told which one to
+        // use. A bare `net` prefers the socket when a cable is
+        // carrying, which is the answer almost every time it differs.
+        #[cfg(feature = "eth-imx7")]
+        "eth" => match net_up_on(link::Want::Wired) {
+            Ok(()) => {}
+            Err(e) => kprintln!("net: {e}"),
+        },
+        #[cfg(feature = "wifi-bcm43xx")]
+        "wifi" => match net_up_on(link::Want::Wireless) {
+            Ok(()) => {}
+            Err(e) => kprintln!("net: {e}"),
+        },
         "sniff" => {
-            if let Err(e) = link_up() {
+            if let Err(e) = link_up(link::Want::Either) {
                 return kprintln!("net: {e}");
             }
             let mut guard = NET.lock();
@@ -413,14 +597,33 @@ thyra_cmd::command!("net", "net [sniff|renew]: DHCP bring-up, status, sniffer", 
                 kprintln!("net: {e}");
             }
         }
-        _ => kprintln!("usage: net [sniff|renew]"),
+        _ => kprintln!("usage: net [eth|wifi|sniff|renew]"),
     }
 });
 
 /// Link up, DHCP if not yet bound, status printed: what a bare `net`
-/// does, callable by whatever brought the link up (a WiFi join).
+/// does, over whichever link is ready.
 pub fn net_up() -> Result<(), &'static str> {
-    link_up()?;
+    net_up_on(link::Want::Either)
+}
+
+/// The same, over the radio specifically.
+///
+/// This is what a successful join should call, and the distinction is
+/// not pedantry: joining a network is a statement about which link to
+/// use, and on a board that also has a socket with a cable in it,
+/// asking for whichever link is ready would answer "the cable" and
+/// quietly ignore what was just asked for.
+#[cfg(feature = "wifi-bcm43xx")]
+pub fn net_up_wifi() -> Result<(), &'static str> {
+    net_up_on(link::Want::Wireless)
+}
+
+/// The same, over a named link. A link already up is left alone: the
+/// interface holds one device and its address, and swapping either
+/// underneath a running lease would be a different operation.
+fn net_up_on(want: link::Want) -> Result<(), &'static str> {
+    link_up(want)?;
     let mut guard = NET.lock();
     let n = guard.as_mut().expect("link_up filled it");
     let mac = n.mac();

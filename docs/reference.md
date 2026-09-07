@@ -111,6 +111,7 @@ an image for a board with no network never compiles a network stack.
 | --- | --- |
 | `eth-stm32h7` | The Ethernet controller bring up for the STM32H7, plus the generic `net`, `ntp`, `http` and `speedtest` commands and the background network task. |
 | `eth-xmc4` | The same, for the XMC4 Ethernet controller. |
+| `eth-imx7` | The i.MX7's own Ethernet controller. Unlike the two above it may be selected alongside `wifi-bcm43xx`, because the Pico-Pi has both a socket and a radio; which one carries traffic is then decided when the link comes up rather than when the image is built. |
 | `wifi-bcm43xx` | The internet protocol stack over a Broadcom BCM43xx wireless module that the image attaches at boot. The Pico-Pi requests this. |
 
 ### The kernel, the architectures, the filesystem and the graphics
@@ -201,11 +202,12 @@ the same word does a different thing on a different board.
 | `mmu` | Pico-Pi | Prints the translation tables this core is running on, read back from the hardware rather than from what the code believes it set, and names the memory attributes of the block holding the kernel and of the window shared with the companion core. |
 | `mount`, `umount` | the platform crate | Mounts a storage device under the mounted volumes directory, and unmounts it by name. |
 | `mu` | Pico-Pi, both images | Prints this core's side of the messaging unit, which is the doorbell between the two processors, together with the number of doorbells it has taken. On the main processor `mu ring` rings the doorbell and `mu ack` acknowledges on the other side's behalf, both for bring up. |
-| `net` | a connectivity feature | Brings the network up by the dynamic host configuration protocol, reports its state, and can print the packets it sees. |
+| `net` | a connectivity feature | Brings the network up by the dynamic host configuration protocol, reports its state, and can print the packets it sees. On a board with more than one link, `net eth` and `net wifi` name which to use, and a bare `net` prefers the socket when a cable is carrying. A link already up is left alone. |
 | `now` | `--example shell` with `stm32h7-bench` or `xmc4-bench` | Prints the microsecond timebase, which is the clock the measurements use. |
 | `ntp` | a connectivity feature | Asks a time server for the time and sets the real time clock from it, in coordinated universal time. |
 | `peek`, `poke` | the platform crate | Reads words of memory, and writes one. Neither checks anything: a bad address ends the shell thread. |
 | `pin` | XpressReal T3 | Runs a busy thread pinned to one core, and reports the core the scheduler actually put it on. |
+| `phy` | Pico-Pi | Reports the Ethernet controller's clock gates and management divider, then the identity and link state of the physical layer chip on its management bus. It only reads, so it answers "is this wired the way I think" without disturbing a link that is carrying traffic. |
 | `pmic` | Pico-Pi | Prints the power management chip's supply rails and their voltages. |
 | `prime` | the platform crate | Asks the worker core whether a number is prime, and reports both the time the worker spent and the round trip, which is how the cost of the cross core path is measured. |
 | `ps` | any shell | Prints the thread table with the state, the priority and the core of each thread. On a board with a peer core it asks that core for its table too. |
