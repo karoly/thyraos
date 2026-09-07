@@ -49,10 +49,13 @@ fn platform_tasks() {
     m4_stop();
     M4_RING.reset(thyra_arch_armv7a::dcache_clean);
 
-    // Configure the CAAM TRNG once so entropy is ready when WiFi needs
-    // an SNonce (and for the `caam` command).
-    if !CAAM.init() {
-        thyra_kernel::kprintln!("caam: TRNG did not validate at boot (SNonce will use fallback)");
+    // Instantiate the crypto engine's generator once, so entropy is
+    // ready when WiFi needs a nonce (and for the `caam` command). The
+    // entropy source feeds it and is configured as part of this; the
+    // source's own registers never produce a validated block on this
+    // part, which is why the engine is asked instead of read.
+    if let Err(e) = CAAM_JR.rng_instantiate(&CAAM) {
+        thyra_kernel::kprintln!("caam: {e} (a nonce will use the fallback)");
     }
 
     // The IP stack runs on the WiFi module once it is joined.
@@ -306,38 +309,37 @@ thyra_cmd::command!("pmic", "pmic: the PFUZE3000's rails", |_| {
     }
 });
 
-thyra_cmd::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_| {
-    // Re-run the entropy-delay search in case it did not validate at
-    // boot, then draw twice and confirm the draws differ.
-    let ok = CAAM.init();
+thyra_cmd::command!("caam", "caam: hardware entropy from the crypto engine", |_| {
+    // Instantiate again in case it did not take at boot, then draw
+    // twice and confirm the draws differ. Two identical draws would
+    // mean a generator that is running but not reseeding, which is
+    // worse than one that refuses, because it looks like it works.
+    if let Err(e) = CAAM_JR.rng_instantiate(&CAAM) {
+        return thyra_kernel::kprintln!(
+            "caam: {e} (rtmctl {:#010x}, rdsta {:#010x})",
+            CAAM.rtmctl(),
+            CAAM.rdsta(),
+        );
+    }
     thyra_kernel::kprintln!(
-        "caam: init {ok}, rtmctl {:#010x} rdsta {:#010x}",
-        CAAM.rtmctl(),
+        "caam: generator instantiated, rdsta {:#010x}",
         CAAM.rdsta()
     );
     let mut a = [0u8; 16];
     let mut b = [0u8; 16];
-    let oka = CAAM.fill(&mut a);
-    let okb = CAAM.fill(&mut b);
-    if oka && okb {
-        thyra_kernel::kprintln!("caam: draw1 {:02x?}", a);
-        thyra_kernel::kprintln!("caam: draw2 {:02x?}", b);
-        if a == b {
-            thyra_kernel::kprintln!("caam: WARNING two draws identical");
-        } else {
-            thyra_kernel::kprintln!("caam: OK (hardware entropy, draws differ)");
+    match (CAAM_JR.rng_fill(&mut a), CAAM_JR.rng_fill(&mut b)) {
+        (Ok(()), Ok(())) => {
+            thyra_kernel::kprintln!("caam: draw1 {:02x?}", a);
+            thyra_kernel::kprintln!("caam: draw2 {:02x?}", b);
+            if a == b {
+                thyra_kernel::kprintln!("caam: WARNING two draws identical");
+            } else {
+                thyra_kernel::kprintln!("caam: OK (hardware entropy, draws differ)");
+            }
         }
-    } else {
-        thyra_kernel::kprintln!("caam: TRNG read failed (oka {oka} okb {okb})");
+        (Err(e), _) | (_, Err(e)) => thyra_kernel::kprintln!("caam: {e}"),
     }
 });
-
-// ---- Cortex-M4 lifecycle ---------------------------------------------------
-// The M4 kernel image rides inside this one; `m4 start` copies it to
-// DDR, plants SP/PC at the M4 boot location and releases the core via
-// the SRC. Facts from U-Boot's imx_bootaux.c and imx7 imx-regs.h:
-// boot words at OCRAM_S 0x0018_0000, SRC_M4RCR at 0x3039_000C with
-// SW_M4C_NON_SCLR_RST = bit 0 (hold in reset) and ENABLE_M4 = bit 3.
 
 static M4_IMAGE: &[u8] = include_bytes!(env!("THYRA_M4_IMAGE"));
 
@@ -1092,6 +1094,17 @@ fn wifi_join(rest: &str) {
         thyra_kernel::kprintln!("wifi: {e}");
     }
 }
+
+/// The crypto engine's first job ring, and the memory it works out of.
+///
+/// SAFETY: both come from this board's device tree, and nothing else
+/// uses either.
+static CAAM_JR: thyra_drivers::imx7::caam::JobRing = unsafe {
+    thyra_drivers::imx7::caam::JobRing::new(
+        thyra_drivers::imx7::caam::job_ring_base(board::CAAM.base, 0),
+        board::CAAM_DMA.base,
+    )
+};
 
 /// The CAAM TRNG, the board's hardware entropy source.
 static CAAM: thyra_drivers::imx7::caam::CaamRng =

@@ -147,6 +147,17 @@
         thyra,export = "ENET_DMA";
     };
 
+    /* The crypto engine's job ring memory: the rings it reads jobs from
+     * and writes results to, the descriptor it runs, and the buffer it
+     * writes entropy into. Inside SHARED_ADDR's window like the
+     * Ethernet controller's, and for the same reason: the engine moves
+     * this memory itself and is not in the A7's coherency domain. */
+    caam-dma {
+        compatible = "thyra,region";
+        reg = <0x80ea0000 0x1000>;
+        thyra,export = "CAAM_DMA";
+    };
+
     /* ENET1: the Ethernet controller behind the RJ45. Read out of the
      * board's own device tree at the U-Boot prompt: RGMII with the
      * physical layer chip at management address 1, whose reset line is
