@@ -141,18 +141,158 @@ fn led_init() {
     LED_BANK.dir_output(LED_PIN);
 }
 
-/// One second on, one second off, on this core's own clock.
-static BLINKER: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+// ---- fading it -------------------------------------------------------------
+// The pad the LED sits on has eight alternate functions and none of
+// them is a timer output, so there is no hardware that can dim this
+// light. It is switched on and off quickly enough instead, which needs
+// a clock far below the kernel's 100 Hz tick and a core with nothing
+// more urgent to do. This core is exactly that.
 
-fn blinker() {
+/// The cycle counter in the core's debug unit, which has to be turned
+/// on before it counts. It is the only clock here fine enough to time a
+/// fraction of a millisecond.
+const DEMCR: usize = 0xE000_EDFC;
+const DEMCR_TRCENA: u32 = 1 << 24;
+const DWT_CTRL: usize = 0xE000_1000;
+const DWT_CYCCNT: usize = 0xE000_1004;
+const DWT_CYCCNTENA: u32 = 1 << 0;
+
+fn cycles() -> u32 {
+    // SAFETY: a read of this core's own debug counter.
+    unsafe { core::ptr::read_volatile(DWT_CYCCNT as *const u32) }
+}
+
+/// Start the cycle counter, and report whether it actually runs. Not
+/// every part implements it, and one that does not would leave every
+/// wait below returning at once, which reads as a light stuck on.
+fn cycle_counter_on() -> bool {
+    // SAFETY: this core's own debug unit.
+    unsafe {
+        let demcr = DEMCR as *mut u32;
+        core::ptr::write_volatile(demcr, core::ptr::read_volatile(demcr) | DEMCR_TRCENA);
+        let ctrl = DWT_CTRL as *mut u32;
+        core::ptr::write_volatile(ctrl, core::ptr::read_volatile(ctrl) | DWT_CYCCNTENA);
+    }
+    let a = cycles();
+    // A few hundred instructions, so a running counter has certainly moved.
+    for _ in 0..1000 {
+        core::hint::spin_loop();
+    }
+    cycles() != a
+}
+
+fn wait_cycles(n: u32) {
+    let t0 = cycles();
+    while cycles().wrapping_sub(t0) < n {
+        core::hint::spin_loop();
+    }
+}
+
+/// Switching rate. Fast enough that the eye reads a steady brightness
+/// rather than a flicker, slow enough that a kernel tick landing inside
+/// a period disturbs only a fraction of one.
+const PWM_HZ: u32 = 200;
+const PWM_PERIOD_CYCLES: u32 = CPU_HZ / PWM_HZ;
+
+/// Brightness is carried as a fraction of this. A power of two keeps
+/// the arithmetic exact and the divisions cheap.
+const FULL: u64 = 4096;
+
+/// How many switching periods one direction of the fade takes, so the
+/// travel is about a second and a half each way.
+const STEPS: u32 = 300;
+
+/// The bounce, as an easing: a value that overshoots its target and
+/// settles onto it in three diminishing hops.
+///
+/// The usual form of this is written in floating point, with a
+/// coefficient of 7.5625 and a divisor of 2.75. Neither is arbitrary:
+/// they are 121/16 and 11/4, chosen so the four parabolic arcs meet
+/// exactly at 0.75, 0.9375 and 0.984375 of the way up. Written as those
+/// fractions the whole curve is integer arithmetic, which suits a core
+/// with no floating point far better than an approximation of the
+/// decimals would.
+/// The arithmetic is signed, and that is the whole of it. Each arc is a
+/// parabola centred inside its own segment, so the shifted time is
+/// negative over the first half of that segment and squaring is what
+/// turns it back into a rise. Written in unsigned arithmetic the
+/// subtraction underflows on the second arc's very first step, which is
+/// what the first version of this did: it panicked the core on the way
+/// up, having looked perfect in a check written in a language whose
+/// integers are signed.
+fn ease_out_bounce(step: u32, steps: u32) -> u64 {
+    let full = FULL as i64;
+    let t = step as i64 * full / steps as i64;
+    let (t, base) = if t < full * 4 / 11 {
+        (t, 0)
+    } else if t < full * 8 / 11 {
+        (t - full * 6 / 11, full * 3 / 4)
+    } else if t < full * 10 / 11 {
+        (t - full * 9 / 11, full * 15 / 16)
+    } else {
+        (t - full * 21 / 22, full * 63 / 64)
+    };
+    (121 * t * t / (16 * full) + base).clamp(0, full) as u64
+}
+
+/// Perceived brightness against duty cycle is not a straight line: the
+/// eye is far more sensitive at the dark end, so a duty cycle that
+/// climbs evenly appears to leap to full brightness and then crawl.
+/// Squaring the level cancels most of that, which is what makes the
+/// bounce read as a bounce rather than as a flicker near the top.
+fn perceptual(level: u64) -> u64 {
+    level * level / FULL
+}
+
+/// One switching period at the given brightness.
+fn pwm_period(duty: u64) {
+    let on = (PWM_PERIOD_CYCLES as u64 * duty / FULL) as u32;
+    let off = PWM_PERIOD_CYCLES - on;
+    if on > 0 {
+        LED_BANK.set(LED_PIN, true);
+        wait_cycles(on);
+    }
+    if off > 0 {
+        LED_BANK.set(LED_PIN, false);
+        wait_cycles(off);
+    }
+}
+
+/// The light, fading up and down, bouncing onto each end.
+///
+/// Both directions ease out, so each one bounces as it arrives: the
+/// rise settles onto full brightness and the fall settles onto
+/// darkness. Reversing the curve instead would put both bounces at the
+/// top, which is a different and much less pleasing motion.
+///
+/// This runs at a priority below every service on this core, so a query
+/// from the other processor preempts it. That costs a fraction of one
+/// switching period, which is invisible, and it means the fade never
+/// delays anything that matters.
+static FADER: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+
+fn fader() {
     led_init();
-    let mut on = false;
+    if !cycle_counter_on() {
+        thyra_kernel::kprintln!("led: no cycle counter, falling back to blinking");
+        loop {
+            LED_BANK.set(LED_PIN, true);
+            thyra_kernel::sched::sleep(50);
+            LED_BANK.set(LED_PIN, false);
+            thyra_kernel::sched::sleep(50);
+        }
+    }
+    let mut step = 0;
+    let mut rising = true;
     loop {
-        on = !on;
-        LED_BANK.set(LED_PIN, on);
-        // Half a second at this kernel's 100 Hz tick, so the light is
-        // slow enough to read as a cadence rather than a flicker.
-        thyra_kernel::sched::sleep(50);
+        let eased = ease_out_bounce(step, STEPS);
+        let level = if rising { eased } else { FULL - eased };
+        pwm_period(perceptual(level));
+        step += 1;
+        if step > STEPS {
+            step = 0;
+            rising = !rising;
+        }
     }
 }
 
@@ -166,7 +306,9 @@ fn platform_tasks() {
     // without this the linker never takes those objects and the core
     // comes up unable to answer anything.
     thyra_platform::anchor();
-    BLINKER.spawn("blink", 1, blinker).unwrap();
+    // Below the services, so it uses the core's idle time and never
+    // stands in front of a request from the other processor.
+    FADER.spawn("fade", 200, fader).unwrap();
 }
 
 #[cfg(feature = "examples")]
