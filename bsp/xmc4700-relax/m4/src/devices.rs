@@ -174,15 +174,14 @@ fn flash_status() {
 // after the next flash, which is the whole proof that the domain
 // survives.
 
-/// The calendar, read with `cat /dev/rtc0`. There is no verb to set it:
-/// see `xmc4::rtc::set_hms` for why the part will not take one.
+/// The calendar, read with `cat /dev/rtc0` and set with `date`.
 fn rtc_status() {
     use thyra_drivers::xmc4::rtc;
     let Some((source, kept)) = rtc::init() else {
         return kprintln!("  the hibernate domain does not answer");
     };
     let (h, mi, s, y, mo, d) = rtc::now();
-    kprintln!("  {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} (counting from the last cold start)");
+    kprintln!("  {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}");
     kprintln!(
         "  {}, {}",
         match source {
@@ -199,7 +198,7 @@ fn rtc_status() {
 static RTC_DEVICE: dev::Device = dev::Device {
     name: "rtc0",
     class: dev::Class::Other("rtc"),
-    info: "calendar in the hibernate domain, free-running (survives reset; cannot be set)",
+    info: "calendar in the hibernate domain (survives reset; `date` or `ntp` sets it)",
     block: None,
     flash: None,
     reserved: 0,
@@ -279,6 +278,55 @@ static CRC_DEVICE: dev::Device = dev::Device {
     reserved: 0,
     status: Some(crc_status),
 };
+
+// Setting the clock is an action, so it keeps a verb; reading it is
+// `cat /dev/rtc0`. `ntp` sets the same calendar from the network.
+thyra_cmd::command!(
+    "date",
+    "date [YYYY-MM-DD] [HH:MM:SS]: set the calendar (read it with cat /dev/rtc0)",
+    |args| {
+        use thyra_drivers::xmc4::rtc;
+        if rtc::init().is_none() {
+            return kprintln!("date: the hibernate domain does not answer");
+        }
+        let mut set_any = false;
+        for field in args.split_whitespace() {
+            if let Some((y, rest)) = field.split_once('-') {
+                let Some((mo, d)) = rest.split_once('-') else {
+                    return kprintln!("date: want YYYY-MM-DD");
+                };
+                match (y.parse(), mo.parse(), d.parse()) {
+                    (Ok(y @ 2000..=2199), Ok(mo @ 1..=12), Ok(d @ 1..=31)) => {
+                        if !rtc::set_ymd(y, mo, d) {
+                            return kprintln!("date: the calendar did not take the date");
+                        }
+                        set_any = true;
+                    }
+                    _ => return kprintln!("date: {field} is not a date in range"),
+                }
+            } else if let Some((h, rest)) = field.split_once(':') {
+                let Some((mi, s)) = rest.split_once(':') else {
+                    return kprintln!("date: want HH:MM:SS");
+                };
+                match (h.parse(), mi.parse(), s.parse()) {
+                    (Ok(h @ 0..24), Ok(mi @ 0..60), Ok(s @ 0..60)) => {
+                        if !rtc::set_hms(h, mi, s) {
+                            return kprintln!("date: the calendar did not take the time");
+                        }
+                        set_any = true;
+                    }
+                    _ => return kprintln!("date: {field} is not a time in range"),
+                }
+            } else {
+                return kprintln!("usage: date [YYYY-MM-DD] [HH:MM:SS]");
+            }
+        }
+        if !set_any {
+            return kprintln!("usage: date [YYYY-MM-DD] [HH:MM:SS]   (read: cat /dev/rtc0)");
+        }
+        rtc_status();
+    }
+);
 
 /// Put this board's devices in the registry. Called once from the
 /// platform's `platform_tasks`, in every image.

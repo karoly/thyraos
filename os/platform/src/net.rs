@@ -117,13 +117,11 @@ mod glue {
         eth::Eth::up(&board::ETH_SRAM, mac, speed100, full_duplex)
     }
 
-    /// The XMC has a calendar and it runs, but nothing here can set
-    /// it: a write to the register holding the time is never retired by
-    /// the hibernate domain. `thyra_drivers::xmc4::rtc::set_hms` has
-    /// the evidence. `ntp` still reports the network time; it just
-    /// cannot store it on this board.
-    pub fn rtc_set(_y: u16, _mo: u8, _d: u8, _h: u8, _mi: u8, _s: u8) -> Option<bool> {
-        None
+    /// The XMC's calendar lives in the hibernate domain and needs no
+    /// crystal, so `ntp` can set it like any other board's.
+    pub fn rtc_set(y: u16, mo: u8, d: u8, h: u8, mi: u8, s: u8) -> Option<bool> {
+        use thyra_drivers::xmc4::rtc;
+        Some(rtc::init().is_some() && rtc::set_ymd(y, mo, d) && rtc::set_hms(h, mi, s))
     }
 }
 

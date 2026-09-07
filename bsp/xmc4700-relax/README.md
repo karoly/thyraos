@@ -141,30 +141,29 @@ changes.
   - DTS conversion is `T[°C] = (RESULT − 605) / 2.05` (datasheet V1.1
     §3.2.5), valid with `DTSCON.BGTRIM = 8`, `REFTRIM = 4`, which the
     driver programs. ±1 °C linearity, ±6 °C offset.
-  - **RTC** reads but cannot be set, and the second half is a hardware
-    fact rather than a missing feature. The calendar lives in the
-    hibernate domain, runs off the 32.768 kHz crystal, and survives
-    resets and reflashes, so `cat /dev/rtc0` reports how long it is
-    since the last cold start. Writes to `TIM1` (year, month) retire
-    normally; writes to **`TIM0`** (hours, minutes, seconds and the day
-    of the month) are never retired by the domain. `MIRRSTS` keeps its
-    TIM0 bit set indefinitely and every later update queues behind it,
-    which freezes the calendar as the CPU sees it while the counter
-    underneath keeps time; a reset clears the view. Tried on silicon
-    with the counter running (Infineon's own `XMC_RTC_SetTime`
-    sequence), with the counter stopped and verified frozen first, with
-    the hibernate domain freshly out of reset and the counter never
-    enabled, and with the counter enabled after staging the write.
-    `CTR`, `HDCR` and `OSCULCTRL` writes retire in all of those, so the
-    mirror interface is healthy and this is specific to TIM0. Settling
-    it needs the RM's RTC chapter at register level.
-  - **A wedged TIM0 mirror strands the board, and only removing power
-    clears it.** The hibernate domain outlives resets and reflashes, so
-    a stuck transfer survives both: the board then boots to complete
-    silence, with the J-Link reporting the core running. Nothing in the
-    tree writes TIM0, so this is only reachable by poking it by hand;
-    if you do, unplug the USB. `rtc::init` now clears a mirror it finds
-    stuck by resetting the hibernate domain, which costs the count.
+  - **RTC** reads and sets, and the calendar survives resets and
+    reflashes because the hibernate domain does. `cat /dev/rtc0` reads
+    it, `date` and `ntp` set it. The one rule that matters is RM
+    section 10.3: **TIM0 must be written before TIM1, and the transfer
+    to the hibernate domain starts only once both have been written.**
+    A lone TIM0 write does not simply fail, it arms a transfer that can
+    never start: `MIRRSTS` keeps that register's bit set for good and
+    every later update, the counter's own included, queues behind it,
+    which freezes the calendar as software sees it. So setting only the
+    time still writes both halves, reading the other half back out of
+    the mirror first. The counter keeps running throughout, which is
+    the manual's own order in 10.8.1 (enable, then program). Cost most
+    of a session before the manual was to hand; XMCLib writes both
+    registers in `XMC_RTC_SetTime` and never splits them, which is the
+    same rule expressed as code.
+  - **A half-written time pair strands the board, and only removing
+    power clears it.** The hibernate domain outlives resets and
+    reflashes, so a transfer waiting for its TIM1 partner survives
+    both: the board then boots to complete silence, with the J-Link
+    reporting the core running. The driver always writes the pair, so
+    this needs poking TIM0 by hand; if you do, unplug the USB.
+    `rtc::init` clears a mirror it finds stuck by resetting the
+    hibernate domain, which costs the count.
   - `cpuclk::calibrate` **busy-polls the RTC seconds**, so anything that
     stops the RTC while it runs starves it and the console goes silent
     (hit while probing the above). Its bound was seven seconds of
@@ -179,7 +178,7 @@ changes.
   the analog ports. ERU is still worth having for the digital ports;
   it just cannot replace the polled button on this board.
 - **`/dev`** holds everything this board drives, not just its storage:
-  `sd0`, `flash0`, `console`, `rtc0` (calendar), `temp0` (die
+  `sd0`, `flash0`, `console`, `rtc0` (calendar, settable), `temp0` (die
   temperature), `timer0` (the microsecond timebase) and `crc0` (the FCE).
   `cat /dev/<name>` reads one. The `temp` and `now` commands are gone
   because that is all they did; `crc` stays, because it proves the

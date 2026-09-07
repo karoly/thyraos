@@ -196,42 +196,61 @@ pub fn now() -> (u8, u8, u8, u16, u8, u8) {
 
 /// Whether the CPU's view of the calendar is frozen.
 ///
-/// A pending mirror transfer on `TIM0` blocks every later update to
-/// that register, the counter's own included, so `now` keeps returning
-/// the same reading. The counter underneath is unaffected: reset the
-/// core and the true time reappears.
+/// A half-written time pair leaves the transfer waiting forever (see
+/// [`write_time`]), and every later update to those registers, the
+/// counter's own included, queues behind it. `now` then keeps
+/// returning the same reading while the counter underneath keeps time.
 pub fn view_frozen() -> bool {
     reg(MIRRSTS) & MIRR_RTC_TIM0 != 0
 }
 
-/// Not supported on this part yet, and deliberately a refusal rather
-/// than a write.
+/// Write both halves of the calendar, TIM0 first.
 ///
-/// `TIM0` holds the hours, minutes and seconds, and a write to it is
-/// never retired by the hibernate domain: `MIRRSTS` keeps its TIM0 bit
-/// set indefinitely and every later update to the register queues
-/// behind it, which freezes the calendar as the CPU sees it. Attempting
-/// the write is therefore worse than declining it.
+/// The pair is the unit, and this is the whole subtlety of the block.
+/// From the reference manual, section 10.3: "For consistent write to
+/// the timer registers TIM0 and TIM1, the register TIM0 has to be
+/// written before the register TIM1. Transfer of the new values from
+/// the register mirror starts only after both registers have been
+/// written."
 ///
-/// Tried on silicon, all with the same result: the counter running (the
-/// sequence Infineon's own `XMC_RTC_SetTime` uses), the counter
-/// provably stopped and verified frozen first, the hibernate domain
-/// freshly out of reset with the counter never enabled, and enabling
-/// the counter after staging the write. `TIM1` writes retire normally
-/// in the same states, as do `CTR`, `HDCR` and `OSCULCTRL`, so the
-/// interface itself is healthy and this is specific to `TIM0`.
+/// So writing TIM0 on its own does not merely fail: it arms a transfer
+/// that can never start, which wedges the register's mirror bit
+/// permanently and freezes the calendar as software sees it. Setting
+/// only the time or only the date therefore still writes both, reading
+/// the half that is not changing back out of the mirror first.
 ///
-/// Resolving it needs the XMC4700 reference manual's RTC chapter,
-/// which is not public in the register-level detail this wants.
-pub fn set_hms(_h: u8, _m: u8, _s: u8) -> bool {
-    false
+/// The counter keeps running throughout, which is the manual's own
+/// order in section 10.8.1: enable, then program.
+fn write_time(raw0: u32, raw1: u32) -> bool {
+    if !mirror_idle(MIRR_RTC_TIM0) {
+        return false;
+    }
+    set(TIM0, raw0);
+    if !mirror_idle(MIRR_RTC_TIM1) {
+        return false;
+    }
+    set(TIM1, raw1);
+    // Only now does the transfer start; wait for it so a caller that
+    // reads back immediately sees the value in the domain, not just in
+    // the mirror.
+    mirror_idle(MIRR_RTC_TIM0) && mirror_idle(MIRR_RTC_TIM1)
 }
 
-/// Not supported, for the same reason as [`set_hms`]: the day of the
-/// month lives in `TIM0` alongside the time, so setting the date means
-/// writing that register too. The year and month in `TIM1` do take a
-/// write, but a calendar with a settable year and a frozen clock is not
-/// worth having.
-pub fn set_ymd(_year: u16, _month: u8, _day: u8) -> bool {
-    false
+pub fn set_hms(h: u8, m: u8, s: u8) -> bool {
+    let date = reg(TIM0) & 0x1f00_0000; // the day, which is not changing
+    write_time(
+        date | ((h as u32 & 0x1f) << 16) | ((m as u32 & 0x3f) << 8) | (s as u32 & 0x3f),
+        reg(TIM1),
+    )
+}
+
+/// `month` and `day` are 1-based; the hardware's fields are not, so
+/// both lose one on the way in.
+pub fn set_ymd(year: u16, month: u8, day: u8) -> bool {
+    let time = reg(TIM0) & 0x001f_3f3f; // the clock, which is not changing
+    let dow = reg(TIM1) & 0x7;
+    write_time(
+        time | ((day.saturating_sub(1) as u32 & 0x1f) << 24),
+        dow | ((month.saturating_sub(1) as u32 & 0x0f) << 8) | ((year as u32) << 16),
+    )
 }
