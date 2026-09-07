@@ -119,10 +119,10 @@ These features tune one crate rather than composing an image.
 
 | crate | feature | effect |
 | --- | --- | --- |
-| `thyra-kernel` | `big-apps` | The application arena grows to 512 kibibytes, for boards with memory to spare. The Pico-Pi requests it. |
+| `thyra-kernel` | `big-apps` | The application arena grows to 512 KiB, for boards with memory to spare. The Pico-Pi requests it. |
 | `thyra-arch-armv7em` | `v8m` | Builds for ARMv8-M mainline parts such as the Cortex-M33. Everything in the port is compatible except the memory protection unit, whose register format differs, so the stack guards become inert until a backend for it exists. The two Thingy:53 images request it. |
 | `thyra-arch-riscv64` | `m-mode` | Builds for a part that implements machine and user mode only, with no supervisor interface underneath. The MAiX Amigo requests it. |
-| `thyra-fs-fat` | `exfat-upcase-ram` | Holds the whole exFAT upper case table, which is 128 kibibytes, in memory per mounted volume instead of walking the compressed table on disk for every character outside the ASCII range. No board requests it today. |
+| `thyra-fs-fat` | `exfat-upcase-ram` | Holds the whole exFAT upper case table, which is 128 KiB, in memory per mounted volume instead of walking the compressed table on disk for every character outside the ASCII range. No board requests it today. |
 | `thyra-gui` | `ttf`, `widgets` | Font rendering and the widget set. Both are on by default. |
 
 ## Part two: the shell commands
@@ -176,7 +176,7 @@ the same word does a different thing on a different board.
 | `dac` | `--example shell` with `stm32h7-bench` | Drives the digital to analogue converter and reads the result back through the analogue to digital converter, so the two check each other. |
 | `date` | `--example shell` with `stm32h7-bench` | Prints the real time clock's calendar, and sets the time or the date when given one. |
 | `df` | the platform crate | Prints the size, the used space and the free space of every mounted volume. |
-| `dmatest` | `--example shell` with `stm32h7-bench` | Copies 64 kibibytes with the direct memory access controller and verifies the result. |
+| `dmatest` | `--example shell` with `stm32h7-bench` | Copies 64 KiB with the direct memory access controller and verifies the result. |
 | `dt` | the platform crate | Lists or prints the hardware description that the firmware passed, which is what the board says exists as opposed to what came up. |
 | `echo` | any shell | Prints its arguments. |
 | `eth` | `--example shell` with a bench that has Ethernet | Reads the Ethernet physical layer chip over its management interface, and reports its identity, its link state and the negotiated mode. |
