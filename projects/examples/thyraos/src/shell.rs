@@ -343,22 +343,13 @@ mod rtd16xx_hw {
 #[cfg(feature = "xmc4-bench")]
 mod xmc_hw {
     use super::*;
-    use thyra_drivers::xmc4::{ccu4, dts, fce};
+    use thyra_drivers::xmc4::fce;
 
-    thyra_cmd::command!("temp", "die temperature (SCU DTS)", |_| {
-        match dts::measure() {
-            None => kprintln!("dts: measurement timeout"),
-            Some((raw, milli_c)) => kprintln!(
-                "die temperature {}.{:02} degC (raw {raw})",
-                milli_c / 1000,
-                (milli_c % 1000).unsigned_abs() / 10
-            ),
-        }
-    });
-
-    thyra_cmd::command!("now", "microsecond timebase (CCU4)", |_| {
-        kprintln!("micros: {}", ccu4::micros()); // started by the platform
-    });
+    // `temp` and `now` used to live here and only printed what they
+    // read, so they are `cat /dev/temp0` and `cat /dev/timer0` now; the
+    // board registers both. `crc` stays because it proves the hardware
+    // against a software implementation rather than reporting a value.
+    // See ADR 0003.
 
     thyra_cmd::command!("crc", "hardware CRC vs soft cross-check (FCE)", |_| {
         let mut c = fce::Crc::new();

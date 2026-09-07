@@ -158,10 +158,18 @@ changes.
     `CTR`, `HDCR` and `OSCULCTRL` writes retire in all of those, so the
     mirror interface is healthy and this is specific to TIM0. Settling
     it needs the RM's RTC chapter at register level.
+  - **A wedged TIM0 mirror strands the board, and only removing power
+    clears it.** The hibernate domain outlives resets and reflashes, so
+    a stuck transfer survives both: the board then boots to complete
+    silence, with the J-Link reporting the core running. Nothing in the
+    tree writes TIM0, so this is only reachable by poking it by hand;
+    if you do, unplug the USB. `rtc::init` now clears a mirror it finds
+    stuck by resetting the hibernate domain, which costs the count.
   - `cpuclk::calibrate` **busy-polls the RTC seconds**, so anything that
     stops the RTC while it runs starves it and the console goes silent
-    (hit while probing the above). Stopping the counter is only safe
-    once calibration has printed its result.
+    (hit while probing the above). Its bound was seven seconds of
+    spinning per edge, twice, at priority 1; it is two now. Stopping the
+    counter is still only safe once calibration has printed its result.
 
   Planned: VADC, GPDMA, CAN, CCU8/PWM, WDT. **Not** ERU-for-buttons:
   the plan that used to sit here assumed the buttons could raise pin
@@ -170,6 +178,13 @@ changes.
   map (checked against Infineon's `xmc4_eru_map.h`), because those are
   the analog ports. ERU is still worth having for the digital ports;
   it just cannot replace the polled button on this board.
+- **`/dev`** holds everything this board drives, not just its storage:
+  `sd0`, `flash0`, `console`, `rtc0` (calendar), `temp0` (die
+  temperature), `timer0` (the microsecond timebase) and `crc0` (the FCE).
+  `cat /dev/<name>` reads one. The `temp` and `now` commands are gone
+  because that is all they did; `crc` stays, because it proves the
+  engine against a software implementation rather than reporting a
+  value. See ADR 0003.
 - **Devices** (all hardware-verified, named by silkscreen label):
   `LED1` = P5.9, `LED2` = P5.8, `BUTTON1` = P15.13, `BUTTON2` = P15.12
   (buttons active low). Check them with `led` / `button` in the shell.

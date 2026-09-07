@@ -128,8 +128,15 @@ fn hib_init() -> bool {
 
 /// Busy-capture the cycle counter at a seconds edge. Bounded; `None`
 /// if the RTC stops ticking under us.
+///
+/// The bound is a little over two seconds of spinning at 144 MHz, and
+/// the edge it waits for is at most one second away. It used to be
+/// 200 million iterations, about seven seconds, twice: with a stopped
+/// or frozen RTC this task then held the CPU at priority 1 for a
+/// quarter of a minute and the console looked dead. Being generous
+/// with a busy-wait bound is not free.
 fn edge_cycles(last: u32) -> Option<(u32, u32)> {
-    for _ in 0..200_000_000u32 {
+    for _ in 0..60_000_000u32 {
         let s = seconds();
         if s != last {
             return Some((unsafe { read_volatile(DWT_CYCCNT as *const u32) }, s));

@@ -206,10 +206,92 @@ static RTC_DEVICE: dev::Device = dev::Device {
     status: Some(rtc_status),
 };
 
+// ---- the rest of the silicon this board drives -------------------------------
+// Each of these had a command of its own that did nothing but print
+// what it read, which is the pattern ADR 0003 retires. They are
+// devices: they exist, they came up, and they have state worth
+// reading, so they belong in `/dev` next to the storage.
+
+/// The die temperature sensor in the SCU.
+fn temp_status() {
+    match thyra_drivers::xmc4::dts::measure() {
+        None => kprintln!("  measurement timed out"),
+        Some((raw, milli_c)) => kprintln!(
+            "  {}.{:02} degC (raw {raw})",
+            milli_c / 1000,
+            (milli_c % 1000).unsigned_abs() / 10
+        ),
+    }
+}
+
+static TEMP_DEVICE: dev::Device = dev::Device {
+    name: "temp0",
+    class: dev::Class::Other("sensor"),
+    info: "die temperature sensor (SCU DTS), (RESULT - 605) / 2.05 degC",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(temp_status),
+};
+
+/// The microsecond timebase every measurement on this board is against.
+fn timer_status() {
+    let a = thyra_drivers::xmc4::ccu4::micros();
+    let b = thyra_drivers::xmc4::ccu4::micros();
+    kprintln!("  {a} us since boot");
+    // A timebase that reads the same twice in a row is stopped, and a
+    // stopped one silently turns every measurement into zero.
+    if a == b {
+        kprintln!("  WARNING not advancing (is the CCU clock domain gated?)");
+    }
+}
+
+static TIMER_DEVICE: dev::Device = dev::Device {
+    name: "timer0",
+    class: dev::Class::Other("timer"),
+    info: "microsecond timebase on CCU4 slice 0, 32-bit and wrapping",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(timer_status),
+};
+
+/// The CRC engine. `crc` stays a command because it cross-checks the
+/// hardware against a software implementation, which is a test rather
+/// than a reading; this says the engine is there and answering.
+fn crc_status() {
+    let mut c = thyra_drivers::xmc4::fce::Crc::new();
+    // A fixed vector, so the number below is a constant this board
+    // either reproduces or does not.
+    let hw = c.checksum(&[0x1234_5678u32, 0x9ABC_DEF0, 0xDEAD_BEEF, 0xC0FF_EE00]);
+    kprintln!(
+        "  CRC-32/MPEG-2, test vector {hw:#010x} ({})",
+        if hw == 0x2496_4540 { "as expected" } else { "NOT the expected 0x24964540" }
+    );
+}
+
+static CRC_DEVICE: dev::Device = dev::Device {
+    name: "crc0",
+    class: dev::Class::Other("crypto"),
+    info: "FCE CRC-32/MPEG-2 engine (`crc` cross-checks it against software)",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(crc_status),
+};
+
 /// Put this board's devices in the registry. Called once from the
 /// platform's `platform_tasks`, in every image.
 pub fn register() {
-    for d in [&SD_DEVICE, &QFLASH_DEVICE, &CONSOLE_DEVICE, &RTC_DEVICE] {
+    for d in [
+        &SD_DEVICE,
+        &QFLASH_DEVICE,
+        &CONSOLE_DEVICE,
+        &RTC_DEVICE,
+        &TEMP_DEVICE,
+        &TIMER_DEVICE,
+        &CRC_DEVICE,
+    ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);
         }

@@ -55,6 +55,7 @@ const PWRSET: usize = 0x5000_4204;
 const PWR_HIB: u32 = 1 << 0;
 
 const RSTSTAT: usize = 0x5000_4400;
+const RSTSET: usize = 0x5000_4404;
 const RSTCLR: usize = 0x5000_4408;
 const RST_HIBRS: u32 = 1 << 9;
 
@@ -132,6 +133,27 @@ fn hibernate_domain_up() -> bool {
 pub fn init() -> Option<(Source, bool)> {
     if !hibernate_domain_up() {
         return None;
+    }
+    // A stuck TIM0 transfer freezes the calendar for good, and the
+    // domain outlives resets and reflashes, so nothing short of
+    // removing power clears it by itself. A frozen calendar is worth
+    // nothing, so trade it for a working one: the domain reset below
+    // is the only thing found that clears the mirror, at the cost of
+    // zeroing the count. Nothing in this driver writes TIM0, so this is
+    // for a board that got there some other way.
+    if view_frozen() {
+        set(RSTSET, RST_HIBRS);
+        for _ in 0..SPINS {
+            if reg(RSTSTAT) & RST_HIBRS != 0 {
+                break;
+            }
+        }
+        set(RSTCLR, RST_HIBRS);
+        for _ in 0..SPINS {
+            if reg(RSTSTAT) & RST_HIBRS == 0 {
+                break;
+            }
+        }
     }
 
     let running = reg(CTR) & CTR_ENB != 0;

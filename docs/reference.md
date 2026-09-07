@@ -222,7 +222,7 @@ the same word does a different thing on a different board.
 | `mount`, `umount` | the platform crate | Mounts a storage device under the mounted volumes directory, and unmounts it by name. |
 | `mu` | Pico-Pi, both images | Prints this core's side of the messaging unit, which is the doorbell between the two processors, together with the number of doorbells it has taken. On the main processor `mu ring` rings the doorbell and `mu ack` acknowledges on the other side's behalf, both for bring up. |
 | `net` | a connectivity feature | Brings the network up by the dynamic host configuration protocol, reports its state, and can print the packets it sees. On a board with more than one link, `net eth` and `net wifi` name which to use, and a bare `net` prefers the socket when a cable is carrying. A link already up is left alone. |
-| `now` | `--example shell` with `stm32h7-bench` or `xmc4-bench` | Prints the microsecond timebase, which is the clock the measurements use. |
+| `now` | `--example shell` with `stm32h7-bench` | Prints the microsecond timebase, which is the clock the measurements use. On the XMC4700 this is `cat /dev/timer0`. |
 | `ntp` | a connectivity feature | Asks a time server for the time and sets the real time clock from it, in coordinated universal time. |
 | `peek`, `poke` | the platform crate | Reads words of memory, and writes one. Neither checks anything: a bad address ends the shell thread. |
 | `pin` | XpressReal T3 | Runs a busy thread pinned to one core, and reports the core the scheduler actually put it on. |
@@ -242,7 +242,7 @@ the same word does a different thing on a different board.
 | `spread` | XpressReal T3 | Starts four unpinned busy threads at once and reports the core each landed on, together with the kernel lock's contention counters. |
 | `stacks` | any shell | Prints the deepest each thread's stack has ever been, against its size. |
 | `suite` | `--example suite` | Runs the validation suite. With the argument `soak` it runs the sixty second soak instead. |
-| `temp` | a bench board | Prints the die temperature. The DISCO also prints the analogue supply voltage, and each board reads a different sensor. |
+| `temp` | a bench board other than the XMC4700 | Prints the die temperature. The DISCO also prints the analogue supply voltage, and each board reads a different sensor. On the XMC4700 this is `cat /dev/temp0`. |
 | `touch` | `--example shell` with `stm32h7-bench` | Prints touches from the touchscreen controller for ten seconds. |
 | `uptime` | any shell | Prints the time since boot, in seconds and in ticks. |
 | `wdg` | `--example shell` with `stm32h7-bench` | Sets the independent watchdog's timeout in seconds. The argument `bite` lets it expire, which resets the part, since the watchdog cannot be stopped once started. |
