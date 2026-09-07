@@ -49,6 +49,52 @@ pub fn init_cpu() {
     }
 }
 
+/// This core's affinity register: the identity the hardware gives it.
+pub fn mpidr() -> usize {
+    let v: u32;
+    // SAFETY: reading this core's own identification register.
+    unsafe {
+        asm!("mrc p15, 0, {}, c0, c0, 5", out(reg) v, options(nomem, nostack));
+    }
+    v as usize
+}
+
+/// Which core is executing, as the scheduler numbers them.
+///
+/// `TPIDRPRW` holds it, which costs one instruction. That matters
+/// because every critical section asks, and on the aarch64 port the
+/// same question answered by scanning a table cost 703 ns per empty
+/// `with_irqs_off`.
+///
+/// Deriving it from [`mpidr`] instead would mean deciding, on every
+/// call, which affinity field a given SoC puts the core number in:
+/// Aff0 here, Aff1 as well on a multi-cluster part. That decision
+/// belongs to bring-up, which is the code that knows which core it
+/// just started, and which writes the answer down once.
+pub fn core_id() -> usize {
+    let v: u32;
+    // SAFETY: reading this core's own thread-id register, which
+    // nothing else on this port uses.
+    unsafe {
+        asm!("mrc p15, 0, {}, c13, c0, 4", out(reg) v, options(nomem, nostack));
+    }
+    v as usize
+}
+
+/// Stamp `i` as this core's scheduler index.
+///
+/// The boot core's is stamped in `boot.s` before any Rust runs, not
+/// here: `TPIDRPRW` is UNKNOWN out of reset, and one call to
+/// [`core_id`] before the stamp would index the scheduler's per-core
+/// arrays with whatever the register happened to contain.
+///
+/// # Safety
+/// `i` must be the index this core was actually started as, and below
+/// `MAX_CORES`. Two cores claiming one index share a run queue slot.
+pub unsafe fn set_core_index(i: usize) {
+    asm!("mcr p15, 0, {}, c13, c0, 4", "isb", in(reg) i as u32);
+}
+
 /// Current SCTLR, for boot-time diagnosis of the inherited state.
 pub fn sctlr() -> u32 {
     let v: u32;

@@ -336,31 +336,11 @@ thyra_cmd::command!("caam", "caam: read hardware entropy from the CAAM TRNG", |_
 
 static M4_IMAGE: &[u8] = include_bytes!(env!("THYRA_M4_IMAGE"));
 
-thyra_cmd::command!("mmu", "mmu [take]: the translation tables, and taking them over", |args| {
+// What the core is really translating through. `kmain` builds the
+// table; this reports what the hardware has, which is a different
+// question and the only one worth asking.
+thyra_cmd::command!("mmu", "mmu: the translation tables this core runs on", |_| {
     use thyra_arch_armv7a::mmu;
-
-    if args.trim() == "take" {
-        if mmu::owned() {
-            return thyra_kernel::kprintln!("mmu: already running on our own table");
-        }
-        // The one region that becomes Normal memory. Everything else in
-        // the 32-bit space becomes Device, which is the safe default.
-        let Some(dram) = thyra_kernel::platform()
-            .memories
-            .iter()
-            .find(|m| m.kind == thyra_hal::dt::MemKind::Dram)
-        else {
-            return thyra_kernel::kprintln!("mmu: this board declares no DRAM to map");
-        };
-        thyra_kernel::kprintln!(
-            "mmu: building a table for DRAM {:#010x}..{:#010x}, everything else Device",
-            dram.base,
-            dram.base + dram.len,
-        );
-        // Nothing else may run while the mapping changes underneath it.
-        thyra_kernel::sched::with_irqs_off(|_| unsafe { mmu::take_over(dram.base, dram.len) });
-        thyra_kernel::kprintln!("mmu: switched, and still running");
-    }
 
     let (ttbr0, on, lpae) = mmu::live();
     thyra_kernel::kprintln!(
@@ -397,16 +377,16 @@ fn mmu_probe_addr() -> usize {
 //
 // The scheduler is already built for several cores (per-core CURRENT,
 // a recursive big lock, affinity masks, cross-core kicks) and aarch64
-// boards already schedule on four. What armv7-a lacks is a secondary
-// entry path, and what THIS board lacks is coherent memory: the kernel
-// inherits U-Boot's translation tables, which map DRAM Normal
-// **Non-shareable**, so two A7 caches would not see each other's
-// writes. Owning the tables is the next piece of work.
+// boards already schedule on four. Coherent memory is no longer the
+// obstacle either: `kmain` maps DRAM inner shareable now. What is left
+// is a secondary entry path that adopts that map, an IPI to kick the
+// other core with, and the core index this probe does not bother to
+// claim.
 //
-// Until then the second core runs with its MMU and caches off, where
-// all memory is Strongly-Ordered and its stores go straight to DRAM.
-// Core 0 reaches it exactly as it reaches the M4: clean before handing
-// memory over, invalidate before reading it back.
+// Until it has them the second core runs with its MMU and caches off,
+// where all memory is Strongly-Ordered and its stores go straight to
+// DRAM. Core 0 reaches it exactly as it reaches the M4: clean before
+// handing memory over, invalidate before reading it back.
 
 const SRC_BASE: usize = 0x3039_0000;
 /// Core reset control. Bit 1 releases A7 core 1.
@@ -640,6 +620,14 @@ thyra_cmd::command!("smp", "smp [start]: the second A7 (bring-up probe)", |args|
         thyra_kernel::sched::sleep_ms(50);
     }
 
+    // Core 0 first, because "which core am I" now has a real answer
+    // rather than a hardcoded zero, and this is where it shows.
+    thyra_kernel::kprintln!(
+        "core 0: MPIDR {:#010x}, scheduler index {}",
+        thyra_arch_armv7a::mpidr(),
+        thyra_arch_armv7a::core_id(),
+    );
+
     let (magic, mpidr, laps, sp, stage) = a7_core1_beacon_full();
     if magic != BEACON_MAGIC {
         let rcr = unsafe { core::ptr::read_volatile(SRC_A7RCR1 as *const u32) };
@@ -669,10 +657,10 @@ thyra_cmd::command!("smp", "smp [start]: the second A7 (bring-up probe)", |args|
         if moved == 0 { "  <-- STOPPED" } else { "" },
     );
     thyra_kernel::kprintln!(
-        "  running with its MMU off: this board's inherited page tables map DRAM"
+        "  running with its MMU off, so its stores go straight to DRAM. Sharing"
     );
     thyra_kernel::kprintln!(
-        "  non-shareable, so the two caches are not coherent and it cannot schedule yet"
+        "  core 0's inner-shareable map is what it needs before it can schedule"
     );
 });
 
@@ -1059,6 +1047,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
     thyra_arch_armv7a::enable_caches();
     thyra_arch_armv7a::init_cpu();
     thyra_kernel::console::register(putc);
+    own_translation_tables();
     thyra_kernel::banner();
     thyra_kernel::main(&BootInfo {
         arch: "armv7a",
@@ -1085,6 +1074,37 @@ extern "C" fn kmain(dtb: usize) -> ! {
         cores: 1,
         sched_api: thyra_arch_armv7a::SCHED_API,
     })
+}
+
+/// Replace the bootloader's translation tables with our own, before
+/// the kernel puts a thread stack or a lock anywhere.
+///
+/// U-Boot leaves a mapping behind and this port used to keep it. That
+/// only ever worked by luck: its DRAM is Normal **non-shareable**, the
+/// one attribute under which two cores cannot share memory, so nothing
+/// above it could become SMP. It has to happen this early because the
+/// attributes of every byte the scheduler is about to touch are what
+/// change; doing it later means changing them underneath live data.
+///
+/// The switch is identity-to-identity and was proven on this board
+/// before it moved into boot. If it ever does go wrong, the symptom is
+/// a board that prints nothing after U-Boot's `go`, and `mmu` is how to
+/// ask what actually happened once it does boot.
+fn own_translation_tables() {
+    // The one region that becomes Normal memory. Everything else in the
+    // 32-bit space becomes Device, which is the safe default: treating
+    // RAM as Device only makes it slow, while treating a peripheral as
+    // Normal lets the core cache, reorder and speculate against it.
+    let Some(dram) = board::MEMORIES.iter().find(|m| m.kind == thyra_hal::dt::MemKind::Dram)
+    else {
+        // Nothing to map as Normal, so nothing to gain and a working
+        // inherited map to lose.
+        thyra_kernel::kprintln!("mmu: this board declares no DRAM; keeping the inherited tables");
+        return;
+    };
+    // SAFETY: the boot core, with interrupts still masked, before any
+    // secondary exists and before the scheduler runs.
+    unsafe { thyra_arch_armv7a::mmu::take_over(dram.base, dram.len) };
 }
 
 #[panic_handler]

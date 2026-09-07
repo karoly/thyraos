@@ -1,8 +1,10 @@
 //! ARMv7-A (Cortex-A7 and friends) architecture support, 32-bit.
 //!
 //! Boot contract: a bootloader (U-Boot `go`) enters `_start` in SVC mode
-//! with the DTB pointer in r2. We park secondary cores, set up per-mode
-//! stacks, zero .bss and call the platform's `kmain(dtb)`.
+//! with the DTB pointer in r2. We park secondary cores, name the boot
+//! core, set up per-mode stacks, zero .bss and call the platform's
+//! `kmain(dtb)`, which is expected to call `mmu::take_over` before it
+//! starts the scheduler.
 //!
 //! Interrupts come through the same GICv2 driver the aarch64 port uses;
 //! the timer is the ARM generic timer reached through CP15.
@@ -28,6 +30,13 @@ mod stub {
     pub fn measure_cpu_hz() -> u32 {
         0
     }
+    pub fn mpidr() -> usize {
+        0
+    }
+    pub fn core_id() -> usize {
+        0
+    }
+    pub unsafe fn set_core_index(_i: usize) {}
     pub fn irq_save() -> usize {
         0
     }
@@ -62,7 +71,7 @@ pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi
     protect_stack,
     unprotect_stack,
     unprotect_range,
-    core_id: || 0,
+    core_id,
     deferred_switch: false,
 };
 

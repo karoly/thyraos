@@ -1,14 +1,16 @@
 // Entry from U-Boot's `go`: the CPU is in SVC mode.
 //
-// We deliberately inherit U-Boot's MMU rather than switching it off. Its
-// `dcache off` clears SCTLR.M as well as SCTLR.C, and with the MMU off
-// ARMv7-A treats all memory as Strongly-Ordered, where LDREX/STREX is
-// UNPREDICTABLE — which is what every Rust atomic RMW in the kernel
-// (Task::spawn's `taken.swap`, the tick counter, the scheduler) compiles
-// to. They would spin forever. So the chainload sequence is
-// `dcache flush; icache off`: flush our freshly-loaded bytes out to DRAM,
-// drop any stale instruction lines, and leave the MMU mapping DRAM as
-// Normal memory. Owning the translation tables ourselves is future work.
+// We enter under U-Boot's MMU rather than switching it off, and hand it
+// over to `mmu::take_over` from `kmain` instead. Its `dcache off` clears
+// SCTLR.M as well as SCTLR.C, and with the MMU off ARMv7-A treats all
+// memory as Strongly-Ordered, where LDREX/STREX is UNPREDICTABLE: which
+// is what every Rust atomic RMW in the kernel (Task::spawn's
+// `taken.swap`, the tick counter, the scheduler) compiles to. They would
+// spin forever. So the chainload sequence is `dcache flush; icache off`:
+// flush our freshly-loaded bytes out to DRAM, drop any stale instruction
+// lines, and leave the MMU mapping DRAM as Normal memory. The switch to
+// our own tables is then one identity map replacing another, with the
+// MMU never off in between.
 //
 // `go` calls us as `entry(argc, argv)`, NOT with the ATAG/machine/DTB
 // triple a Linux kernel gets, so there is no device tree to inherit; we
@@ -23,11 +25,19 @@ _start:
     orr     r3, r3, #0x13          // SVC
     msr     cpsr_c, r3
 
-    // Secondary cores park: only CPU0 boots the kernel (SMP is M7).
+    // Secondary cores park: whoever the bootloader entered is core 0
+    // and the rest are started later, by us.
     mrc     p15, 0, r3, c0, c0, 5  // MPIDR
     and     r3, r3, #0xff
     cmp     r3, #0
     bne     park
+
+    // Name this core before a single Rust instruction runs. TPIDRPRW is
+    // UNKNOWN out of reset and `core_id()` reads it in every critical
+    // section, so one read ahead of the stamp would index the
+    // scheduler's per-core arrays with whatever was left there.
+    mov     r3, #0
+    mcr     p15, 0, r3, c13, c0, 4 // TPIDRPRW
 
     // Every mode that can take an exception needs its own stack, or its
     // handler corrupts whatever SP_<mode> happened to contain at reset.
