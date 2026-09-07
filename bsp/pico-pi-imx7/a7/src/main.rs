@@ -58,6 +58,11 @@ fn platform_tasks() {
     // The IP stack runs on the WiFi module once it is joined.
     thyra_platform::attach_wifi(&WIFI);
 
+    // An SMP image brings its own cores up. As a task, because a
+    // secondary touches the GIC and the timer the moment it lands and
+    // neither is live until after `platform_tasks` returns.
+    SMP_UP.spawn("smp-up", 1, smp_bring_up).unwrap();
+
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
     M4_PUMP.spawn("m4-pump", 3, m4_pump).unwrap();
 
@@ -440,9 +445,75 @@ fn a7_core1_released() -> bool {
     unsafe { core::ptr::read_volatile(SRC_A7RCR1 as *const u32) & A7_CORE1_ENABLE != 0 }
 }
 
-thyra_cmd::command!("smp", "smp [start]: the second A7", |args| {
+static SMP_UP: thyra_kernel::task::Task<4096> = thyra_kernel::task::Task::new();
+
+/// Bring up every core this image schedules on, and say how it went.
+fn smp_bring_up() {
+    let cores = thyra_kernel::sched::core_count();
+    if cores > 1 && !a7_core1_released() {
+        a7_core1_start();
+    }
+    for _ in 0..20 {
+        if thyra_arch_armv7a::online_mask() & 2 != 0 {
+            break;
+        }
+        thyra_kernel::sched::sleep_ms(5);
+    }
+    let mask = thyra_arch_armv7a::online_mask();
+    let online = (0..cores).filter(|c| mask & (1 << c) != 0).count();
+    thyra_kernel::kprintln!("smp: {online} of {cores} cores scheduling");
+}
+
+/// Two unpinned spinners at once: proof that the second core executes
+/// kernel threads rather than merely running. With one ready list and
+/// every idle core scanning it, spreading is supposed to be automatic,
+/// and a `ps` snapshot cannot show it: `ps` holds the kernel lock while
+/// it prints, so the other core is always caught waiting for it.
+static SPINNERS: [thyra_kernel::task::Task<4096>; 2] =
+    [const { thyra_kernel::task::Task::new() }; 2];
+
+fn spinner() {
+    let t0 = thyra_kernel::timer::ticks();
+    while thyra_kernel::timer::ticks().wrapping_sub(t0) < 100 {
+        core::hint::spin_loop();
+    }
+}
+
+fn smp_spin() {
+    let mut ids = [None; 2];
+    for (i, t) in SPINNERS.iter().enumerate() {
+        match t.spawn("spinner", 2, spinner) {
+            Ok(id) => ids[i] = Some(id),
+            Err(e) => thyra_kernel::kprintln!("  spinner {i}: spawn failed ({e:?})"),
+        }
+    }
+    // Long enough to be picked up, short enough to still be running.
+    thyra_kernel::sched::sleep_ms(50);
+    let (entries, spins) = thyra_kernel::sched::lock_stats();
+    thyra_kernel::sched::threads(|id, name, state, _p, _b| {
+        if name == "spinner" {
+            match thyra_kernel::sched::thread_core(id) {
+                Some(c) => thyra_kernel::kprintln!("  spinner {}: {state} on c{c}", id.index()),
+                None => thyra_kernel::kprintln!("  spinner {}: {state}, no core", id.index()),
+            }
+        }
+    });
+    let _ = &ids;
+    thyra_kernel::kprintln!("  kernel lock: {entries} sections, {spins} had to wait");
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(id) = id {
+            thyra_kernel::sched::join(*id);
+            SPINNERS[i].release();
+        }
+    }
+}
+
+thyra_cmd::command!("smp", "smp [start|spin]: the second A7", |args| {
     use thyra_arch_armv7a as arch;
 
+    if args.trim() == "spin" {
+        return smp_spin();
+    }
     if args.trim() == "start" {
         if a7_core1_released() {
             thyra_kernel::kprintln!("smp: core 1 is already out of reset");
@@ -460,8 +531,11 @@ thyra_cmd::command!("smp", "smp [start]: the second A7", |args| {
         }
     }
 
+    // Whichever core the shell landed on, which is itself the report:
+    // this command runs as an ordinary thread and the scheduler puts it
+    // wherever there is room.
     thyra_kernel::kprintln!(
-        "core 0: MPIDR {:#010x}, scheduler index {}",
+        "this thread: MPIDR {:#010x}, scheduler index {}",
         arch::mpidr(),
         arch::core_id(),
     );
@@ -477,6 +551,13 @@ thyra_cmd::command!("smp", "smp [start]: the second A7", |args| {
         _ => thyra_kernel::kprintln!("core 1: released but never reported in"),
     }
     thyra_kernel::kprintln!("online mask {online:#04x}");
+    for c in 0..thyra_kernel::sched::core_count() {
+        let (n, last) = arch::irq_stats(c);
+        match last {
+            Some(i) => thyra_kernel::kprintln!("  c{c}: {n} interrupts, last intid {i}"),
+            None => thyra_kernel::kprintln!("  c{c}: no interrupts taken"),
+        }
+    }
 });
 
 const OCRAM_S: usize = 0x0018_0000;
@@ -825,6 +906,7 @@ fn wifi_snonce_fallback() -> [u8; 32] {
 
 fn irq_init() {
     thyra_arch_armv7a::init_irqs_and_timer(board::GICD.base, board::GICC.base);
+    thyra_arch_armv7a::init_ipi();
 }
 
 /// Reset the SoC. The i.MX7 has no architectural reset, so drive WDOG1's
@@ -886,7 +968,7 @@ extern "C" fn kmain(dtb: usize) -> ! {
         ipc_notify: no_notify,
         app_tasks: spawn_all,
         platform_tasks,
-        cores: 1,
+        cores: 2,
         sched_api: thyra_arch_armv7a::SCHED_API,
     })
 }

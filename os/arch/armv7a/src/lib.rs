@@ -47,6 +47,11 @@ mod stub {
         None
     }
     pub fn prepare_secondary(_core: usize) {}
+    pub fn sgi_to(_target: usize, _intid: u32) {}
+    pub fn init_ipi() {}
+    pub fn irq_stats(_i: usize) -> (usize, Option<usize>) {
+        (0, None)
+    }
     pub fn irq_save() -> usize {
         0
     }

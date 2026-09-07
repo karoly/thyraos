@@ -230,8 +230,40 @@ extern "C" fn _thyra_secondary_main(core: usize) -> ! {
     gic().init();
 
     CORE_MPIDR[core.min(MAX_CORES - 1)].store(mpidr(), Ordering::Release);
+
+    // Adopt this core's idle thread, then open the two interrupts that
+    // drive it. Both are banked per core: the generic timer is the
+    // core's own, and GICD_ISENABLER0 covers intids below 32 for the
+    // core that writes it, so neither can be inherited from the
+    // primary. The kernel lets only core 0 advance the global tick;
+    // this one's timer exists to preempt it.
+    // SAFETY: this core has not scheduled anything yet, and the slot is
+    // the one `init_smp` reserved for it.
+    unsafe { thyra_kernel::sched::secondary_start(core) };
+    let gic = gic();
+    gic.enable(TIMER_INTID_S);
+    gic.enable(TIMER_INTID_NS);
+    gic.enable(RESCHED_SGI);
+    adopt_cntfrq();
+    timer_rearm();
+
+    // Said before interrupts open, not after. Everything this core
+    // needs is in place by now, and the first thing an open mask buys
+    // is a timer interrupt that reschedules: on the board, core 1 was
+    // preempted into a real thread between the two instructions and
+    // never came back to this line, so it ran the kernel perfectly
+    // while reporting itself absent.
     ONLINE.fetch_or(1 << core.min(MAX_CORES - 1), Ordering::AcqRel);
 
+    // SAFETY: this core's own timer and interrupt mask, with everything
+    // it needs to service one now in place.
+    unsafe {
+        asm!("mcr p15, 0, {}, c14, c2, 1", in(reg) 1u32); // CNTP_CTL: enable
+        asm!("cpsie i");
+    }
+
+    // The idle thread's body. A context switch out of an interrupt
+    // leaves this stack and comes back to it.
     loop {
         wait_for_interrupt();
     }
@@ -287,6 +319,20 @@ pub fn dcache_invalidate(addr: usize, len: usize) {
     unsafe { asm!("dsb") };
 }
 
+/// The boot core's `CNTFRQ`, and the counter interval one kernel tick
+/// is worth, both published once.
+///
+/// `CNTFRQ` is per-core and firmware only ever programmed the core it
+/// ran on, so a secondary that asks its own reads zero. Deriving the
+/// re-arm interval from it every time therefore arms a secondary's
+/// timer for zero counts, and a timer that expires the moment it is
+/// armed never lets its core out of the interrupt handler: on this
+/// board core 1 took 7.7 million timer interrupts to core 0's 1969,
+/// picked up one thread and then made no further progress at all,
+/// while still looking online and healthy from core 0.
+static CNTFRQ_HZ: AtomicUsize = AtomicUsize::new(0);
+static TICK_COUNTS: AtomicUsize = AtomicUsize::new(0);
+
 /// Bring up the GIC and the generic timer at [`timer::TICK_HZ`].
 pub fn init_irqs_and_timer(gicd: usize, gicc: usize) {
     GICD.store(gicd, Ordering::Relaxed);
@@ -296,6 +342,14 @@ pub fn init_irqs_and_timer(gicd: usize, gicc: usize) {
     gic.enable(TIMER_INTID_S);
     gic.enable(TIMER_INTID_NS);
 
+    // Read the frequency once, here, on the core whose copy firmware
+    // actually programmed, and publish what every core needs from it.
+    let freq: u32;
+    // SAFETY: reading this core's own timer frequency register.
+    unsafe { asm!("mrc p15, 0, {}, c14, c0, 0", out(reg) freq) };
+    CNTFRQ_HZ.store(freq as usize, Ordering::Release);
+    TICK_COUNTS.store((freq / timer::TICK_HZ as u32) as usize, Ordering::Release);
+
     timer_rearm();
     unsafe {
         asm!("mcr p15, 0, {}, c14, c2, 1", in(reg) 1u32); // CNTP_CTL: enable
@@ -303,12 +357,26 @@ pub fn init_irqs_and_timer(gicd: usize, gicc: usize) {
     }
 }
 
+/// Give this core the frequency the boot core was given, so anything
+/// that reads `CNTFRQ` here (`measure_cpu_hz`, the counter helpers)
+/// gets the same answer.
+///
+/// Best effort: the register is writable only from Secure PL1. The
+/// re-arm interval does not depend on this succeeding, which is the
+/// point of publishing it separately.
+fn adopt_cntfrq() {
+    let hz = CNTFRQ_HZ.load(Ordering::Acquire) as u32;
+    if hz != 0 {
+        // SAFETY: this core's own timer frequency register.
+        unsafe { asm!("mcr p15, 0, {}, c14, c0, 0", in(reg) hz) };
+    }
+}
+
 fn timer_rearm() {
+    let counts = TICK_COUNTS.load(Ordering::Relaxed) as u32;
+    // SAFETY: this core's own timer compare value.
     unsafe {
-        let freq: u32;
-        asm!("mrc p15, 0, {}, c14, c0, 0", out(reg) freq); // CNTFRQ
-        let ticks = freq / timer::TICK_HZ as u32;
-        asm!("mcr p15, 0, {}, c14, c2, 0", in(reg) ticks); // CNTP_TVAL
+        asm!("mcr p15, 0, {}, c14, c2, 0", in(reg) counts); // CNTP_TVAL
     }
 }
 
@@ -446,12 +514,59 @@ pub fn sgi_self(intid: u32) {
     }
 }
 
+/// SGI used to tell another core "you have work". The handler does
+/// nothing on purpose: arriving is the whole message, and the dispatch
+/// tail reschedules anyway.
+pub const RESCHED_SGI: u32 = 15;
+
+fn resched_ipi() {}
+
+/// Send `intid` to one other core (GICD_SGIR, target-list filter 0b00
+/// with an explicit CPU bitmask).
+///
+/// The bitmask is over GIC CPU-interface numbers, which on a
+/// single-cluster part are the scheduler's core indices. A part with
+/// more than one cluster would need the mapping the arrival path
+/// records, not this assumption.
+pub fn sgi_to(target: usize, intid: u32) {
+    let gicd = GICD.load(Ordering::Relaxed);
+    if gicd != 0 {
+        let v = ((1u32 << (target & 7)) << 16) | (intid & 0xf);
+        // SAFETY: the distributor base published by the platform.
+        unsafe { core::ptr::write_volatile((gicd + 0xF00) as *mut u32, v) };
+    }
+}
+
+/// Wire the reschedule IPI on the calling core and publish the kernel's
+/// cross-core kick. Without it a core idling in `wfi` only learns about
+/// new work at its next timer tick, which at 100 Hz is up to 10 ms late.
+pub fn init_ipi() {
+    irq_register(RESCHED_SGI as usize, resched_ipi);
+    thyra_kernel::sched::set_ipi(|core| sgi_to(core, RESCHED_SGI));
+}
+
+/// Interrupts taken per core, and the last intid each one saw. Bring-up
+/// evidence: "is that core taking interrupts at all" is otherwise only
+/// answerable by inference.
+static IRQ_COUNT: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
+static LAST_INTID: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(usize::MAX) }; MAX_CORES];
+
+/// `(interrupts taken, last intid)` for core `i`.
+pub fn irq_stats(i: usize) -> (usize, Option<usize>) {
+    let n = IRQ_COUNT[i.min(MAX_CORES - 1)].load(Ordering::Relaxed);
+    let last = LAST_INTID[i.min(MAX_CORES - 1)].load(Ordering::Relaxed);
+    (n, (last != usize::MAX).then_some(last))
+}
+
 #[no_mangle]
 extern "C" fn armv7a_irq_handler() {
     thyra_kernel::irq::handler(|| {
         let gic = gic();
         let iar = gic.ack();
         let intid = iar & 0x3ff;
+        let me = core_id().min(MAX_CORES - 1);
+        IRQ_COUNT[me].fetch_add(1, Ordering::Relaxed);
+        LAST_INTID[me].store(intid as usize, Ordering::Relaxed);
         if intid == TIMER_INTID_S || intid == TIMER_INTID_NS {
             thyra_kernel::irq::tick(&TICK);
         } else if intid < SPURIOUS {
