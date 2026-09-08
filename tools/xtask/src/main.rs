@@ -1457,7 +1457,11 @@ fn probe_console(baud: u32) -> Option<String> {
             if let Ok(n) = port.read(&mut buf) {
                 if n > 0 {
                     text.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if text.contains("thyra>") {
+                    // A prompt, or the suite already talking: a board
+                    // whose boot run is in progress (the LPC's takes
+                    // minutes) answers a newline with test lines, not
+                    // a prompt, and is just as much a console.
+                    if text.contains("thyra>") || text.contains("TEST ") || text.contains("SUITE ") {
                         return Some(tty);
                     }
                 }

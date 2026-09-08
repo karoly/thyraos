@@ -1,9 +1,12 @@
 //! ThyraOS on the NXP LPCXpresso55S69 (LPC55S69, Cortex-M33 core 0).
 //!
 //! Console: Flexcomm 0 as a USART on the LPC-Link2's virtual COM port
-//! at 115200 8N1. The core runs on the 12 MHz FRO exactly as the boot
-//! ROM leaves it; nothing here touches the clock tree yet, so the
-//! first boot has as few unknowns as a first boot can.
+//! at 115200 8N1, clocked from the 12 MHz FRO so it is right whatever
+//! the core runs on. The core itself comes off the boot ROM's 48 MHz
+//! and goes to 96 MHz on FRO_HF, or to 150 MHz on PLL0 from the 16 MHz
+//! crystal on revision 1B silicon, and then measures what it got
+//! against that crystal with the frequency meter, so the tick and
+//! `lscore` rest on a measurement rather than on a selector.
 //!
 //! Run: `cargo xtask run lpc` (flashes via probe-rs over the on-board
 //! LPC-Link2, which speaks CMSIS-DAP).
@@ -16,7 +19,7 @@ mod devices;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use board_current as board;
-use thyra_drivers::lpc55::{iocon, syscon, usart::Usart};
+use thyra_drivers::lpc55::{freqme, iocon, syscon, usart::Usart};
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;
 
@@ -54,6 +57,57 @@ fn platform_tasks() {
     devices::register();
 }
 
+/// The core clock as the frequency meter sees it against the crystal:
+/// the main clock through the AHB divider. Zero until the crystal runs.
+fn measure_cpu_hz() -> u32 {
+    let tree = syscon::ClockTree::read(board::XTAL_HZ);
+    if !tree.crystal_ready {
+        return 0;
+    }
+    freqme::measure(freqme::Source::Main, freqme::Source::Crystal, board::XTAL_HZ, 16)
+        .map(|hz| hz / (tree.ahb_div + 1))
+        .unwrap_or(0)
+}
+
+/// Take the core from the ROM's 48 MHz to what the silicon allows,
+/// and store what the selectors then say. Revision 1B runs to 150 MHz
+/// on PLL0 from the crystal; revision 0A stops at 100 MHz, so it gets
+/// FRO_HF's 96 MHz (UM11126 4.4.1). Any failure leaves the core where
+/// it was, which is still a working clock.
+fn clocks_up() {
+    let rev = syscon::chip_revision();
+    let crystal = syscon::crystal_start();
+    let target = if rev >= 1 && crystal {
+        // 16 MHz times 150 over (8 times 2 times 1): NXP's own 150 MHz
+        // setting for this board, Fcco 300 MHz.
+        syscon::run_on_pll0(board::XTAL_HZ, 8, 150, 1)
+    } else {
+        None
+    };
+    if target.is_none() {
+        syscon::run_on_fro_hf_96();
+    }
+    let tree = syscon::ClockTree::read(board::XTAL_HZ);
+    match tree.cpu_hz() {
+        Some(hz) => CPU_HZ.store(hz, Ordering::Relaxed),
+        None => {}
+    }
+    let measured = measure_cpu_hz();
+    thyra_kernel::kprintln!(
+        "clocks: revision {}, cpu {} MHz from the selectors (MAINCLKSELA {}, MAINCLKSELB {}, AHBCLKDIV {}, FLASHTIM {}), measured {}.{:03} MHz against the {} MHz crystal{}",
+        if rev == 0 { "0A" } else if rev == 1 { "1B" } else { "?" },
+        CPU_HZ.load(Ordering::Relaxed) / 1_000_000,
+        tree.sel_a,
+        tree.sel_b,
+        tree.ahb_div,
+        tree.flashtim,
+        measured / 1_000_000,
+        (measured % 1_000_000) / 1_000,
+        board::XTAL_HZ / 1_000_000,
+        if crystal { "" } else { " (crystal not ready)" }
+    );
+}
+
 fn irq_init() {
     thyra_arch_armv7em::init_irqs_and_timer(CPU_HZ.load(Ordering::Relaxed));
     // SAFETY: console UART is initialized by now.
@@ -73,21 +127,14 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
     // The clock the ROM handed over on, decoded from its own selectors
-    // rather than assumed: the tick is armed from this.
-    let (hz, (a, b, div)) = syscon::main_clock_hz();
-    match hz {
-        Some(hz) => {
-            CPU_HZ.store(hz, Ordering::Relaxed);
-            thyra_kernel::kprintln!(
-                "clocks: cpu {} MHz (MAINCLKSELA {a}, MAINCLKSELB {b}, AHBCLKDIV {div})",
-                hz / 1_000_000
-            );
-        }
-        None => thyra_kernel::kprintln!(
-            "clocks: selectors A {a} B {b} div {div} not decoded; assuming {} MHz",
-            board::CPU_HZ / 1_000_000
-        ),
-    }
+    // rather than assumed, and then raised: the tick is armed from
+    // what the selectors say afterwards.
+    let (hz, (a, b, div)) = syscon::main_clock_hz(board::XTAL_HZ);
+    thyra_kernel::kprintln!(
+        "clocks: boot ROM left cpu at {} MHz (MAINCLKSELA {a}, MAINCLKSELB {b}, AHBCLKDIV {div})",
+        hz.unwrap_or(0) / 1_000_000
+    );
+    clocks_up();
     thyra_kernel::main(&BootInfo {
         arch: "armv8m",
         platform: "lpcxpresso55s69",
@@ -98,7 +145,7 @@ extern "C" fn kmain() -> ! {
         park: thyra_arch_armv7em::park,
         reboot: thyra_arch_armv7em::reboot,
         preemptive: true,
-        measure_cpu_hz: thyra_arch_armv7em::measure_cpu_hz,
+        measure_cpu_hz,
         cpus: &board::CPUS,
         memories: &board::MEMORIES,
         core_id: 0,

@@ -10,18 +10,37 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
 - **Flash**: `cargo xtask run lpc [--example NAME]`. The LPC-Link2 on
   this revision runs **CMSIS-DAP** firmware, so the harness's J-Link
   path is skipped and probe-rs does the work (`--chip LPC55S69JBD100`).
-- **Clock**: **48 MHz as the boot ROM leaves it**, which is FRO_HF at
+- **Clock**: **150 MHz on PLL0 from the 16 MHz crystal** (N 8, M 150,
+  P 1, Fcco 300 MHz, NXP's own setting for this board), on revision 1B
+  silicon; revision 0A would stop at FRO_HF's 96 MHz, its ceiling
+  being 100 MHz. The boot ROM hands over at **48 MHz**, FRO_HF at
   96 MHz through an AHB divider of two (MAINCLKSELA 3, MAINCLKSELB 0,
-  AHBCLKDIV 1, read on silicon). Not the 12 MHz FRO that NXP's FRO12M
+  AHBCLKDIV 1, read on silicon), not the 12 MHz FRO that NXP's FRO12M
   board configuration reads as if it were the reset state: the first
   image assumed that and its tick ran four times fast, caught by
-  `uptime` against a wall clock. The core now decodes the selectors at
-  boot and arms SysTick from what it finds, and prints them. Running
-  the full 96 MHz or the PLL comes later, each with its own flash
-  wait-state and core-voltage rules. The console is unaffected by any
-  of this: Flexcomm 0 is clocked from the 12 MHz FRO directly
-  (FCCLKSEL0 = 2), which is why it was readable even while the tick was
-  wrong.
+  `uptime` against a wall clock. So nothing about the clock is
+  assumed: the core reads the selectors before and after it raises the
+  clock, arms SysTick from what they say, and then **measures the main
+  clock against the crystal with the chip's frequency meter**
+  (ANACTRL FREQ_ME_CTRL, reference clk_in through INPUTMUX):
+  150.002 MHz, and `uptime` against a wall clock agrees to 0.01 % over
+  a minute. `cat /dev/clk` prints the selectors, the PLL and the meter's
+  readings of the main clock and the FROs. Flash runs at FLASHTIM 11
+  with prefetch on, which took the context switch from 64 to 56 us; the
+  core voltage is the default 1.05 V, the lowest value of the manual's
+  band for 131 to 150 MHz, and the kernel's 72-test suite passes on it.
+  The console is unaffected by any of this: Flexcomm 0 is clocked from
+  the 12 MHz FRO directly (FCCLKSEL0 = 2).
+- **Two bugs the suite found here and nowhere else**, both in the
+  ARMv8-M stack guard (`MSPLIM`) and both fixed in the arch crate: the
+  fault shims moved MSP onto the handler stack with the dead thread's
+  limit still armed, and on this board that stack links below every
+  thread stack, so the handler's first push overflowed again and the
+  core locked up silently (test 018); and a faulted thread that is
+  switched away before it reaches the exit path came back with its old
+  limit armed above its new stack pointer, with the same result. Test
+  102 also learned that this NVIC has 64 lines, not the 100-plus the
+  test assumed a spare line from.
 - **Facts, and where they are from**: every address, bit and pin is
   from `LPC55S69_cm33_core0.h` and the LPCXpresso55S69 board files in
   NXP's MCUXpresso SDK. Verified on silicon so far: the console both
@@ -30,8 +49,9 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   flashing with probe-rs, the RGB LED (`led 0 on` lights red, so the
   LEDs are active-low as board.h's `LOGIC_LED_ON 0` says), all three
   buttons through their on-chip pull-ups (SW3 reads pressed while
-  held, SW1 and SW2 released), and the platform shell (`ls /dev`,
-  `/dt`) in the `--example shell` image. probe-rs's separate `reset` step afterwards
+  held, SW1 and SW2 released), the platform shell (`ls /dev`,
+  `/dt`) in the `--example shell` image, and the validation suite,
+  72 of 72 at 150 MHz (`cargo xtask test lpc`). probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

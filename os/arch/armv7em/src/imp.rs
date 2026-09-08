@@ -74,9 +74,22 @@ _thyra_pendsv:
 #[no_mangle]
 extern "C" fn _thyra_armv8m_arm_msplim() {
     let base = thyra_kernel::sched::current_stack_base();
+    let sp: u32;
+    unsafe { asm!("mov {}, sp", out(reg) sp, options(nomem, nostack)) };
     // Slot 0 (the boot/idle context) has no tracked stack: leave the
-    // limit disabled rather than guessing.
+    // limit disabled rather than guessing. And never arm a limit above
+    // the live stack pointer: a thread that has faulted is resumed on
+    // the arch's exit stack, not on its own, and gets switched away and
+    // back before it reaches the exit path if a tick lands during the
+    // fault report. Its tracked base is then meaningless, and a limit
+    // set from it sat above sp, so the very next push (PendSV's own
+    // entry stacking) overflowed, escalated to HardFault inside a
+    // handler, and locked the core. Seen on the LPC55S69 at suite test
+    // 018 every time; the DISCO's MPU guard never had this failure mode
+    // because a region at the old base simply does not cover the exit
+    // stack.
     let limit = if base == 0 { 0 } else { (base + 32) as u32 & !7 };
+    let limit = if limit > sp { 0 } else { limit };
     unsafe { asm!("msr msplim, {}", in(reg) limit, options(nomem, nostack)) };
 }
 
@@ -482,7 +495,30 @@ pub fn unprotect_range(_addr: usize, _len: usize) {}
 // the dying thread in the kernel's exit path on a second, separate
 // stack); unrecoverable cases never return. EXC_RETURN rides in r4; the
 // interrupted thread is being killed, so clobbering its r4 is fine.
-global_asm!(
+// ARMv8-M adds one step before MSP moves: drop the stack limit. The
+// limit is still the dead thread's, and the handler stack is wherever
+// the linker put it, which on the LPC55S69 is BELOW every thread stack
+// in the suite image. With the limit armed, the handler's first push
+// faulted again (STKOF), UsageFault escalated to HardFault, HardFault
+// hit the same limit, and the core locked up silently at test 018. The
+// Thingy:53 never showed it because its link order left the handler
+// stack above the threads. The dying thread never resumes, and PendSV
+// arms the next thread's limit afresh, so clearing it here loses
+// nothing.
+#[cfg(feature = "v8m")]
+macro_rules! fault_disarm_limit {
+    () => {
+        "    mrs     r1, msplim\n    mov     r0, #0\n    msr     msplim, r0\n"
+    };
+}
+#[cfg(not(feature = "v8m"))]
+macro_rules! fault_disarm_limit {
+    () => {
+        "    mov     r1, #0\n"
+    };
+}
+
+global_asm!(concat!(
     r#"
     .syntax unified
     .section .text._thyra_faults, "ax"
@@ -497,41 +533,53 @@ global_asm!(
     .thumb_func
 _thyra_memmanage:
     mov     r4, lr
-    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+"#,
+    fault_disarm_limit!(),
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
+    mov     r2, r1
     bl      _thyra_memmanage_rust
     msr     msp, r0
     bx      r4
     .thumb_func
 _thyra_hardfault:
     mov     r4, lr
-    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+"#,
+    fault_disarm_limit!(),
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
+    mov     r2, r1
     bl      _thyra_hardfault_rust
     msr     msp, r0
     bx      r4
     .thumb_func
 _thyra_busfault:
     mov     r4, lr
-    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+"#,
+    fault_disarm_limit!(),
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
+    mov     r2, r1
     bl      _thyra_busfault_rust
     msr     msp, r0
     bx      r4
     .thumb_func
 _thyra_usagefault:
     mov     r4, lr
-    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+"#,
+    fault_disarm_limit!(),
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
+    mov     r2, r1
     bl      _thyra_usagefault_rust
     msr     msp, r0
     bx      r4
 "#
-);
+));
 
 extern "C" {
     fn _thyra_memmanage();
@@ -561,25 +609,26 @@ const SCB_HFSR: usize = 0xE000_ED2C;
 const SCB_BFAR: usize = 0xE000_ED38;
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_memmanage_rust(exc_return: u32) -> u32 {
-    fault_common("MEMMANAGE FAULT", exc_return)
+unsafe extern "C" fn _thyra_memmanage_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
+    fault_common(limit_at_entry, "MEMMANAGE FAULT", exc_return)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_busfault_rust(exc_return: u32) -> u32 {
-    fault_common("BUS FAULT", exc_return)
+unsafe extern "C" fn _thyra_busfault_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
+    fault_common(limit_at_entry, "BUS FAULT", exc_return)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_usagefault_rust(exc_return: u32) -> u32 {
-    fault_common("USAGE FAULT", exc_return)
+unsafe extern "C" fn _thyra_usagefault_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
+    fault_common(limit_at_entry, "USAGE FAULT", exc_return)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32) -> u32 {
+unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
     let hfsr = read_volatile(SCB_HFSR as *const u32);
     write_volatile(SCB_HFSR as *mut u32, hfsr); // W1C
     fault_common(
+        limit_at_entry,
         if hfsr & (1 << 30) != 0 {
             "HARD FAULT (escalated)"
         } else {
@@ -597,14 +646,32 @@ unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32) -> u32 {
 /// "return" into the exit path with the original exception still
 /// active, which can never make progress (review C3/C4 for M-class).
 /// EXC_RETURN bit 3 is 1 when the fault interrupted thread mode.
-unsafe fn fault_common(kind: &str, exc_return: u32) -> u32 {
+unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32) -> u32 {
     let cfsr = read_volatile(SCB_CFSR as *const u32);
     let mmfar = read_volatile(SCB_MMFAR as *const u32);
     let bfar = read_volatile(SCB_BFAR as *const u32);
 
     let from_handler = exc_return & 0x8 == 0;
     if from_handler {
-        kprintln!("\n{kind} in a handler (unrecoverable): cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, bfar {bfar:#010x}");
+        // Which handler, and what the stack machinery looked like, so
+        // the report can name the culprit rather than the symptom.
+        let icsr = read_volatile(0xE000_ED04 as *const u32);
+        let msp: u32;
+        let limit: u32;
+        asm!("mrs {}, msp", out(reg) msp, options(nomem, nostack));
+        #[cfg(feature = "v8m")]
+        asm!("mrs {}, msplim", out(reg) limit, options(nomem, nostack));
+        #[cfg(not(feature = "v8m"))]
+        {
+            limit = 0;
+        }
+        let shcsr = read_volatile(SCB_SHCSR as *const u32);
+        let iabr0 = read_volatile(0xE000_E300 as *const u32);
+        let iabr1 = read_volatile(0xE000_E304 as *const u32);
+        kprintln!(
+            "\n{kind} in a handler (unrecoverable): cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, bfar {bfar:#010x}, exc_return {exc_return:#010x}, active vector {}, msp {msp:#010x}, msplim now {limit:#010x} at entry {limit_at_entry:#010x}, shcsr {shcsr:#010x}, iabr {iabr0:#010x} {iabr1:#010x}",
+            icsr & 0x1ff
+        );
         crate::park();
     }
 

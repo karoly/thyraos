@@ -1309,6 +1309,12 @@ fn bounds() -> Bounds {
         // 2.1 us and worst 2.8 us through the PLIC (UARTHS txwm
         // trigger), tick deviation 0, loaded jitter 1 us.
         "maix-amigo" => Bounds { ctx_us: 25, irq_us: 9, jitter_us: 100, tick_permille: 20 },
+        // LPCXpresso55S69, M33 @150 MHz on PLL0, code in flash at 12
+        // wait states with prefetch and no cache (the part has none):
+        // ctx 56 us (8493 cyc), irq worst 10.4 us, jitter 0, tick
+        // deviation 0. Slow for the clock, and honestly so: every
+        // non-sequential fetch pays the wait states. Fences ~3x.
+        "lpcxpresso55s69" => Bounds { ctx_us: 170, irq_us: 30, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
@@ -1389,13 +1395,20 @@ fn timing_tests() {
     // handler, measure trigger-to-handler through the kernel dispatch.
     #[cfg(all(target_arch = "arm", not(arm_aclass)))]
     {
-        const TEST_IRQ: usize = 100; // unused on both Cortex-M boards
+        // A line no peripheral drives. 100 on the boards with big
+        // NVICs (the H745 has 150 lines, the XMC4700 112); the LPC55S69
+        // implements 64 and silently ignores a pend on line 100, which
+        // left this test polling for minutes before failing. The NVIC
+        // says how many lines it has (ICTR, in units of 32), and the
+        // last one is wired to nothing on every part here.
+        let lines = 32 * ((unsafe { core::ptr::read_volatile(0xE000_E004 as *const u32) } & 0xf) as usize + 1);
+        let test_irq: usize = if lines > 100 { 100 } else { lines - 1 };
         fn irq_probe() {
             IRQ_STAMP.store(cyc::now(), Ordering::Release);
         }
-        thyra_kernel::irq::register(TEST_IRQ, irq_probe);
-        let ispr = (0xE000_E200 + (TEST_IRQ / 32) * 4) as *mut u32;
-        let bit = 1u32 << (TEST_IRQ % 32);
+        thyra_kernel::irq::register(test_irq, irq_probe);
+        let ispr = (0xE000_E200 + (test_irq / 32) * 4) as *mut u32;
+        let bit = 1u32 << (test_irq % 32);
         let mut worst = 0u32;
         let mut sum = 0u64;
         const N: u32 = 64;

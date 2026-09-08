@@ -84,10 +84,20 @@ Two facts about the running image matter for everything below:
 4. The image keeps its non-secure aliases and its plain type 0 header
    until the security phase, which is last.
 
-## Phase 1: the clock tree, from 48 to 96 to 150 MHz
+## Phase 1: the clock tree, from 48 to 96 to 150 MHz (done 2026-09-08)
 
 The goal is to run the core at its rated speed with a clock model the
 kernel can trust, then expose it as `/dev/clk`.
+
+What happened: the board runs at 150 MHz on PLL0 from the crystal, the
+frequency meter reads the main clock at 150.002 MHz against that
+crystal, `uptime` agrees with a wall clock to 0.01 % over a minute, and
+the suite passes 72 of 72 at the default 1.05 V, which settles the bet
+below in the roadmap's favour for this unit; a long soak is still the
+honest test of it. Flash prefetch is on (12 % on the context switch).
+The 1 MHz FRO reads nothing on the meter until the watchdog phase
+un-halts its divider. The suite run also found two arch bugs in the
+ARMv8-M stack guard, recorded in the README.
 
 Facts. The main clock is chosen by MAINCLKSELA (0 FRO 12 MHz, 1 clk_in,
 2 FRO 1 MHz, 3 FRO_HF) and MAINCLKSELB (0 the A choice, 1 PLL0, 2 PLL1,
