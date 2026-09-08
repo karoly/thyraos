@@ -19,7 +19,7 @@ mod devices;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use board_current as board;
-use thyra_drivers::lpc55::{freqme, iocon, syscon, usart::Usart};
+use thyra_drivers::lpc55::{ctimer, freqme, iocon, syscon, usart::Usart};
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;
 
@@ -135,6 +135,12 @@ extern "C" fn kmain() -> ! {
         hz.unwrap_or(0) / 1_000_000
     );
     clocks_up();
+    // The microsecond timebase, from the main clock now that it is
+    // known; the divider is exact for a whole number of megahertz.
+    let tick = ctimer::micros_init(CPU_HZ.load(Ordering::Relaxed));
+    if tick != 1_000_000 {
+        thyra_kernel::kprintln!("timer0: tick is {tick} Hz, not 1 MHz");
+    }
     thyra_kernel::main(&BootInfo {
         arch: "armv8m",
         platform: "lpcxpresso55s69",

@@ -12,8 +12,11 @@
 //! Flexcomm as a USART. The FROHF clock, DMA, the second core and the
 //! rest of the part come later, each proven on the board first.
 
+pub mod ctimer;
 pub mod freqme;
 pub mod gpio;
 pub mod iocon;
+pub mod rtc;
 pub mod syscon;
 pub mod usart;
+pub mod wwdt;

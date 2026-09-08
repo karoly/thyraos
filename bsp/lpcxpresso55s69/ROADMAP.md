@@ -148,10 +148,17 @@ The steps are these, each gated on the board:
 5. `/dev/clk` prints every selector and divider decoded, the PLL state,
    and the measured core clock against the 32 kHz oscillator.
 
-## Phase 2: timebases, watchdog and calendar
+## Phase 2: timebases, watchdog and calendar (done 2026-09-08)
 
 The goal is the set of `/dev` entries every other board has: a
 microsecond timebase, a watchdog with a bite test, a calendar.
+
+What happened: `timer0`, `wdt0` and `rtc0` are in `/dev` with `wdg`
+and `date` as their verbs, all three verified on the board as the
+README records. The RTC adopted the crystal at the first look
+(`STATUSCLK.XTAL32KOK` was already set by then) and the count survived
+both a system reset and the watchdog's. The OS event timer is left for
+the low-power phase as planned.
 
 There are five CTIMER instances, CTIMER0 at 0x4000_8000, gated by
 AHBCLKCTRL1 bits 26, 27, 22 and AHBCLKCTRL2 bits 21, 22, with the

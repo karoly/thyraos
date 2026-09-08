@@ -50,8 +50,14 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   LEDs are active-low as board.h's `LOGIC_LED_ON 0` says), all three
   buttons through their on-chip pull-ups (SW3 reads pressed while
   held, SW1 and SW2 released), the platform shell (`ls /dev`,
-  `/dt`) in the `--example shell` image, and the validation suite,
-  72 of 72 at 150 MHz (`cargo xtask test lpc`). probe-rs's separate `reset` step afterwards
+  `/dt`) in the `--example shell` image, the validation suite,
+  72 of 72 at 150 MHz (`cargo xtask test lpc`), and the first `/dev`
+  peripherals: `timer0` (CTIMER0 counting microseconds from the main
+  clock, within a percent of the tick), `rtc0` (the seconds counter on
+  the 32.768 kHz crystal, measured at 32760 Hz by the frequency
+  meter; `date` sets it and it kept its count across `reboot` and
+  across a watchdog reset) and `wdt0` (`wdg bite` reset the board
+  after two seconds and the cause read "watchdog" from `AOREG1`). probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

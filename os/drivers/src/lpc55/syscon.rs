@@ -12,6 +12,8 @@ const SYSCON: usize = 0x4000_0000;
 const AHBCLKCTRLSET: usize = SYSCON + 0x220;
 const PRESETCTRLCLR: usize = SYSCON + 0x140;
 const FCCLKSEL0: usize = SYSCON + 0x2B0;
+const CTIMERCLKSEL0: usize = SYSCON + 0x26C;
+const WDTCLKDIV: usize = SYSCON + 0x38C;
 const MAINCLKSELA: usize = SYSCON + 0x280;
 const MAINCLKSELB: usize = SYSCON + 0x284;
 const PLL0CLKSEL: usize = SYSCON + 0x290;
@@ -74,6 +76,9 @@ pub const IOCON: Periph = Periph { set: 0, bit: 1 << 13 };
 pub const GPIO0: Periph = Periph { set: 0, bit: 1 << 14 };
 pub const GPIO1: Periph = Periph { set: 0, bit: 1 << 15 };
 pub const FLEXCOMM0: Periph = Periph { set: 1, bit: 1 << 11 };
+pub const TIMER0: Periph = Periph { set: 1, bit: 1 << 26 };
+pub const WWDT: Periph = Periph { set: 0, bit: 1 << 22 };
+pub const RTC: Periph = Periph { set: 0, bit: 1 << 23 };
 pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 11 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const ANALOG_CTRL: Periph = Periph { set: 2, bit: 1 << 27 };
@@ -106,6 +111,31 @@ fn reg(addr: usize) -> u32 {
 
 fn set(addr: usize, v: u32) {
     unsafe { write_volatile(addr as *mut u32, v) }
+}
+
+/// What feeds a CTIMER (`CTIMERCLKSELn.SEL`, UM11126 Tables 67 to 71):
+/// 0 main clock, 1 PLL0, 3 FRO 96 MHz, 4 FRO 1 MHz, 6 the 32 kHz
+/// oscillator; reset 7 is no clock at all.
+#[derive(Clone, Copy)]
+pub enum CtimerClock {
+    Main = 0,
+    Pll0 = 1,
+    Fro96M = 3,
+    Fro1M = 4,
+    Osc32K = 6,
+}
+
+pub fn ctimer_clock(index: usize, clk: CtimerClock) {
+    set(CTIMERCLKSEL0 + index * 4, clk as u32);
+}
+
+/// Run the watchdog clock: the 1 MHz FRO enabled toward the world
+/// (`CLOCK_CTRL.FRO1MHZ_CLK_ENA`) and `WDTCLKDIV` un-halted at divide
+/// by one. The divider resets halted (UM11126 Table 105), so a
+/// watchdog armed without this never counts.
+pub fn wdt_clock_run() {
+    set(CLOCK_CTRL, reg(CLOCK_CTRL) | CLOCK_CTRL_FRO1MHZ_CLK_ENA);
+    set(WDTCLKDIV, 0);
 }
 
 /// The silicon revision from `DIEID.REV_ID`: 0 is revision 0A, 1 is
