@@ -1,0 +1,153 @@
+//! ThyraOS on the NXP FRDM-MCXN947 (MCXN947, Cortex-M33 core 0).
+//!
+//! Console: LP_FLEXCOMM 4 as an LPUART on the MCU-Link's virtual COM
+//! port at 115200 8N1, clocked from the 12 MHz FRO so it is right
+//! whatever the core runs on. The core itself comes off the boot ROM
+//! on that same 12 MHz FRO and goes to 48 MHz on FRO_HF, NXP's own
+//! setting for this board at the reset voltages; the selectors are
+//! read before and after, and the tick is armed from what they say.
+//!
+//! Run: `cargo xtask run mcxn` (flashes via probe-rs over the on-board
+//! MCU-Link, which speaks CMSIS-DAP).
+
+#![no_std]
+#![no_main]
+
+mod devices;
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use board_current as board;
+use thyra_drivers::mcxn::{lpuart::Lpuart, port, syscon};
+use thyra_hal::{SerialRx, SerialTx};
+use thyra_kernel::BootInfo;
+
+const BAUD: u32 = 115_200;
+/// The console's LP_FLEXCOMM index: its block is the fifth.
+const CONSOLE_FLEXCOMM: usize = 4;
+
+/// What the core is actually clocked at, read from the selectors at
+/// boot; the tree's figure is only the fallback.
+static CPU_HZ: AtomicU32 = AtomicU32::new(board::CPU_HZ);
+
+static mut UART: Lpuart = unsafe { Lpuart::new(board::CONSOLE.mmio.base) };
+
+fn putc(b: u8) {
+    // SAFETY: single console writer discipline is upheld by the kernel's
+    // console lock; the driver itself is stateless MMIO.
+    unsafe { (*core::ptr::addr_of_mut!(UART)).write_byte(b) }
+}
+
+fn console_init() {
+    syscon::enable(syscon::flexcomm(CONSOLE_FLEXCOMM));
+    syscon::flexcomm_clock(CONSOLE_FLEXCOMM, syscon::FlexcommClock::Fro12M);
+    port::function(board::CONSOLE_RX.port, board::CONSOLE_RX.pin, board::CONSOLE_RX.af);
+    unsafe { (*core::ptr::addr_of_mut!(UART)).init(board::CONSOLE.mmio.clock_hz, BAUD) };
+    // TX pin last, so the line idles clean before the block drives it.
+    port::function(board::CONSOLE_TX.port, board::CONSOLE_TX.pin, board::CONSOLE_TX.af);
+}
+
+fn lpuart_rx_irq() {
+    // SAFETY: the ISR is the only reader of the RX side.
+    while let Some(b) = unsafe { (*core::ptr::addr_of_mut!(UART)).read_byte() } {
+        thyra_kernel::console::stdin_push(b);
+    }
+}
+
+fn platform_tasks() {
+    devices::register();
+}
+
+/// No independent reference is measured against yet: the selectors
+/// are what `lscore` gets.
+fn measure_cpu_hz() -> u32 {
+    0
+}
+
+/// Take the core from the ROM's 12 MHz FRO to FRO_HF's 48 MHz and
+/// store what the selectors then say. Any failure leaves the core
+/// where it was, which is still a working clock.
+fn clocks_up() {
+    let raised = syscon::run_on_fro_hf_48();
+    if let Some(hz) = syscon::cpu_hz() {
+        CPU_HZ.store(hz, Ordering::Relaxed);
+    }
+    thyra_kernel::kprintln!(
+        "clocks: cpu {} MHz from the selectors (SCG SCS {}, AHBCLKDIV {}, RWSC {}){}",
+        CPU_HZ.load(Ordering::Relaxed) / 1_000_000,
+        syscon::main_select(),
+        syscon::ahb_div(),
+        syscon::flash_wait_states_now(),
+        if raised.is_none() { " (FRO_HF bring-up failed, boot clock)" } else { "" }
+    );
+}
+
+fn irq_init() {
+    thyra_arch_armv7em::init_irqs_and_timer(CPU_HZ.load(Ordering::Relaxed));
+    // SAFETY: console UART is initialized by now.
+    unsafe { (*core::ptr::addr_of_mut!(UART)).enable_rx_interrupt() };
+    thyra_kernel::irq::register(board::CONSOLE_IRQ as usize, lpuart_rx_irq);
+}
+
+#[cfg(feature = "examples")]
+use thyra_examples::spawn_all;
+#[cfg(not(feature = "examples"))]
+compile_error!("build through `cargo xtask`");
+
+#[no_mangle]
+extern "C" fn kmain() -> ! {
+    // Before the kernel's first byte-sized store to RAM: RAMA and
+    // RAMX lose byte writes while the ROM's clock gating and ECC are
+    // both on (see `syscon::sram_gating_off`). The startup code's
+    // .data and .bss loops are word stores and are safe before this.
+    let gating_before = syscon::sram_gating_off();
+    thyra_arch_armv7em::init_cpu(0x0000_0000);
+    console_init();
+    thyra_kernel::console::register(putc);
+    thyra_kernel::banner();
+    // The clock the ROM handed over on, decoded from its own selectors
+    // rather than assumed, and then raised: the tick is armed from
+    // what the selectors say afterwards.
+    let (osr, sbr) = unsafe { (*core::ptr::addr_of_mut!(UART)).divisors() };
+    thyra_kernel::kprintln!(
+        "clocks: boot ROM left cpu at {} MHz (SCG SCS {}, AHBCLKDIV {}, FRO_HF {} MHz); console OSR {osr} SBR {sbr}",
+        syscon::cpu_hz().unwrap_or(0) / 1_000_000,
+        syscon::main_select(),
+        syscon::ahb_div(),
+        syscon::fro_hf_hz() / 1_000_000
+    );
+    clocks_up();
+    let (gating, ecc) = syscon::sram_config();
+    thyra_kernel::kprintln!(
+        "sram: ECC_ENABLE_CTRL {ecc:#x}, AUTOCLKGATEOVERRIDEC {gating_before:#010x} at hand-over, now {gating:#010x} (RAMA and RAMX gating off)"
+    );
+    thyra_kernel::main(&BootInfo {
+        arch: "armv8m",
+        platform: "frdm-mcxn947",
+        dtb: board::DTB.as_ptr() as usize,
+        irq_init,
+        sync_code: thyra_arch_armv7em::sync_code,
+        idle: thyra_arch_armv7em::wait_for_interrupt,
+        park: thyra_arch_armv7em::park,
+        reboot: thyra_arch_armv7em::reboot,
+        preemptive: true,
+        measure_cpu_hz,
+        cpus: &board::CPUS,
+        memories: &board::MEMORIES,
+        core_id: 0,
+        cluster_id: 0,
+        shared_ipc: 0,
+        irq_register: thyra_arch_armv7em::irq_register,
+        ipc_notify: None,
+        app_tasks: spawn_all,
+        platform_tasks,
+        cores: 1,
+        sched_api: thyra_arch_armv7em::SCHED_API,
+    })
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    thyra_kernel::kprintln!("\nKERNEL PANIC: {info}");
+    thyra_arch_armv7em::park()
+}

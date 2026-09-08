@@ -225,6 +225,21 @@ const PLATFORMS: &[Platform] = &[
         always_release: true,
         example_features: &["lpc55-bench", "board-devices"],
     },
+    Platform {
+        arch: "mcxn",
+        package: "frdm-mcxn947",
+        target: "thumbv8m.main-none-eabi",
+        run: Run::Probe {
+            chip: "MCXN947",
+            jlink_device: "MCXN947_M33_0",
+            load_addr: "0x00000000",
+            peer: None,
+        },
+        console_baud: 115200,
+        soft_reboot: true,
+        always_release: false,
+        example_features: &["board-devices"],
+    },
 ];
 
 fn main() {

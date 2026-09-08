@@ -8,6 +8,7 @@ const BOARDS: &[&str] = &[
     "qemu-virt-riscv64",
     "xmc4700-relax",
     "lpcxpresso55s69",
+    "frdm-mcxn947",
     "milkv-duos",
     "maix-amigo",
     "pico-pi-imx7",

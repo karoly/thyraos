@@ -37,6 +37,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "frdm-mcxn947"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-examples",
+ "thyra-hal",
+ "thyra-kernel",
+]
+
+[[package]]
 name = "hello-app"
 version = "0.1.0"
 dependencies = [

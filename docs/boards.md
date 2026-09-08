@@ -11,7 +11,7 @@ console and loading an image.
 | --- | --- | --- |
 | rustup | everything | cross targets install on first build |
 | `qemu-system-aarch64`, `qemu-system-riscv64` | the two emulated targets | no hardware |
-| SEGGER J-Link tools (`JLinkExe`) **or** `probe-rs` | XMC4700, LPC55S69 | the harness tries `JLinkExe` first, then `probe-rs`; the LPC's on-board probe speaks CMSIS-DAP, so there only probe-rs works |
+| SEGGER J-Link tools (`JLinkExe`) **or** `probe-rs` | XMC4700, LPC55S69, FRDM-MCXN947 | the harness tries `JLinkExe` first, then `probe-rs`; the LPC's and the FRDM's on-board probes speak CMSIS-DAP, so there only probe-rs works |
 | a terminal program (`picocom`, `screen`, `minicom`) | attaching by hand | the harness does not need one |
 
 Nothing else. Flashing the DISCO is a file copy, and the U-Boot boards
@@ -83,6 +83,24 @@ afterwards logs `Dap(FaultResponse)`, which is noise on this chip:
 the download's reset has already restarted the board. Only the
 LPC-Link2 need be attached; a second CMSIS-DAP or J-Link probe on the
 same host makes probe-rs's choice ambiguous.
+
+### FRDM-MCXN947
+
+| | |
+| --- | --- |
+| cable | one USB-C to the **MCU-Link** port (J17, the one nearest the reset button) |
+| adapter | none |
+| console | MCU-Link CDC virtual COM port, **115200** 8N1; appears as `/dev/cu.usbmodem<probe serial>` |
+| flashing | probe-rs only (`--chip MCXN947`): the MCU-Link runs CMSIS-DAP firmware, which J-Link tools do not speak |
+| reset | flashing resets the target; `reboot` works too |
+
+`cargo xtask run mcxn` flashes and tails. As on the LPC, the J-Link
+step prints "unavailable" and falls through to probe-rs. probe-rs's
+`reset` afterwards sometimes fails with an access-port FAULT while the
+kernel is running; the board restarts regardless, and a second
+`probe-rs reset --chip MCXN947` goes through. Unplug the LPCXpresso
+before using this board: both present a CMSIS-DAP probe and a
+`cu.usbmodem` console, and the harness cannot tell them apart.
 
 ### PICO-PI-IMX7
 

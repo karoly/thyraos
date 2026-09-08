@@ -1,0 +1,95 @@
+/dts-v1/;
+
+/* NXP FRDM-MCXN947 (MCXN947VDF): the board's wiring as data, compiled
+ * by thyra-dtc into the consts the board crate exports. Core 0 only
+ * for now; core 1 stays in reset. Pin syntax is the numeric-port
+ * dialect, P<port>.<pin>[.<func>], five ports of 32. Every address
+ * and pin here is from NXP's MCXN947_cm33_core0.h and the
+ * FRDM-MCXN947 board files in the MCUXpresso SDK; nothing is
+ * silicon-verified until the README says so. */
+
+/ {
+    model = "NXP FRDM-MCXN947";
+    thyra,driver-family = "mcxn";
+
+    /* Two Cortex-M33 cores; only core 0 boots from ROM, and it is
+     * handed over on the 12 MHz FRO with the AHB divider at one
+     * (SCG CSR.SCS 2, AHBCLKDIV 0, read on silicon before the first
+     * image ran). The platform raises it to FRO_HF's 48 MHz, NXP's
+     * own BOARD_BootClockFROHF48M setting, at the reset voltages;
+     * 150 MHz on PLL0 needs the over-drive voltage sequence and is
+     * not done yet. Ids follow declaration order and match
+     * BootInfo::core_id. */
+    cpus {
+        cluster-0 {
+            label = "CPU0";
+            core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <48>; };
+        };
+        cluster-1 {
+            label = "CPU1";
+            core-0 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <48>; };
+        };
+    };
+
+    /* LP_FLEXCOMM 4 as an LPUART, wired to the on-board MCU-Link's
+     * virtual COM port, 115200 8N1: P1.8 (TX) and P1.9 (RX), both
+     * function 2 (BOARD_InitDEBUG_UARTPins). The block is clocked from
+     * the 12 MHz FRO (FCCLKSEL[4] = 2, NXP's kFRO12M_to_FLEXCOMM4),
+     * so the console is right whatever the core runs on. */
+    serial@400b4000 {
+        compatible = "nxp,lp-flexcomm-lpuart";
+        reg = <0x400b4000 0x1000>;
+        clock-frequency = <12000000>;
+        reg-shift = <0>;
+        pins = "P1.8.2", "P1.9.2";
+        thyra,export = "CONSOLE";
+        thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
+    };
+
+    /* The RGB LED's three dies are separate lines, driven low to
+     * light (board.h: LOGIC_LED_ON is 0; BOARD_LED_RED_GPIO_PIN 10 on
+     * GPIO0, GREEN 27 on GPIO0, BLUE 2 on GPIO1). Labelled by colour,
+     * as the silkscreen does. */
+    leds {
+        led-0 { label = "RED"; gpios = "P0.10"; active-low; };
+        led-1 { label = "GREEN"; gpios = "P0.27"; active-low; };
+        led-2 { label = "BLUE"; gpios = "P1.2"; active-low; };
+    };
+
+    /* Two user buttons, active low (board.h: BOARD_SW2_GPIO_PIN 23
+     * and BOARD_SW3_GPIO_PIN 6, both on GPIO0). SW3 doubles as the
+     * ISP entry pin at reset, so SW2 is first. */
+    buttons {
+        button-0 { label = "SW2"; gpios = "P0.23"; active-low; };
+        button-1 { label = "SW3"; gpios = "P0.6"; active-low; };
+    };
+
+    /* 2 MiB of flash in two 1 MiB blocks. The main SRAM at
+     * 0x2000_0000 is 416 KiB (readable to 0x2006_8000 on silicon, a
+     * FAULT above it) of which NXP's core 0 image takes the first
+     * 312 KiB, leaving the top 104 KiB for core 1; the same split is
+     * kept here so a core 1 image can land later without moving
+     * core 0. Its first 32 KiB, RAMA, is the ECC block: usable only
+     * once the platform has switched its automatic clock gating off
+     * (see the README; MEASURED, byte stores were lost before that).
+     * SRAMX at 0x0400_0000 is the 96 KiB code-bus block, with the
+     * same ECC and gating story, not used yet. */
+    memory-map {
+        m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0x100000>; };
+        m-flash1 { label = "FLASH1"; kind = "flash"; reg = <0x00100000 0x100000>; };
+        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x4E000>; speed = "system"; };
+        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x2004E000 0x1A000>; speed = "system"; };
+        m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x18000>; speed = "code"; };
+    };
+
+    constants-u32 {
+        /* The core clock the platform runs at: FRO_HF at 48 MHz
+         * through an AHB divider of one. Only the fallback if the
+         * boot-time decode of the SCG's selectors fails; the core
+         * reads them itself. */
+        CPU_HZ = <48000000>;
+        /* LP_FLEXCOMM 4's NVIC line, from the header's
+         * LP_FLEXCOMM4_IRQn. */
+        CONSOLE_IRQ = <39>;
+    };
+};
