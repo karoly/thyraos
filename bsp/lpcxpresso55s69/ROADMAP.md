@@ -433,9 +433,21 @@ cores and the suite's SMP tests. An asymmetric peer image over the
 mailbox is the fallback if the kernel's Cortex-M SMP takes longer than
 the rest of this roadmap.
 
-## Phase 11: low power
+## Phase 11: low power (assessed 2026-09-08; deep modes not reachable from the documents)
 
 The goal is a measurable idle current with the shell still answering.
+
+What was found: the kernel's idle is already the manual's sleep mode
+(WFI, every peripheral running), and it is what the LED demo breathes
+through. The deep modes are another matter. The manual's programming
+sequence for deep sleep is "call the power API" (13.3.4.2), the wake
+sources "must be enabled through the power API" (13.3.4.1), and the
+registers that would do it, a sleep-time power configuration and the
+wake-enable set, appear in neither the manual nor NXP's header; the
+library that holds them ships as a binary. Entering deep sleep from
+this tree would therefore mean reproducing an undocumented sequence
+from a disassembly, which is a different project. The OS event timer
+and PINT wake paths are ready when it happens.
 
 Sleep stops only the CPU clock and every peripheral keeps its
 configuration, waking on any enabled interrupt (UM 13.3.3); the kernel's
@@ -479,10 +491,27 @@ controller is the open question and comes from the schematic. Full
 speed on USB0 is the simpler driver if its connector exists, and CDC
 needs three endpoints (AN12458).
 
-## Phase 13: flash, boot and in-field programming
+## Phase 13: flash, boot and in-field programming (assessed 2026-09-08; half done)
 
 The goal is a `flash` bench, a settings page that survives reflashing,
 and a probe-free way to load images.
+
+What was found, all on the board: the ROM's flash driver cannot be
+called from this kernel. Its API tree (0x1300_10F0, version 3.0.0)
+carries a pointer into SRAMX and the ISP chapter reserves the bottom
+of SRAM0 and the middle of SRAMX for the ROM's stack and data
+(8.3.4.2); those are the kernel's and the cross-core area's, and one
+call to `flash_init` took core 0 down with interrupts off and core 1
+held. The flash controller driven directly (`thyra_drivers::lpc55::
+flashctl`) erases and programs correctly: a page programmed through
+WRITE and PROGRAM read back its pattern over the bus. What is missing
+is a read of a page whose state is unknown: an erased page faults the
+core on a bus read (5.7.13), the controller's blank check answered
+FAIL for every page including one it had just erased, its single-word
+read command returned data unrelated to the address, and a DMA read
+flagged an error on programmed pages too. A run-time store (the 32 KiB
+at 0x48000 the tree reserves) waits on one of those being understood;
+the ISP path is untouched.
 
 Flash is 640 KB in 512-byte pages and 32 KB sectors, with the top 10 KB
 reserved for the protected flash region (UM Table 4, 46.3.3.1; AN12949

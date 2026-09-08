@@ -327,6 +327,30 @@ pub fn meter_enable(source: u32) {
     set(CLOCK_CTRL, reg(CLOCK_CTRL) | bit);
 }
 
+/// Flash prefetch on or off (`FMCCR.PREFEN`): off while the
+/// controller programs or erases (UM11126 4.5.61).
+pub fn flash_prefetch(on: bool) {
+    let v = reg(FMCCR) & !FMCCR_PREFEN;
+    set(FMCCR, if on { v | FMCCR_PREFEN } else { v });
+}
+
+/// Step the core down to FRO_HF (96 MHz) for a flash operation: wait
+/// states for 96 MHz first, then the selector, which is synchronous
+/// and safe with both clocks running (UM11126 4.5.35). The PLL keeps
+/// running for the way back.
+pub fn main_select_a_fro_hf() {
+    set(MAINCLKSELB, 0);
+    flash_wait_states(96_000_000);
+}
+
+/// Back onto PLL0 after [`main_select_a_fro_hf`]: wait states for the
+/// PLL's rate first, then the selector. Only valid while the PLL is
+/// locked and was the main clock before.
+pub fn main_select_pll0() {
+    flash_wait_states(150_000_000);
+    set(MAINCLKSELB, 1);
+}
+
 /// Everything `main_clock_hz` and `/dev/clk` read, in one place.
 #[derive(Clone, Copy)]
 pub struct ClockTree {

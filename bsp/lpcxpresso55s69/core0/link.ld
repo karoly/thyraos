@@ -1,4 +1,4 @@
-/* LPC55S69 core 0: the flash below core 1's image at 0x50000 and
+/* LPC55S69 core 0: the flash up to the 32 KiB run-time store at 0x48000 (core 1's image follows at 0x50000) and
  * the first 140 KiB of SRAM; the rest is core 1's and SRAMX the shared area. */
 ENTRY(reset)
 EXTERN(_reset_vector)
@@ -7,7 +7,7 @@ EXTERN(_irq_vectors)
 
 MEMORY
 {
-    FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 0x50000
+    FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 0x48000
     RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x23000
 }
 

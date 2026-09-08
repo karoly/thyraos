@@ -19,6 +19,7 @@ pub mod dma;
 pub mod freqme;
 pub mod gpio;
 pub mod hashcrypt;
+pub mod flashctl;
 pub mod i2c;
 pub mod iocon;
 pub mod pint;

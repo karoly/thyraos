@@ -150,6 +150,11 @@
      * first, the address CPBOOT is pointed at. */
     constants-usize {
         CORE1_IMAGE_ADDR = <0x00050000>;
+        /* Flash the kernel may rewrite at run time through the ROM's
+         * flash API: the 32 KiB between core 0's image (linked to end
+         * at 0x48000) and core 1's. A littlefs volume lives here. */
+        FLASH_STORE_ADDR = <0x00048000>;
+        FLASH_STORE_LEN = <0x8000>;
         LOG_RING_OFF = <0x0000>;
         APP_IPC_OFF = <0x1800>;
         /* Within the app IPC region: the boot gate. Core 1's image
