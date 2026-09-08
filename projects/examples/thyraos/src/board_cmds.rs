@@ -97,7 +97,7 @@ thyra_cmd::command!("led", "led [<id>|<name>] on|off|toggle", |args| {
     kprintln!("{}: {}", board::LED_NAMES[idx], action.unwrap_or("toggle"));
 });
 
-thyra_cmd::command!("button", "button [<id>|<name>]: read its state", |args| {
+thyra_cmd::command!("button", "button [<id>|<name>] [wait]: read its state, or wait for a press", |args| {
     fn list() {
         kprintln!("buttons (silkscreen names):");
         for (i, n) in board::BUTTON_NAMES.iter().enumerate() {
@@ -106,10 +106,12 @@ thyra_cmd::command!("button", "button [<id>|<name>]: read its state", |args| {
     }
 
     // Bare `button` lists what the board has, mirroring `led`.
-    let Some(which) = args.split_whitespace().next() else {
+    let mut w = args.split_whitespace();
+    let Some(which) = w.next() else {
         list();
-        return kprintln!("usage: button <id|name>");
+        return kprintln!("usage: button <id|name> [wait]");
     };
+    let wait = w.next() == Some("wait");
     let Some(idx) = resolve(which, &board::BUTTON_NAMES) else {
         kprintln!("no such button '{which}'");
         return list();
@@ -120,6 +122,14 @@ thyra_cmd::command!("button", "button [<id>|<name>]: read its state", |args| {
     }
     match slot[idx].as_ref() {
         None => kprintln!("{}: already claimed by another task", board::BUTTON_NAMES[idx]),
+        // Parks the shell until the next press, however the board
+        // wakes on one: a pin interrupt where there is a driver, a
+        // poll at tick rate where there is not.
+        Some(b) if wait => {
+            kprintln!("{}: waiting for a press", board::BUTTON_NAMES[idx]);
+            b.wait_press();
+            kprintln!("{}: pressed", board::BUTTON_NAMES[idx]);
+        }
         Some(b) => kprintln!(
             "{}: {}",
             board::BUTTON_NAMES[idx],

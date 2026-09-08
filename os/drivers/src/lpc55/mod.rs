@@ -16,6 +16,7 @@ pub mod ctimer;
 pub mod freqme;
 pub mod gpio;
 pub mod iocon;
+pub mod pint;
 pub mod rtc;
 pub mod syscon;
 pub mod usart;

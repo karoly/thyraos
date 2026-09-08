@@ -4,7 +4,8 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::lpc55::{ctimer, freqme, rtc, syscon, wwdt};
+use thyra_drivers::lpc55::{ctimer, freqme, gpio, pint, rtc, syscon, wwdt};
+use thyra_hal::OutputPin;
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -223,6 +224,73 @@ thyra_cmd::command!(
         rtc_status();
     }
 );
+
+// ---- pin interrupts --------------------------------------------------------------
+
+// Whether an edge on a pad reaches a task is a test, so it keeps a
+// verb. The pad is the first LED's, driven by this command itself:
+// PINT watches the pad whatever its function, so a channel pointed at
+// an output sees the edges the output makes, and no finger is needed.
+thyra_cmd::command!("pinttest", "pinttest: toggle an LED pad and count the edges PINT sees", |_| {
+    static CHANNEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    let node = board::LED_NODES[0];
+    let ch = match CHANNEL.load(core::sync::atomic::Ordering::Acquire) {
+        0 => match pint::claim() {
+            Some(c) => {
+                pint::attach(c, node.pin.port, node.pin.pin, pint::Edge::Both);
+                CHANNEL.store(c as u8 + 1, core::sync::atomic::Ordering::Release);
+                c
+            }
+            None => return kprintln!("pinttest: all eight PINT channels are taken"),
+        },
+        c => c as usize - 1,
+    };
+    let mut led = gpio::Pin::new(node.pin.port, node.pin.pin).into_output();
+    let before = pint::edges(ch);
+    for _ in 0..3 {
+        led.toggle();
+        thyra_kernel::sched::sleep_ms(50);
+        led.toggle();
+        thyra_kernel::sched::sleep_ms(50);
+    }
+    let seen = pint::edges(ch) - before;
+    kprintln!(
+        "pinttest: channel {ch} on P{}.{} ({}), 6 edges made, {seen} seen: {}",
+        node.pin.port,
+        node.pin.pin,
+        board::LED_NAMES[0],
+        if seen == 6 { "PASS" } else { "FAIL" }
+    );
+    // And the parking path: an edge made after a task waits for one.
+    static WAITER: thyra_kernel::task::Task<1024> = thyra_kernel::task::Task::new();
+    static WOKE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    fn waiter() {
+        let ch = CHANNEL.load(core::sync::atomic::Ordering::Acquire) as usize - 1;
+        pint::wait(ch);
+        WOKE.store(true, core::sync::atomic::Ordering::Release);
+    }
+    WOKE.store(false, core::sync::atomic::Ordering::Release);
+    let Ok(id) = WAITER.spawn("pint-wait", 3, waiter) else {
+        return kprintln!("pinttest: could not spawn the waiter");
+    };
+    thyra_kernel::sched::sleep_ms(20);
+    let slept = !WOKE.load(core::sync::atomic::Ordering::Acquire);
+    led.toggle();
+    thyra_kernel::sched::sleep_ms(20);
+    let woke = WOKE.load(core::sync::atomic::Ordering::Acquire);
+    kprintln!(
+        "pinttest: waiter {} before the edge and {} after it: {}",
+        if slept { "parked" } else { "ran" },
+        if woke { "woke" } else { "still parked" },
+        if slept && woke { "PASS" } else { "FAIL" }
+    );
+    if !woke {
+        thyra_kernel::sched::kill(id);
+    }
+    thyra_kernel::sched::join(id);
+    WAITER.release();
+    led.set_high(); // LED off (active-low)
+});
 
 /// Put this board's devices in the registry. Called once from
 /// `platform_tasks`, in every image.

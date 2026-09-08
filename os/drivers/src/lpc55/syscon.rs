@@ -80,6 +80,7 @@ pub const TIMER0: Periph = Periph { set: 1, bit: 1 << 26 };
 pub const WWDT: Periph = Periph { set: 0, bit: 1 << 22 };
 pub const RTC: Periph = Periph { set: 0, bit: 1 << 23 };
 pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 11 };
+pub const PINT: Periph = Periph { set: 0, bit: 1 << 18 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const ANALOG_CTRL: Periph = Periph { set: 2, bit: 1 << 27 };
 

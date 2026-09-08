@@ -57,7 +57,15 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   the 32.768 kHz crystal, measured at 32760 Hz by the frequency
   meter; `date` sets it and it kept its count across `reboot` and
   across a watchdog reset) and `wdt0` (`wdg bite` reset the board
-  after two seconds and the cause read "watchdog" from `AOREG1`). probe-rs's separate `reset` step afterwards
+  after two seconds and the cause read "watchdog" from `AOREG1`).
+  Pin interrupts work too: `pinttest` points a PINT channel at the red
+  LED's pad, toggles it and counts six edges of six, then parks a task
+  on the channel and wakes it with one more edge; `button <id> wait`
+  parks the shell on the same path until a real press (the buttons
+  take PINT channels on first use, falling edge, since they are
+  active-low). A channel's semaphore counts every edge, so waiting
+  consumes stale counts until the edge counter moves, which is what
+  makes "the next press" mean the next one. probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

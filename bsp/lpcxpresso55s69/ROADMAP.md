@@ -202,10 +202,16 @@ SysTick calibration is unknown on this part because CPU0NSTCKCAL resets
 to zero (UM Table 42), which is why the kernel keeps arming it from the
 decoded clock.
 
-## Phase 3: button interrupts through PINT
+## Phase 3: button interrupts through PINT (done 2026-09-08)
 
 The goal is `Button::wait_press` parking the task instead of polling,
 through the `WaitEdge` trait the DISCO already uses over EXTI.
+
+What happened: `thyra_drivers::lpc55::pint` hands out its eight
+channels on first use, and the GPIO `Input` parks on its channel's
+semaphore. `pinttest` proves the routing and the wake-up without a
+finger by watching the pad of an LED the command toggles itself;
+`button <id> wait` is the same path under a real press.
 
 PINT sits at 0x4000_4000 behind AHBCLKCTRL0 bit 18; INPUTMUX at
 0x5000_6000 needs AHBCLKCTRL0 bit 11 while PINTSELn is written, and its clock may
