@@ -77,8 +77,21 @@ fn irq_init() {
     thyra_arch_armv7em::irq_register(MAILBOX_IRQ, doorbell_irq);
 }
 
+/// The same measurement core 0 makes: the main clock against the
+/// 16 MHz crystal through the frequency meter, then the AHB divider.
+/// The meter is one block for both cores; a measurement is a few
+/// milliseconds once in a while, and the two cores' uses of it have
+/// not collided in practice. Core 0 brought the crystal up before
+/// this core was released.
 fn measure_cpu_hz() -> u32 {
-    0
+    use thyra_drivers::lpc55::{freqme, syscon};
+    let tree = syscon::ClockTree::read(board::XTAL_HZ);
+    if !tree.crystal_ready {
+        return 0;
+    }
+    freqme::measure(freqme::Source::Main, freqme::Source::Crystal, board::XTAL_HZ, 16)
+        .map(|hz| hz / (tree.ahb_div + 1))
+        .unwrap_or(0)
 }
 
 #[cfg(feature = "examples")]
