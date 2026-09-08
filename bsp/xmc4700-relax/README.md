@@ -158,7 +158,10 @@ changes.
     driver programs. ±1 °C linearity, ±6 °C offset.
   - **RTC** reads and sets, and the calendar survives resets and
     reflashes because the hibernate domain does. `cat /dev/rtc0` reads
-    it, `date` and `ntp` set it. The one rule that matters is RM
+    it, `date` and `ntp` set it; verified end to end on 2026-09-08 with
+    the cable in: `ntp` reported "rtc set: PASS", the calendar read the
+    network time back, and it was still correct after a reboot. The
+    one rule that matters is RM
     section 10.3: **TIM0 must be written before TIM1, and the transfer
     to the hibernate domain starts only once both have been written.**
     A lone TIM0 write does not simply fail, it arms a transfer that can
