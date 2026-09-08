@@ -250,11 +250,24 @@ changes.
       owns can still be sampled, and that is the only check here that
       would catch a slice configured perfectly and routed to the wrong
       pin.
-    - **The bench image's `blinky` demo owns the same LED** and keeps
-      toggling it as a GPIO every 250 ms. `pwm` takes the pad to ALT3
-      and wins, so the LED stops blinking and holds the brightness; a
-      reset gives it back. Two owners for one LED is the kind of thing
-      that reads as a driver bug from across the room.
+    - **A kilohertz carrier flickers visibly on an LED.** It is well
+      above flicker fusion for a light that holds still and not enough
+      for one that does not: short bright pulses smear into a dotted
+      trail as the eye moves across them, worst at low duty and gone as
+      they widen, which reads as blinking at the dark end of a fade.
+      Seen from the board at 1 kHz and gone at 20 kHz, which is what
+      `pwm` and `breathe` use; 20 kHz still leaves about 7200
+      brightness steps from this clock. Both measure the carrier off
+      the pad rather than quoting the frequency they asked for, because
+      a period in counts says nothing about what an eye makes of it.
+    - **The demo app on this board is `breathe`** (`--example
+      hal-demo`), which pulses LED1 the way a sleeping laptop does,
+      from this same slice: smoothstep to flatten both ends of the
+      ramp, squared to undo the eye's response. It replaced the
+      `blinky` task that toggled LED1 as a GPIO every 250 ms, because
+      both wanted the same pad and a GPIO fighting a timer for one pin
+      reads as a driver bug from across the room. That collision is
+      what the flicker investigation started from.
 
   Planned: VADC. **Not** ERU-for-buttons:
   the plan that used to sit here assumed the buttons could raise pin
