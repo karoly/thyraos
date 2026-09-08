@@ -1,8 +1,13 @@
 //! HAL + device-tree demo on the STM32H745I-DISCO's own hardware:
 //!
-//! - **blinky**: the board's first user LED toggles at 2 Hz via
+//! - **blinky** (DISCO): the board's first user LED toggles at 2 Hz via
 //!   `Periodic`. The pin comes from the board data, and the LED is
 //!   addressed by silkscreen index, not by colour.
+//! - **breathe** (XMC4700): the same LED, but pulsing the way a
+//!   sleeping laptop does, driven by a CCU8 slice rather than by the
+//!   CPU toggling the pin. It replaced that board's blinky rather than
+//!   joining it: both wanted LED1, and a GPIO fighting a timer for one
+//!   pad looks like a driver bug from across the room.
 //! - **button**: the first user button wakes a task (EXTI edge interrupt
 //!   → `Semaphore` on the DISCO; polled on the XMC until an ERU driver
 //!   lands), which toggles the second LED and prints a press count.
@@ -71,14 +76,86 @@ mod hw {
 mod xmc_hw {
     use super::*;
     use board_current as board;
+    use thyra_drivers::xmc4::{ccu8, gpio};
 
+    /// LED1 breathing, the way a sleeping laptop does it, driven by
+    /// CCU8 rather than by the CPU toggling a pin.
+    ///
+    /// Two curves stacked, because either alone looks wrong. The
+    /// smoothstep flattens both ends of the ramp so the light does not
+    /// visibly stop and turn around at the extremes, and squaring its
+    /// output undoes the eye's response, which is roughly logarithmic:
+    /// without that the LED spends most of the cycle looking equally
+    /// bright and then drops off a cliff near zero.
     #[task(prio = 2, stack = 4096, on = core(0))]
-    pub fn blinky() {
-        let mut led = board::take_led(0).unwrap(); // first silkscreen LED
-        let mut every = Periodic::every_ms(250);
+    pub fn breathe() {
+        // Claimed even though the pin is handed to the timer a moment
+        // later: the singleton is what stops something else deciding
+        // it also owns LED1, which is exactly the collision this task
+        // replaces.
+        let _led = board::take_led(0).unwrap();
+
+        // The clock calibration finishes a couple of seconds into the
+        // boot and reads 0 until it does; a zero clock makes every PWM
+        // period come out zero. Wait for it, then fall back to the
+        // tree's documented figure rather than never starting.
+        let mut hz = 0;
+        for _ in 0..50 {
+            hz = thyra_kernel::measure_cpu_hz();
+            if hz != 0 {
+                break;
+            }
+            sched::sleep_ms(100);
+        }
+        let period = ccu8::pwm_up(
+            board::PWM_LED_SLICE as usize,
+            if hz != 0 { hz } else { board::PERIPH_HZ },
+            1000, // well above the eye, so only the brightness is visible
+        );
+        if period == 0 {
+            kprintln!("[breathe] no PWM period fits this clock; LED1 left alone");
+            return;
+        }
+        let pin = board::LED_NODES[0].pin.af(board::PWM_LED_AF as u8);
+        gpio::Pin::from_ref(pin).set_mode(gpio::Mode::Alt(board::PWM_LED_AF as u8));
+        kprintln!(
+            "[breathe] {} pulsing from CCU80 slice {}, {} counts a period",
+            board::LED_NAMES[0],
+            board::PWM_LED_SLICE,
+            period
+        );
+
+        // 100 steps each way at 20 ms is a four second cycle, which is
+        // about the rate a sleeping Mac breathes at.
+        const HALF: u32 = 100;
+        let mut step = 0u32;
+        let mut rising = true;
+        let mut every = Periodic::every_ms(20);
         loop {
             every.wait();
-            led.toggle();
+            // 0..1000 along this half of the cycle.
+            let x = step * 1000 / HALF;
+            // smoothstep: 3x^2 - 2x^3, still 0..1000.
+            let s = (3 * x * x / 1000).saturating_sub(2 * x * x / 1000 * x / 1000);
+            // and gamma, so the ramp looks even to the eye.
+            let level = s * s / 1000;
+            ccu8::duty(
+                board::PWM_LED_SLICE as usize,
+                period,
+                (period as u32 * level / 1000) as u16,
+            );
+
+            if rising {
+                step += 1;
+                if step == HALF {
+                    rising = false;
+                }
+            } else {
+                step -= 1;
+                if step == 0 {
+                    rising = true;
+                }
+            }
         }
     }
 

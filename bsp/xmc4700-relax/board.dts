@@ -124,6 +124,14 @@
          * scanning agreed on 36.6 MHz); the PLL path replaces it with
          * 144 MHz at runtime. */
         PERIPH_HZ = <36600000>;
+
+        /* LED1 (P5.9) can be driven by the timer instead of the CPU:
+         * the RM's port table gives it CCU80.OUT20 on ALT3, which is
+         * slice 2's first output. Which slice reaches which pin is
+         * fixed silicon and appears in no header, so it lives here
+         * with the rest of this board's wiring. */
+        PWM_LED_SLICE = <2>;
+        PWM_LED_AF = <3>;
     };
 
     constants-u8 {

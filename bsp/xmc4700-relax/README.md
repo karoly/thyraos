@@ -265,8 +265,9 @@ changes.
   it just cannot replace the polled button on this board.
 - **`/dev`** holds everything this board drives, not just its storage:
   `sd0`, `flash0`, `console`, `rtc0` (calendar, settable), `temp0` (die
-  temperature), `timer0` (the microsecond timebase) and `crc0` (the FCE), `dma0` (GPDMA0) and `wdt0` (the watchdog and the
-  last reset's cause).
+  temperature), `timer0` (the microsecond timebase), `crc0` (the FCE),
+  `dma0` (GPDMA0), `wdt0` (the watchdog and the last reset's cause),
+  `can0` (MultiCAN+) and `pwm0` (LED1's timer).
   `cat /dev/<name>` reads one. The `temp` and `now` commands are gone
   because that is all they did; `crc` stays, because it proves the
   engine against a software implementation rather than reporting a
