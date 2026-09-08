@@ -226,10 +226,16 @@ power-down (UM Table 323). The proof is `hal-demo`'s button task on
 this board and `button` reporting a press that happened while the shell
 was idle.
 
-## Phase 4: PWM and the breathing LED
+## Phase 4: PWM and the breathing LED (done 2026-09-08)
 
 The goal is the `breathe` demo from the XMC on this board, and a
 `/dev/pwm0`.
+
+What happened: CTIMER2 drives the red LED, `pwm0` is in `/dev` with
+`pwm` as its verb, `hal-demo` breathes and toggles green on SW3, and
+the eye confirmed a smooth fade with no dark-end flashes, which also
+settles the WFI question: the CTIMER keeps counting while the core
+sleeps. The blue LED through the SCT is not done and not needed.
 
 The pin table (UM Table 340) says that P1.6 (red) is CT2MAT1 on
 function 3, P1.7 (green) is CT2MAT2 on function 3, P1.4 (blue) is

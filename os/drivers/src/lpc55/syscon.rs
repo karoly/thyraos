@@ -72,6 +72,12 @@ pub struct Periph {
     bit: u32,
 }
 
+impl Periph {
+    pub const fn new(set: usize, bit: u32) -> Periph {
+        Periph { set, bit }
+    }
+}
+
 pub const IOCON: Periph = Periph { set: 0, bit: 1 << 13 };
 pub const GPIO0: Periph = Periph { set: 0, bit: 1 << 14 };
 pub const GPIO1: Periph = Periph { set: 0, bit: 1 << 15 };

@@ -65,7 +65,21 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   take PINT channels on first use, falling edge, since they are
   active-low). A channel's semaphore counts every edge, so waiting
   consumes stale counts until the edge counter moves, which is what
-  makes "the next press" mean the next one. probe-rs's separate `reset` step afterwards
+  makes "the next press" mean the next one.
+- **Hardware PWM**: the red LED's pad P1.6 is CTIMER2's match output
+  1 on pin function 3, so `pwm <percent>` and the `hal-demo` image's
+  `breathe` task drive it from the timer, with match 3 as the period
+  and the duty through the match shadow register so a change lands at
+  a period boundary. The output is low from the counter's reset until
+  the match, which for an active-low LED makes the match value the
+  on-time directly. `cat /dev/pwm0` reads the registers and samples
+  the pad: at 2.5 kHz the measured duty tracks the fade and the
+  longest dark stretch is one period. Confirmed by eye (2026-09-08):
+  a smooth fade with no flashes at the dark end, while the kernel idles
+  in WFI, so unlike the XMC's CCU this timer keeps its clock in sleep,
+  as UM11126 13.3.3 says. The demo's `button` task toggles the green
+  LED once per press of SW3, parked on PINT in between; confirmed by
+  hand the same day. probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

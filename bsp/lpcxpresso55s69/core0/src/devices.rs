@@ -4,7 +4,7 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::lpc55::{ctimer, freqme, gpio, pint, rtc, syscon, wwdt};
+use thyra_drivers::lpc55::{ctimer, freqme, gpio, iocon, pint, rtc, syscon, wwdt};
 use thyra_hal::OutputPin;
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
@@ -225,6 +225,80 @@ thyra_cmd::command!(
     }
 );
 
+// ---- hardware PWM on the first LED ------------------------------------------------
+
+fn pwm_status() {
+    let (timer, channel) = (board::PWM_LED_CTIMER as usize, board::PWM_LED_MATCH as usize);
+    let (period, on, counting) = ctimer::pwm_state(timer, channel);
+    if !counting {
+        return kprintln!("  not running (`pwm <percent>` starts it on {})", board::LED_NAMES[0]);
+    }
+    kprintln!(
+        "  CTIMER{timer} match {channel} on {}: {on} of {period} counts lit",
+        board::LED_NAMES[0]
+    );
+    // Off the pad, whoever drives it: the duty the LED really sees,
+    // the carrier as a frequency, and the longest dark stretch, which
+    // is the one number an eye that sees blinking is complaining about.
+    let pin = gpio::Pin::from_ref(board::LED_NODES[0].pin);
+    let (mut low, mut edges, mut samples, mut low_run, mut worst_low) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let mut last = pin.level();
+    let start = thyra_kernel::timer::ticks();
+    while thyra_kernel::timer::ticks().wrapping_sub(start) < 10 {
+        let now = pin.level();
+        if now != last {
+            edges += 1;
+            last = now;
+        }
+        if now {
+            low_run = 0;
+        } else {
+            low += 1;
+            low_run += 1;
+            worst_low = worst_low.max(low_run);
+        }
+        samples += 1;
+    }
+    if samples == 0 {
+        return;
+    }
+    kprintln!(
+        "  pad measures {} % lit (low) at about {} Hz, longest dark stretch {} us",
+        low * 100 / samples,
+        edges * 10 / 2,
+        (samples - low).min(worst_low.max(1)) as u64 * 100_000 / samples as u64
+    );
+}
+
+static PWM_DEVICE: dev::Device = dev::Device {
+    name: "pwm0",
+    class: dev::Class::Other("pwm"),
+    info: "CTIMER2 match 1 on P1.6 (the red LED); `pwm <percent>` sets the brightness",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(pwm_status),
+};
+
+thyra_cmd::command!("pwm", "pwm <0-100>: light the red LED from CTIMER2 at 20 kHz", |args| {
+    let Ok(percent) = args.trim().parse::<u32>() else {
+        return kprintln!("usage: pwm <0-100>   (state: cat /dev/pwm0)");
+    };
+    if percent > 100 {
+        return kprintln!("usage: pwm <0-100>");
+    }
+    let (timer, channel) = (board::PWM_LED_CTIMER as usize, board::PWM_LED_MATCH as usize);
+    let hz = crate::CPU_HZ.load(core::sync::atomic::Ordering::Relaxed);
+    let period = ctimer::pwm_up(timer, channel, hz, 20_000);
+    if period == 0 {
+        return kprintln!("pwm: cannot make 20 kHz from this clock");
+    }
+    ctimer::pwm_duty(timer, channel, period * percent / 100);
+    let pin = board::LED_NODES[0].pin;
+    iocon::function(pin.port, pin.pin, board::PWM_LED_AF as u8);
+    kprintln!("pwm: {} lit {percent} % from CTIMER{timer} match {channel}, {period} counts at 20 kHz", board::LED_NAMES[0]);
+});
+
 // ---- pin interrupts --------------------------------------------------------------
 
 // Whether an edge on a pad reaches a task is a test, so it keeps a
@@ -301,7 +375,7 @@ pub(crate) fn register() {
     if kept {
         kprintln!("rtc: count kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);
         }

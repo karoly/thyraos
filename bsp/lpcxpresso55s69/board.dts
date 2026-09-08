@@ -89,5 +89,12 @@
         XTAL_HZ = <16000000>;
         /* Flexcomm 0's NVIC line, from the header's FLEXCOMM0_IRQn. */
         CONSOLE_IRQ = <14>;
+        /* The first LED's pad, P1.6, is CTIMER2's match output 1 on
+         * pin function 3 (UM11126 Table 340), which is how the LED gets
+         * hardware PWM. P1.4 shares the same match output; P1.7 is
+         * match 2. */
+        PWM_LED_CTIMER = <2>;
+        PWM_LED_MATCH = <1>;
+        PWM_LED_AF = <3>;
     };
 };
