@@ -33,53 +33,42 @@ pub trait InputPin {
     }
 }
 
-/// Configure `pin` as a push-pull output. Implemented per vendor so the
-/// generic [`Led`] can build its pin from a device-tree node without
-/// knowing the vendor's `Pin` type. The seam is deliberately this small:
-/// only boards whose LED sits on an owned [`OutputPin`] use it (a
-/// controller with a single shared GPIO block keeps its own `Led`).
-pub trait OutputFromPin {
+/// Where an input pin is pulled when nothing drives it. Vendors keep
+/// their own richer enums; this is the part a board tree can name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pull {
+    None,
+    Up,
+    Down,
+}
+
+/// Configure the line a device-tree [`dt::PinRef`] names as a
+/// push-pull output. Implemented by each vendor's owned output type, so
+/// a board-level device (an LED, say) can be generic over the vendor
+/// without knowing its `Pin` type. The OS's part of the contract ends
+/// here: it turns a tree reference into a pin. What the pin is for is
+/// the board's business (`bsp/devices`).
+pub trait OutputFromPin: OutputPin + Sized {
     fn output_from(pin: dt::PinRef) -> Self;
 }
 
-/// An LED that owns its output and its silkscreen polarity, so `on`/`off`
-/// mean the lit/dark the board's label promises regardless of whether the
-/// pin is active-high or active-low. Every owned-pin vendor's `Led` is
-/// this over its own [`OutputPin`]; the board's generated `take_led`
-/// calls [`Led::bind`].
-pub struct Led<O: OutputPin> {
-    out: O,
-    active_high: bool,
+/// The input-side twin of [`OutputFromPin`].
+pub trait InputFromPin: InputPin + Sized {
+    fn input_from(pin: dt::PinRef, pull: Pull) -> Self;
 }
 
-impl<O: OutputPin> Led<O> {
-    /// Wrap an already-configured output; drives it off at once, so a
-    /// freshly-claimed LED starts dark whatever its polarity.
-    pub fn new(out: O, active_high: bool) -> Self {
-        let mut led = Led { out, active_high };
-        led.off();
-        led
-    }
-
-    pub fn on(&mut self) {
-        self.out.set_state(self.active_high);
-    }
-
-    pub fn off(&mut self) {
-        self.out.set_state(!self.active_high);
-    }
-
-    pub fn toggle(&mut self) {
-        self.out.toggle();
-    }
-}
-
-impl<O: OutputPin + OutputFromPin> Led<O> {
-    /// Build from a device-tree LED node (the board contract's entry
-    /// point): configure the pin, adopt its polarity.
-    pub fn bind(node: dt::LedNode) -> Self {
-        Self::new(O::output_from(node.pin), node.active_high)
-    }
+/// Block the calling task until the line's next edge.
+///
+/// A vendor with a pin-interrupt block (EXTI, GPIOTE, PINT, the ERU)
+/// parks the task and wakes it from the interrupt; one without a
+/// driver for it yet polls at tick rate. Both satisfy the trait, and
+/// the caller (a button waiting for a press) cannot tell them apart
+/// except by how much the core sleeps.
+pub trait WaitEdge: InputPin {
+    /// Wait for the line to go low then high (`rising`), or high then
+    /// low: a full edge, so a line already at the target level waits
+    /// for the next one rather than returning at once.
+    fn wait_edge(&self, rising: bool);
 }
 
 /// Byte-stream transmit (UART-style).

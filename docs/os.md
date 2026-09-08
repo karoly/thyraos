@@ -114,8 +114,11 @@ migrated from hand-written constants without the board in hand and
 still await hardware re-verification.
 
 - `hal::dt` is the vendor-neutral vocabulary: `UartNode`, `PinRef`
-  (bank/line/function-select), `LedNode`, `ButtonNode`, `MemRegion`, with
-  `const` builders (`led(..)`, `button(..).active_low()`).
+  (bank/line/function-select), `MemRegion`. LEDs and buttons are not
+  in it: an OS knows pins, and what is soldered to a pin is a board
+  fact, so `LedNode`, `ButtonNode` and the generic `Led`/`Button`
+  devices live in `bsp/devices`, over two HAL traits that turn a
+  `PinRef` into a vendor's owned pin.
 - Vendor pin dialects live with the vendor drivers:
   `thyra_drivers::stm32h7::pins` provides `pj(2)`, `pb(10).af(7)`: the
   names the datasheet uses. A future SoC adds its own dialect (e.g. flat
@@ -126,8 +129,9 @@ still await hardware re-verification.
   colour, which no one can verify from code. It also carries **owned
   device singletons**: `take_led(i) -> Option<Led>` enforces single
   ownership, and the returned types are behavioural, so `Led::toggle()`
-  knows its own polarity and `Button::wait_press()` hides the whole
-  EXTI to NVIC to semaphore chain.
+  knows its own polarity and `Button::wait_press()` hides how the
+  vendor wakes on an edge (the DISCO parks on an EXTI semaphore; a
+  family without a pin-interrupt driver yet polls at tick rate).
 - On Cortex-A targets the intention is to parse the bootloader's
   flattened device tree (`BootInfo::dtb`) into the *same* nodes at
   runtime, so a driver never knows where a node came from. This is not

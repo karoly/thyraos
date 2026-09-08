@@ -26,3 +26,16 @@ pub mod stm32h7;
 pub mod xmc4;
 pub mod uart16550;
 pub mod uarths;
+
+/// The polling fallback for [`thyra_hal::WaitEdge`]: sleep a tick
+/// between reads until the line has been at the opposite level and
+/// then at the target one. For a vendor whose pin-interrupt block has
+/// no driver yet; the trait's contract is the same either way.
+pub fn poll_edge(input: &impl thyra_hal::InputPin, rising: bool) {
+    while input.is_high() == rising {
+        thyra_kernel::sched::sleep(1);
+    }
+    while input.is_high() != rising {
+        thyra_kernel::sched::sleep(1);
+    }
+}

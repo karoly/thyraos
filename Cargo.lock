@@ -6,6 +6,7 @@ version = 4
 name = "board-current"
 version = "0.1.0"
 dependencies = [
+ "thyra-board-devices",
  "thyra-drivers",
  "thyra-dtc",
  "thyra-hal",
@@ -194,6 +195,13 @@ name = "thyra-arch-riscv64"
 version = "0.1.0"
 dependencies = [
  "thyra-kernel",
+]
+
+[[package]]
+name = "thyra-board-devices"
+version = "0.1.0"
+dependencies = [
+ "thyra-hal",
 ]
 
 [[package]]

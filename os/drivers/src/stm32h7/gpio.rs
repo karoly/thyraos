@@ -5,10 +5,11 @@
 //! race-free without locks; mode/pull configuration is init-time only.
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use thyra_hal::{InputPin, OutputPin};
 
-use super::rcc;
+use super::{exti, rcc};
 
 const GPIO_BASE: usize = 0x5802_0000;
 
@@ -94,7 +95,7 @@ impl Pin {
             },
         );
         self.field2(MODER, 0b00);
-        Input { pin: self }
+        Input { pin: self, exti_armed: AtomicBool::new(false) }
     }
 
     /// Alternate function (AF0..15), e.g. for timers/buses routed to pins.
@@ -169,6 +170,8 @@ impl OutputPin for Output {
 
 pub struct Input {
     pin: Pin,
+    /// Whether [`thyra_hal::WaitEdge`] has attached the EXTI line.
+    exti_armed: AtomicBool,
 }
 
 impl Input {
@@ -180,5 +183,37 @@ impl Input {
 impl InputPin for Input {
     fn is_high(&self) -> bool {
         (unsafe { read_volatile((self.pin.base + IDR) as *const u32) }) & (1 << self.pin.n) != 0
+    }
+}
+
+// The board-device seam: a tree reference becomes an owned pin, and a
+// button can wait for its edge, here by parking on the line's EXTI
+// semaphore so the core sleeps between presses.
+impl thyra_hal::OutputFromPin for Output {
+    fn output_from(pin: thyra_hal::dt::PinRef) -> Output {
+        Pin::from_ref(pin).into_output()
+    }
+}
+
+impl thyra_hal::InputFromPin for Input {
+    fn input_from(pin: thyra_hal::dt::PinRef, pull: thyra_hal::Pull) -> Input {
+        let pull = match pull {
+            thyra_hal::Pull::None => Pull::None,
+            thyra_hal::Pull::Up => Pull::Up,
+            thyra_hal::Pull::Down => Pull::Down,
+        };
+        Pin::from_ref(pin).into_input(pull)
+    }
+}
+
+impl thyra_hal::WaitEdge for Input {
+    fn wait_edge(&self, rising: bool) {
+        // Armed on first use for the edge asked for; a button only
+        // ever asks for its press edge, so one arming serves for good.
+        if !self.exti_armed.swap(true, Ordering::AcqRel) {
+            let edge = if rising { exti::Edge::Rising } else { exti::Edge::Falling };
+            exti::attach_semaphore(&self.pin, edge);
+        }
+        exti::line_semaphore(self.pin.line()).acquire();
     }
 }

@@ -196,7 +196,7 @@ fn smp_bring_up() {
 fn platform_tasks() {
     SMP_UP.spawn("smp-up", 1, smp_bring_up).unwrap();
     // SAFETY: once, before any LED or button is bound.
-    unsafe { thyra_drivers::rtd16xx::board_devices::init(board::GPIO.base) };
+    unsafe { thyra_drivers::rtd16xx::gpio::init(board::GPIO.base) };
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
 }
 

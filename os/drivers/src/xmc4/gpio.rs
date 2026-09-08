@@ -151,3 +151,26 @@ impl InputPin for Input {
         (unsafe { read_volatile((self.pin.base + IN) as *const u32) }) & (1 << self.pin.n) != 0
     }
 }
+
+// The board-device seam: a tree reference becomes an owned pin, and a
+// button can wait for its edge. The ERU cannot see this board's
+// buttons (P15 has no ERU input; see `eru.rs`), so waiting polls.
+impl thyra_hal::OutputFromPin for Output {
+    fn output_from(pin: thyra_hal::dt::PinRef) -> Output {
+        Pin::from_ref(pin).into_output()
+    }
+}
+
+impl thyra_hal::InputFromPin for Input {
+    fn input_from(pin: thyra_hal::dt::PinRef, pull: thyra_hal::Pull) -> Input {
+        // This port has pull-up or tristate; a pull-down request gets
+        // the tristate, which the tree's own resistor then settles.
+        Pin::from_ref(pin).into_input(pull == thyra_hal::Pull::Up)
+    }
+}
+
+impl thyra_hal::WaitEdge for Input {
+    fn wait_edge(&self, rising: bool) {
+        crate::poll_edge(self, rising);
+    }
+}

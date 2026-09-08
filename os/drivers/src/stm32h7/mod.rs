@@ -9,7 +9,6 @@
 //! with the kernel's NVIC/semaphore machinery instead of busy-waiting.
 
 pub mod adc;
-pub mod board_devices;
 pub mod cpuclk;
 pub mod crc;
 pub mod dac;

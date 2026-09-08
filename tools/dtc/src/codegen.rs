@@ -153,9 +153,11 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
     }
     // Ownership is a shared SEMANTIC, so it is generated, not
     // hand-copied per board: naming the driver family in the tree
-    // (`thyra,driver-family = "stm32h7"`) emits the take_* layer bound
-    // to that family's device types. The mechanism (atomic claim,
-    // second take gets None) is identical everywhere by construction.
+    // (`thyra,driver-family = "stm32h7"`) emits the board's `Led` and
+    // `Button` types (the generic board devices over that family's
+    // owned pins) and the take_* layer that binds them. The mechanism
+    // (atomic claim, second take gets None) is identical everywhere by
+    // construction.
     if let Some(family) = root.str_prop("thyra,driver-family") {
         if has_leds || has_buttons {
             gen_ownership(family, has_leds, has_buttons, &mut out);
@@ -165,18 +167,28 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
 }
 
 fn gen_ownership(family: &str, leds: bool, buttons: bool, out: &mut String) {
-    let devs = format!("thyra_drivers::{family}::board_devices");
+    let gpio = format!("thyra_drivers::{family}::gpio");
+    if leds {
+        out.push_str(&format!(
+            "\n/// This board's LED: the generic board device over the family's output pin.\npub type Led = thyra_board_devices::Led<{gpio}::Output>;\n"
+        ));
+    }
+    if buttons {
+        out.push_str(&format!(
+            "\n/// This board's button: the generic board device over the family's input pin.\npub type Button = thyra_board_devices::Button<{gpio}::Input>;\n"
+        ));
+    }
     out.push_str(
         "\nfn __thyra_claim(taken: &core::sync::atomic::AtomicU32, i: usize, count: usize) -> bool {\n    i < count && taken.fetch_or(1 << i, core::sync::atomic::Ordering::AcqRel) & (1 << i) == 0\n}\n",
     );
     if leds {
         out.push_str(&format!(
-            "\nstatic __THYRA_LEDS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);\n/// Claim the LED at silkscreen index `i` ([`LED_NAMES`]); `None` if it\n/// does not exist or is already owned.\npub fn take_led(i: usize) -> Option<{devs}::Led> {{\n    __thyra_claim(&__THYRA_LEDS_TAKEN, i, LED_NAMES.len()).then(|| {devs}::Led::bind(LED_NODES[i]))\n}}\n"
+            "\nstatic __THYRA_LEDS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);\n/// Claim the LED at silkscreen index `i` ([`LED_NAMES`]); `None` if it\n/// does not exist or is already owned.\npub fn take_led(i: usize) -> Option<Led> {{\n    __thyra_claim(&__THYRA_LEDS_TAKEN, i, LED_NAMES.len()).then(|| Led::bind(LED_NODES[i]))\n}}\n"
         ));
     }
     if buttons {
         out.push_str(&format!(
-            "\nstatic __THYRA_BUTTONS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);\n/// Claim the button at silkscreen index `i` ([`BUTTON_NAMES`]).\npub fn take_button(i: usize) -> Option<{devs}::Button> {{\n    __thyra_claim(&__THYRA_BUTTONS_TAKEN, i, BUTTON_NAMES.len()).then(|| {devs}::Button::bind(BUTTON_NODES[i]))\n}}\n"
+            "\nstatic __THYRA_BUTTONS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);\n/// Claim the button at silkscreen index `i` ([`BUTTON_NAMES`]).\npub fn take_button(i: usize) -> Option<Button> {{\n    __thyra_claim(&__THYRA_BUTTONS_TAKEN, i, BUTTON_NAMES.len()).then(|| Button::bind(BUTTON_NODES[i]))\n}}\n"
         ));
     }
 }
@@ -301,7 +313,7 @@ fn gen_led_set(
             .ok_or_else(|| err(format!("{}: '{label}' needs gpios", node.name)))?;
         names.push(format!("\"{label}\""));
         nodes.push(format!(
-            "thyra_hal::dt::{ty} {{ pin: {}, active_high: {} }}",
+            "thyra_board_devices::{ty} {{ pin: {}, active_high: {} }}",
             pin_ref(gpio)?,
             !child.flag("active-low")
         ));
@@ -312,7 +324,7 @@ fn gen_led_set(
         names.join(", ")
     ));
     out.push_str(&format!(
-        "pub const {prefix}_NODES: [thyra_hal::dt::{ty}; {}] = [\n    {},\n];\n",
+        "pub const {prefix}_NODES: [thyra_board_devices::{ty}; {}] = [\n    {},\n];\n",
         nodes.len(),
         nodes.join(",\n    ")
     ));

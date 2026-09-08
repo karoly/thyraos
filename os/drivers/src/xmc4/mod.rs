@@ -7,7 +7,6 @@
 //! Register offsets follow the XMC4700 reference manual / CMSIS headers;
 //! facts marked VERIFY are re-checked at bring-up.
 
-pub mod board_devices;
 pub mod can;
 pub mod ccu4;
 pub mod ccu8;

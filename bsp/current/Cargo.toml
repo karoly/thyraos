@@ -12,6 +12,7 @@ authors.workspace = true
 [dependencies]
 thyra-hal = { path = "../../os/hal" }
 thyra-drivers = { path = "../../os/drivers" }
+thyra-board-devices = { path = "../devices" }
 
 [build-dependencies]
 thyra-dtc = { path = "../../tools/dtc" }

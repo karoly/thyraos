@@ -90,3 +90,29 @@ impl InputPin for Input {
         self.pin.level()
     }
 }
+
+// The board-device seam: a tree reference becomes an owned pin, and a
+// button can wait for its edge. PINT has no driver yet, so waiting
+// polls.
+impl thyra_hal::OutputFromPin for Output {
+    fn output_from(pin: thyra_hal::dt::PinRef) -> Output {
+        Pin::from_ref(pin).into_output()
+    }
+}
+
+impl thyra_hal::InputFromPin for Input {
+    fn input_from(pin: thyra_hal::dt::PinRef, pull: thyra_hal::Pull) -> Input {
+        let pull = match pull {
+            thyra_hal::Pull::None => Pull::None,
+            thyra_hal::Pull::Up => Pull::Up,
+            thyra_hal::Pull::Down => Pull::Down,
+        };
+        Pin::from_ref(pin).into_input(pull)
+    }
+}
+
+impl thyra_hal::WaitEdge for Input {
+    fn wait_edge(&self, rising: bool) {
+        crate::poll_edge(self, rising);
+    }
+}

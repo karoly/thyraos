@@ -30,6 +30,7 @@ members = [
     "apps/top",
     # boards
     "bsp/current",
+    "bsp/devices",
     "bsp/stm32h745i-disco/m7",
     "bsp/stm32h745i-disco/m4",
     "bsp/xmc4700-relax/m4",

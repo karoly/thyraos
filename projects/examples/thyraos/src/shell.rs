@@ -887,7 +887,7 @@ mod hw {
 
         /// IBM Plex Sans Regular (OFL 1.1; see NOTICE and
         /// gui/assets/OFL.txt). 200 KB of flash buys real typography.
-        static PLEX: &[u8] = include_bytes!("../../../os/gui/assets/IBMPlexSans-Regular.ttf");
+        static PLEX: &[u8] = include_bytes!("../../../../os/gui/assets/IBMPlexSans-Regular.ttf");
         /// The glyph cache's pristine image, kept in flash; the live
         /// copy works out of GUI_SRAM (AXI): too big for a stack, and
         /// DTCM could no longer afford it as a static once the shell

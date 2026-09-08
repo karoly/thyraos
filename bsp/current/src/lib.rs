@@ -10,7 +10,9 @@
 //! - `CONSOLE` (+`CONSOLE_TX`/`CONSOLE_RX`): console UART node and pins
 //! - `LED_NAMES`/`LED_NODES`/`take_led(i)`, `BUTTON_*`/`take_button(i)`:
 //!   user devices in SILKSCREEN order, named by printed label, with the
-//!   generated single-ownership layer (`thyra,driver-family`)
+//!   generated single-ownership layer (`thyra,driver-family`), and the
+//!   `Led`/`Button` aliases those hand out (`bsp/devices` over the
+//!   family's pins)
 //! - `SHARED_SRAM`, `LOG_RING_OFF`, `APP_IPC_OFF`: AMP targets only
 //!
 //! Boards without a device simply omit it; consumers gate on what they

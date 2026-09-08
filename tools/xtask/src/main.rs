@@ -208,7 +208,7 @@ const PLATFORMS: &[Platform] = &[
         },
         console_baud: 115200,
         soft_reboot: true,
-        example_features: &["lpc55-bench", "board-devices"],
+        example_features: &["board-devices"],
     },
 ];
 

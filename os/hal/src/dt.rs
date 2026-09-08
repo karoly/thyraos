@@ -1,7 +1,7 @@
 //! The device-tree vocabulary: typed nodes describing hardware.
 //!
 //! Two sources, one consumer API:
-//! - **Compile-time** (MCU targets): board crates (`boards/*`) define
+//! - **Compile-time** (MCU targets): board trees (`bsp/*/board.dts`) define
 //!   `const` nodes, which cost nothing at runtime, are type-checked,
 //!   and are greppable.
 //! - **Runtime** (planned, Cortex-A/RISC-V): a flattened device tree from
@@ -50,41 +50,6 @@ impl PinRef {
     /// Route the pin to function-select `af` (vendor-specific meaning).
     pub const fn af(self, af: u8) -> Self {
         Self { af, ..self }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct LedNode {
-    pub pin: PinRef,
-    pub active_high: bool,
-}
-
-/// `led(pj(2))` is active-high unless `.active_low()` is applied.
-pub const fn led(pin: PinRef) -> LedNode {
-    LedNode { pin, active_high: true }
-}
-
-impl LedNode {
-    pub const fn active_low(self) -> Self {
-        Self { active_high: false, ..self }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct ButtonNode {
-    pub pin: PinRef,
-    /// Level when pressed.
-    pub active_high: bool,
-}
-
-/// `button(pc(13))` is pressed-high unless `.active_low()` is applied.
-pub const fn button(pin: PinRef) -> ButtonNode {
-    ButtonNode { pin, active_high: true }
-}
-
-impl ButtonNode {
-    pub const fn active_low(self) -> Self {
-        Self { active_high: false, ..self }
     }
 }
 
