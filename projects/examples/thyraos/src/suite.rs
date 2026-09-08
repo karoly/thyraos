@@ -1310,11 +1310,13 @@ fn bounds() -> Bounds {
         // trigger), tick deviation 0, loaded jitter 1 us.
         "maix-amigo" => Bounds { ctx_us: 25, irq_us: 9, jitter_us: 100, tick_permille: 20 },
         // LPCXpresso55S69, M33 @150 MHz on PLL0, code in flash at 12
-        // wait states with prefetch and no cache (the part has none):
-        // ctx 56 us (8493 cyc), irq worst 10.4 us, jitter 0, tick
-        // deviation 0. Slow for the clock, and honestly so: every
-        // non-sequential fetch pays the wait states. Fences ~3x.
-        "lpcxpresso55s69" => Bounds { ctx_us: 170, irq_us: 30, jitter_us: 100, tick_permille: 20 },
+        // wait states with prefetch and no cache (the part has none).
+        // The board builds in release (two kernels must fit the
+        // flash): ctx 10.2 us (1534 cyc), irq worst 1.1 us, critical
+        // section 0.9 us, jitter 1 us, tick deviation 0, with core 1's
+        // kernel alive. Unoptimised it measured 56 us and 10.4 us.
+        // Fences ~3x the release figures.
+        "lpcxpresso55s69" => Bounds { ctx_us: 30, irq_us: 5, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }
