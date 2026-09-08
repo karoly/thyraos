@@ -511,8 +511,22 @@ thyra_cmd::command!("pwd", "print the working directory", |_| {
 /// paths stay relative.
 fn path_complete(line: &str, word: &str, emit: &mut dyn FnMut(&str)) {
     match line.split_whitespace().next().unwrap_or("") {
+        // Devices by name, or by their `/dev/` path, whichever the
+        // user started typing; the commands take either.
         "mount" | "mkfs" => thyra_kernel::dev::for_each(|d| {
-            if d.name.starts_with(word) {
+            if let Some(rest) = word.strip_prefix("/dev/") {
+                if d.name.starts_with(rest) {
+                    let mut buf = [0u8; 64];
+                    let n = 5 + d.name.len();
+                    if n <= buf.len() {
+                        buf[..5].copy_from_slice(b"/dev/");
+                        buf[5..n].copy_from_slice(d.name.as_bytes());
+                        if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+                            emit(s);
+                        }
+                    }
+                }
+            } else if d.name.starts_with(word) {
                 emit(d.name);
             }
         }),
@@ -629,6 +643,7 @@ thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>"
             if tried == 0 { "no storage device (see `ls /dev`)" } else { "nothing mounted: name one (`mount <dev>`) to see why" }
         );
     }
+    let name = name.strip_prefix("/dev/").unwrap_or(name);
     let Some(dev) = dev::by_name(name) else {
         return kprintln!("no such storage device (see `ls /dev`)");
     };
@@ -676,6 +691,7 @@ fn mount_one(dev: &'static thyra_kernel::dev::Device, quiet: bool) -> bool {
 
 thyra_cmd::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     let name = args.trim();
+    let name = name.strip_prefix("/mnt/").unwrap_or(name).trim_end_matches('/');
     if mounts().unmount(name) {
         kprintln!("unmounted /mnt/{name}");
     } else {
@@ -701,6 +717,7 @@ thyra_cmd::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format
         Some("exfat") => Some(thyra_fs::Kind::ExFat),
         Some(other) => return kprintln!("mkfs: unknown kind '{other}' (littlefs, fat16, fat32 or exfat)"),
     };
+    let name = name.strip_prefix("/dev/").unwrap_or(name);
     let Some(dev) = thyra_kernel::dev::by_name(name) else {
         return kprintln!("no such device '{name}' (see `ls /dev`)");
     };
