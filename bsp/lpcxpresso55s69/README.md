@@ -87,7 +87,22 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   `i2cscan` (and `cat /dev/i2c4`) find the WM8904 codec at 0x1A and
   the accelerometer at 0x1D; `cat /dev/accel0` reads its WHO_AM_I as
   0x4A, an MMA8652, and its three axes: 1.01 g on Z with the board
-  flat on the desk. probe-rs's separate `reset` step afterwards
+  flat on the desk.
+- **The small blocks**, each read by `cat` and each verified: `crc0`
+  reproduces the cross-board CRC-32/MPEG-2 vector 0x24964540 (the
+  engine's own CRC-32 mode is the reflected IEEE one, so the words go
+  in high byte first with reversal and complement off; the `crc` verb
+  checks the IEEE mode against software too). `hash0` gives the
+  standard's SHA-256 of "abc" with the CPU feeding blocks through
+  INDATA and `HASHSWPB` set; `sha256 <text>` hashes a string. `rng0`
+  runs the manual's online chi-squared test and gives words at about
+  625 us each, 50 % of bits set over 256 words; the trap is
+  `COUNTER_CFG.MODE`, which must be 2 (free running) or the refresh
+  counter never moves, and which NXP's driver preserves from the ROM
+  rather than setting. `adc0` calibrates (offset then gain, NXP's
+  sequence) and reads VDDA as 3.298 V and the bandgap as 1.032 V at
+  16 bits; `adc <n>` reads a channel (0 is P0.23). `temp0` reads the
+  die at 31 degrees through channel 26 and the revision 1B formula. probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

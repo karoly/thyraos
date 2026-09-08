@@ -47,6 +47,14 @@ pub fn function_pull(port: u8, pin: u8, func: u8, pull: Pull) {
     }
 }
 
+/// An analog input: function 0, digital input off, the analog switch
+/// closed (`ASW`, bit 10, which revision 1B wants set on every analog
+/// pin; UM11126 15.4.2.5 and Table 337).
+pub fn analog(port: u8, pin: u8) {
+    syscon::enable(syscon::IOCON);
+    unsafe { write_volatile(word(port, pin), 1 << 10) }
+}
+
 /// Plain digital GPIO (function 0) with a pull.
 pub fn gpio(port: u8, pin: u8, pull: Pull) {
     syscon::enable(syscon::IOCON);

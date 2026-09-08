@@ -14,6 +14,8 @@ const PRESETCTRLCLR: usize = SYSCON + 0x140;
 const FCCLKSEL0: usize = SYSCON + 0x2B0;
 const CTIMERCLKSEL0: usize = SYSCON + 0x26C;
 const WDTCLKDIV: usize = SYSCON + 0x38C;
+const ADCCLKSEL: usize = SYSCON + 0x2A4;
+const ADCCLKDIV: usize = SYSCON + 0x394;
 const MAINCLKSELA: usize = SYSCON + 0x280;
 const MAINCLKSELB: usize = SYSCON + 0x284;
 const PLL0CLKSEL: usize = SYSCON + 0x290;
@@ -103,6 +105,10 @@ pub const WWDT: Periph = Periph { set: 0, bit: 1 << 22 };
 pub const RTC: Periph = Periph { set: 0, bit: 1 << 23 };
 pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 11 };
 pub const PINT: Periph = Periph { set: 0, bit: 1 << 18 };
+pub const CRC: Periph = Periph { set: 0, bit: 1 << 21 };
+pub const ADC: Periph = Periph { set: 0, bit: 1 << 27 };
+pub const RNG: Periph = Periph { set: 2, bit: 1 << 13 };
+pub const HASH: Periph = Periph { set: 2, bit: 1 << 18 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const ANALOG_CTRL: Periph = Periph { set: 2, bit: 1 << 27 };
 
@@ -159,6 +165,14 @@ pub fn ctimer_clock(index: usize, clk: CtimerClock) {
 pub fn wdt_clock_run() {
     set(CLOCK_CTRL, reg(CLOCK_CTRL) | CLOCK_CTRL_FRO1MHZ_CLK_ENA);
     set(WDTCLKDIV, 0);
+}
+
+/// Clock the ADC from FRO 96 MHz through a divider of `div` (1 to
+/// 256): `ADCCLKSEL` 2 is the FRO, and `ADCCLKDIV` resets halted (UM
+/// 4.5.39, 4.5.53), so the divider is written un-halted.
+pub fn adc_clock(div: u32) {
+    set(ADCCLKSEL, 2);
+    set(ADCCLKDIV, (div.clamp(1, 256) - 1) & 0xFF);
 }
 
 /// The silicon revision from `DIEID.REV_ID`: 0 is revision 0A, 1 is

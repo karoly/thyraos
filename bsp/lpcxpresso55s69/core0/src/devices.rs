@@ -4,7 +4,7 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::lpc55::{ctimer, freqme, gpio, i2c, iocon, pint, rtc, syscon, wwdt};
+use thyra_drivers::lpc55::{adc, crc, ctimer, freqme, gpio, hashcrypt, i2c, iocon, pint, rng, rtc, syscon, wwdt};
 use thyra_hal::{I2cBus, OutputPin};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
@@ -405,6 +405,201 @@ static ACCEL_DEVICE: dev::Device = dev::Device {
     status: Some(accel_status),
 };
 
+// ---- the small blocks: CRC, RNG, SHA-256, ADC, temperature ------------------------
+
+/// The CRC engine, against the vector every board's engine is checked
+/// with: 0x24964540 is the CRC-32/MPEG-2 of these four words, the sum
+/// the STM32 and XMC engines give.
+fn crc_status() {
+    let hw = crc::Crc::new().crc32_mpeg2(&[0x1234_5678u32, 0x9ABC_DEF0, 0xDEAD_BEEF, 0xC0FF_EE00]);
+    kprintln!(
+        "  CRC-32/MPEG-2, test vector {hw:#010x} ({})",
+        if hw == 0x2496_4540 { "as expected" } else { "NOT the expected 0x24964540" }
+    );
+}
+
+static CRC_DEVICE: dev::Device = dev::Device {
+    name: "crc0",
+    class: dev::Class::Other("crc"),
+    info: "CRC engine: CCITT, CRC-16 and CRC-32 with reversal and complement options",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(crc_status),
+};
+
+thyra_cmd::command!("crc", "crc: hardware CRC-32 against a software implementation", |_| {
+    let data = [0x1234_5678u32, 0x9ABC_DEF0, 0xDEAD_BEEF, 0xC0FF_EE00];
+    let hw = crc::Crc::new().crc32(&data);
+    // The reflected CRC-32 over the words' bytes, low byte first.
+    let mut sw: u32 = 0xFFFF_FFFF;
+    for &w in &data {
+        for b in w.to_le_bytes() {
+            sw ^= b as u32;
+            for _ in 0..8 {
+                sw = if sw & 1 != 0 { (sw >> 1) ^ 0xEDB8_8320 } else { sw >> 1 };
+            }
+        }
+    }
+    let sw = !sw;
+    kprintln!("crc: hardware {hw:#010x}, software {sw:#010x}: {}", if hw == sw { "MATCH" } else { "MISMATCH" });
+});
+
+fn rng_status() {
+    let Some(mut r) = rng::Rng::new() else {
+        return kprintln!("  the online test never settled; the generator is not to be trusted");
+    };
+    kprintln!("  online chi-squared test settled with SHIFT4X {}", r.shift4x);
+    let (_, counter, cfg, test) = rng::raw();
+    kprintln!("  COUNTER_VAL {counter:#x}, COUNTER_CFG {cfg:#x}, ONLINE_TEST_VAL {test:#x}");
+    let start = ctimer::micros();
+    let mut words = [0u32; 4];
+    for w in words.iter_mut() {
+        match r.next() {
+            Some(v) => *w = v,
+            None => return kprintln!("  stopped refreshing"),
+        }
+    }
+    kprintln!(
+        "  {:#010x} {:#010x} {:#010x} {:#010x} ({} us for four)",
+        words[0],
+        words[1],
+        words[2],
+        words[3],
+        ctimer::micros().wrapping_sub(start)
+    );
+    // A crude sanity: ones in 256 words, which should sit near half.
+    let mut ones = 0u32;
+    for _ in 0..256 {
+        match r.next() {
+            Some(v) => ones += v.count_ones(),
+            None => return kprintln!("  stopped refreshing"),
+        }
+    }
+    kprintln!("  {ones} of 8192 bits set across 256 words ({} %)", ones * 100 / 8192);
+}
+
+static RNG_DEVICE: dev::Device = dev::Device {
+    name: "rng0",
+    class: dev::Class::Rng,
+    info: "true random number generator with the manual's online chi-squared test",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(rng_status),
+};
+
+fn hex<'a>(out: &'a mut [u8; 64], digest: &[u8; 32]) -> &'a str {
+    const H: &[u8; 16] = b"0123456789abcdef";
+    for (i, b) in digest.iter().enumerate() {
+        out[2 * i] = H[(b >> 4) as usize];
+        out[2 * i + 1] = H[(b & 0xf) as usize];
+    }
+    core::str::from_utf8(out).unwrap_or("?")
+}
+
+/// SHA-256 of "abc", the standard's own first test vector.
+fn hash_status() {
+    const ABC: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    ];
+    match hashcrypt::sha256(b"abc") {
+        None => kprintln!("  the engine reported an error or never finished"),
+        Some(d) => {
+            let mut buf = [0u8; 64];
+            kprintln!("  sha256(\"abc\") = {} ({})", hex(&mut buf, &d), if d == ABC { "as expected" } else { "NOT the standard's vector" });
+        }
+    }
+}
+
+static HASH_DEVICE: dev::Device = dev::Device {
+    name: "hash0",
+    class: dev::Class::Other("hash"),
+    info: "Hash-Crypt: SHA-1, SHA-256 and AES; `sha256 <text>` hashes a string",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(hash_status),
+};
+
+thyra_cmd::command!("sha256", "sha256 <text>: hash the text with the Hash-Crypt engine", |args| {
+    match hashcrypt::sha256(args.as_bytes()) {
+        None => kprintln!("sha256: the engine reported an error"),
+        Some(d) => {
+            let mut buf = [0u8; 64];
+            kprintln!("{}", hex(&mut buf, &d));
+        }
+    }
+});
+
+/// The ADC on its internal channels: the supply and the bandgap, in
+/// millivolts against a 3.3 V reference at 16 bits.
+fn adc_status() {
+    if !adc::init(4) {
+        return kprintln!("  calibration never reported ready");
+    }
+    let (a, b) = adc::offset_trim();
+    kprintln!("  calibrated (offset trims {a} and {b}), FRO 96 MHz / 4 = 24 MHz");
+    let mv = |raw: u32| raw * 3300 / 65535;
+    match (adc::read(adc::CH_VDDA), adc::read(adc::CH_BANDGAP)) {
+        (Some(v), Some(bg)) => kprintln!(
+            "  VDDA {} mV (raw {v}), bandgap {} mV (raw {bg}); the bandgap is 1.0 V by design",
+            mv(v),
+            mv(bg)
+        ),
+        _ => kprintln!("  a conversion never landed"),
+    }
+}
+
+static ADC_DEVICE: dev::Device = dev::Device {
+    name: "adc0",
+    class: dev::Class::Other("adc"),
+    info: "16-bit ADC; `adc <channel>` reads ADC0_n (0 is P0.23), internal 12 VDDA, 13 bandgap",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(adc_status),
+};
+
+thyra_cmd::command!("adc", "adc <channel>: one averaged reading of an ADC channel", |args| {
+    let Ok(ch) = args.trim().parse::<u32>() else {
+        return kprintln!("usage: adc <channel>   (0 to 15 external, 12 VDDA, 13 bandgap; state: cat /dev/adc0)");
+    };
+    if !adc::init(4) {
+        return kprintln!("adc: calibration never reported ready");
+    }
+    if ch == 0 {
+        // ADC0_0 is P0.23: analog needs the digital input off and the
+        // analog switch closed (UM11126 15.4.2.5).
+        iocon::analog(0, 23);
+    }
+    match adc::read(ch) {
+        Some(v) => kprintln!("adc: channel {ch} = {} mV (raw {v} of 65535)", v * 3300 / 65535),
+        None => kprintln!("adc: the conversion never landed"),
+    }
+});
+
+fn temp_status() {
+    if !adc::init(16) {
+        return kprintln!("  calibration never reported ready");
+    }
+    match adc::temperature_milli_c() {
+        Some(mc) => kprintln!("  {}.{} degC (the manual's own accuracy claim is 4 degrees)", mc / 1000, (mc % 1000).unsigned_abs() / 100),
+        None => kprintln!("  the sensor's conversions never landed"),
+    }
+}
+
+static TEMP_DEVICE: dev::Device = dev::Device {
+    name: "temp0",
+    class: dev::Class::Other("sensor"),
+    info: "die temperature from the ADC's channel 26, the manual's formula for revision 1B",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(temp_status),
+};
+
 // ---- pin interrupts --------------------------------------------------------------
 
 // Whether an edge on a pad reaches a task is a test, so it keeps a
@@ -490,6 +685,11 @@ pub(crate) fn register() {
         &PWM_DEVICE,
         &I2C_DEVICE,
         &ACCEL_DEVICE,
+        &CRC_DEVICE,
+        &RNG_DEVICE,
+        &HASH_DEVICE,
+        &ADC_DEVICE,
+        &TEMP_DEVICE,
     ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);

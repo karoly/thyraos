@@ -283,10 +283,18 @@ accelerometer pins on Flexcomm 4 use the ordinary OD bit (UM 15.4.2.8,
 found by probing 0x1C to 0x1F as NXP's example does; the part fitted is
 inferred from the example's WHO_AM_I table and confirmed on the bus.
 
-## Phase 6: the small blocks: CRC, RNG, hash, ADC and temperature
+## Phase 6: the small blocks: CRC, RNG, hash, ADC and temperature (done 2026-09-08)
 
 Each of these is one file and one proof, and together they give this
 board the same bench the DISCO and the XMC have.
+
+What happened: all five are in `/dev` and verified, as the README
+records. Two things the documents did not say: the CRC engine's
+CRC-32 mode is the reflected IEEE variant, so the cross-board vector
+needs the plain polynomial mode with words fed high byte first; and
+the RNG's counter mode must be set to free running, which the manual's
+start-up never mentions. The 6 MHz limit for the temperature sensor is
+kept by clocking the ADC at 96 MHz / 16 for that reading.
 
 The CRC engine sits at 0x4009_5000 behind AHBCLKCTRL0 bit 21 and has
 the three standard setups the manual lists (CCITT MODE 0 seed 0xFFFF, CRC-16 MODE 0x15
