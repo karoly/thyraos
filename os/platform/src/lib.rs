@@ -610,15 +610,41 @@ fn tabcomp(_: usize) {
 
 thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>", |args| {
     use thyra_kernel::dev;
-    let dev = match args.trim() {
-        "" => dev::first(dev::Class::Block),
-        name => dev::by_name(name),
-    };
-    let Some(dev) = dev else {
+    // Bare `mount` takes the first storage device that mounts, not
+    // the first one registered: a board can carry an empty NOR socket
+    // or an empty card slot ahead of the medium that is actually
+    // there, and "Corrupt" from a socket with nothing in it is not an
+    // answer.
+    let name = args.trim();
+    if name.is_empty() {
+        let mut tried = 0;
+        for dev in dev::all().filter(|d| d.class == dev::Class::Block) {
+            tried += 1;
+            if mount_one(dev, true) {
+                return;
+            }
+        }
+        return kprintln!(
+            "{}",
+            if tried == 0 { "no storage device (see `ls /dev`)" } else { "nothing mounted: name one (`mount <dev>`) to see why" }
+        );
+    }
+    let Some(dev) = dev::by_name(name) else {
         return kprintln!("no such storage device (see `ls /dev`)");
     };
+    mount_one(dev, false);
+});
+
+/// Mount `dev` and report; `quiet` skips the failure lines, for the
+/// bare `mount` that walks the devices. True on success.
+fn mount_one(dev: &'static thyra_kernel::dev::Device, quiet: bool) -> bool {
     use mounts::MountError;
-    match mounts().mount(dev) {
+    let mut table = mounts();
+    let r = table.mount(dev);
+    if quiet && r.is_err() {
+        return false;
+    }
+    match r {
         Err(MountError::NotABlockDevice) => kprintln!("{}: not a storage device", dev.name),
         Err(MountError::AlreadyMounted) => {
             kprintln!("{} is already mounted at /mnt/{}", dev.name, dev.name)
@@ -634,15 +660,19 @@ thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>"
             kprintln!("mount {}: no filesystem here (`mkfs {} yes` to format)", dev.name, dev.name)
         }
         Err(MountError::Fs(e)) => kprintln!("mount {}: {e:?}", dev.name),
-        Ok(vol) => kprintln!(
-            "mounted {} '{}' at /mnt/{} ({} clusters)",
-            vol.kind().as_str(),
-            vol.label(),
-            dev.name,
-            fmt_size(vol.cluster_bytes() as u64)
-        ),
+        Ok(vol) => {
+            kprintln!(
+                "mounted {} '{}' at /mnt/{} ({} clusters)",
+                vol.kind().as_str(),
+                vol.label(),
+                dev.name,
+                fmt_size(vol.cluster_bytes() as u64)
+            );
+            return true;
+        }
     }
-});
+    false
+}
 
 thyra_cmd::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
     let name = args.trim();

@@ -908,8 +908,8 @@ pub(crate) fn register() {
         &TEMP_DEVICE,
         &DMA_DEVICE,
         &SPI_DEVICE,
-        &FLASH_DEVICE,
         &SD_DEVICE,
+        &FLASH_DEVICE,
     ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);

@@ -248,6 +248,17 @@ impl Mounts {
             return Err(MountError::AlreadyMounted);
         }
         let i = self.slots.iter().position(|s| s.is_none()).ok_or(MountError::TableFull)?;
+        // A device whose bring-up failed reports no blocks at all; a
+        // file system reading "zero blocks" calls that corrupt, which
+        // an empty socket or slot is not. Say it never answered.
+        let absent = match (dev.flash, dev.block) {
+            (Some(flash), _) => flash.block_count() == 0,
+            (None, Some(block)) => block.blocks() == 0,
+            (None, None) => false,
+        };
+        if absent {
+            return Err(MountError::Fs(FsError::Io(thyra_hal::BusError::Timeout)));
+        }
         let vol = match (dev.flash, dev.block) {
             (Some(flash), block) => match thyra_lfs::Volume::mount(RegistryFlash(flash), &LFS_BUFFERS[i]) {
                 Ok(v) => Vol::Flash(v),

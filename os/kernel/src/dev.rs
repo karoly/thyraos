@@ -227,3 +227,9 @@ pub fn by_name(name: &str) -> Option<&'static Device> {
 pub fn first(class: Class) -> Option<&'static Device> {
     DEVICES.lock().iter().flatten().find(|d| d.class == class).copied()
 }
+
+/// Every registered device, in registration order.
+pub fn all() -> impl Iterator<Item = &'static Device> {
+    let snapshot: [Option<&'static Device>; SLOTS] = *DEVICES.lock();
+    snapshot.into_iter().flatten()
+}
