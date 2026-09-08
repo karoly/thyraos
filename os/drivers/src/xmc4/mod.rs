@@ -11,6 +11,7 @@ pub mod board_devices;
 pub mod ccu4;
 pub mod cpuclk;
 pub mod dts;
+pub mod eru;
 pub mod eth;
 pub mod fce;
 pub mod gpdma;

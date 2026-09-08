@@ -210,7 +210,13 @@ changes.
     so the board latches and clears it at boot; otherwise "why did it
     reboot" answers with every reset since power-on at once.
 
-  Planned: VADC, CAN, CCU8/PWM, ERU. **Not** ERU-for-buttons:
+  - **ERU0** detects pin edges and latches them (`erutest` drives P1.0
+    as an output and watches the same pad through ERU0 channel 3, so it
+    proves itself with nothing wired). Clearing the flag needs `LD`
+    pulsed, not the flag bit written: writing `FL` alone does nothing
+    and looks like an edge that will not go away.
+
+  Planned: VADC, CAN, CCU8/PWM. **Not** ERU-for-buttons:
   the plan that used to sit here assumed the buttons could raise pin
   interrupts, and they cannot. `BUTTON1` and `BUTTON2` are on P15.13
   and P15.12, and no P14 or P15 pin appears anywhere in the ERU input

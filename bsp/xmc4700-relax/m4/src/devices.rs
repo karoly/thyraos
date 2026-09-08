@@ -299,6 +299,46 @@ static CRC_DEVICE: dev::Device = dev::Device {
     status: Some(crc_status),
 };
 
+// A self-test rather than a device: the ERU is an interrupt router,
+// with no state of its own worth reading. P1.0 is free on this board
+// and reaches ERU0 channel 3 as input B0, so driving it as an output
+// and watching the same pad is a complete proof with nothing wired.
+thyra_cmd::command!("erutest", "erutest: prove ERU0 sees an edge on a pin", |_| {
+    use thyra_drivers::xmc4::{eru, gpio, pins};
+    use thyra_hal::OutputPin;
+
+    let mut pin = gpio::Pin::from_ref(pins::p1(0)).into_output();
+    pin.set_low();
+    eru::watch(3, eru::Input::B0, eru::Edge::Rising);
+    eru::clear(3);
+    if eru::fired(3) {
+        return kprintln!("erutest: the flag will not clear: FAIL");
+    }
+
+    pin.set_high();
+    // The edge is combinational, but give the flag a moment rather
+    // than assuming the read beats it.
+    for _ in 0..1000 {
+        if eru::fired(3) {
+            break;
+        }
+    }
+    if !eru::fired(3) {
+        return kprintln!("erutest: no rising edge seen on P1.0: FAIL");
+    }
+
+    // And that it only fires on the edge asked for: clearing while the
+    // pin stays high must not set it again.
+    eru::clear(3);
+    let stuck = eru::fired(3);
+    pin.set_low();
+    kprintln!(
+        "erutest: rising edge on P1.0 latched by ERU0 channel 3{}: {}",
+        if stuck { ", but the level re-triggers it" } else { "" },
+        if stuck { "FAIL" } else { "PASS" }
+    );
+});
+
 // ---- the watchdog, and why the part last reset -------------------------------
 // One entry, because they are two halves of one question: the watchdog
 // exists to cause a reset, and the reset status is the only proof it
