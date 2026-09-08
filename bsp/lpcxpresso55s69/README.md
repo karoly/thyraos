@@ -46,5 +46,5 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
     is zero. The arch crate now emits zeros in those reserved slots,
     where it used to place its "unhandled" reporter.
 
-Planned: FROHF/PLL clocks, the second core, PINT for buttons, and the
-peripherals worth `/dev` entries (RTC, CTIMER, DMA, CRC, RNG, ADC).
+What comes next, phase by phase and with the manual sections behind
+each claim, is in [ROADMAP.md](ROADMAP.md).

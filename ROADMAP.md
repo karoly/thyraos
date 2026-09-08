@@ -207,6 +207,14 @@ work; remaining novelty is mining peripheral facts without a TRM
 (vendor device tree) and the DISCO-as-UART-bridge hardware path already
 built. Ends with SMP ThyraOS on the board that started this project.
 
+## Phase P6: NXP LPCXpresso55S69: the third Cortex-M vendor, and TrustZone silicon
+
+Core 0 boots to the shell with console, GPIO, LEDs and buttons
+verified (2026-09-08). The per-peripheral plan, fourteen phases from
+the clock tree to the second core and a USB console, each with its
+proof and the UM11126 section behind every register claim, is
+[bsp/lpcxpresso55s69/ROADMAP.md](bsp/lpcxpresso55s69/ROADMAP.md).
+
 ## Peripheral tracks (cross-cutting)
 
 - **Near**: RTC, IWDG, HSEM (H745); SPI against a real device; PWM.
