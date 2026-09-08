@@ -1,5 +1,5 @@
 /* LPC55S69 core 1: its image in flash at 0x50000, where CPBOOT points, and
- * SRAM2+3; see the board tree for why not NXP's own split. */
+ * the upper 132 KiB of SRAM; see the board tree for the split. */
 ENTRY(reset)
 EXTERN(_reset_vector)
 EXTERN(_exception_vectors)
@@ -8,7 +8,7 @@ EXTERN(_irq_vectors)
 MEMORY
 {
     FLASH (rx) : ORIGIN = 0x00050000, LENGTH = 0x4D800
-    RAM (rwx)  : ORIGIN = 0x20020000, LENGTH = 128K
+    RAM (rwx)  : ORIGIN = 0x20023000, LENGTH = 0x21000
 }
 
 __stack_top = ORIGIN(RAM) + LENGTH(RAM);

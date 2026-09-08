@@ -6,7 +6,7 @@ the tree, the second ARMv8-M part after the Thingy:53.
 
 - **Two kernels**: `bsp/lpcxpresso55s69/core0` is the console core and
   `core1` its peer, the way the DISCO's M7 and M4 pair up. Core 0
-  prepares the shared area in SRAM4 (the log ring, the boot gate, the
+  prepares the shared area in SRAMX (the log ring, the boot gate, the
   published clock), points `CPBOOT` at core 1's image at flash
   0x50000 and releases it through `CPUCTRL`; core 1 writes its console
   into the ring, core 0's log pump forwards it, and the mailbox is the
@@ -28,8 +28,10 @@ the tree, the second ARMv8-M part after the Thingy:53.
   than the whole flash, and 247 KiB in release (symbols kept); core 1
   with the peer services is 200 KiB of flash and 126 KiB of RAM. So
   `xtask` builds this board in release whatever the command line
-  says, core 0 has the flash to 0x50000 and SRAM0+1, core 1 the rest
-  of the flash and SRAM2+3, and SRAM4 is shared. NXP's own split at
+  says, core 0 has the flash to 0x50000 and the first 140 KiB of the
+  main SRAM (its suite image needs 138), core 1 the rest of the flash
+  and the remaining 132 KiB, and SRAMX on the code bus is the shared
+  area, since two kernels leave no SRAM block over. NXP's own split at
   0x72000 with SRAM2 alone was too small for core 1.
 
 - **Console**: Flexcomm 0 as a USART on P0.30 (TX) / P0.29 (RX), both

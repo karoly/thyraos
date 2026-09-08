@@ -405,7 +405,7 @@ A7s of the Pico do.
 What happened: the fallback, not the bet. The manual is silent on a
 cross-core exclusive monitor and NXP's examples share nothing through
 atomics, so core 1 runs its own kernel image the way the DISCO's M4
-does, with the mailbox as the doorbell and a ring in SRAM4 as its
+does, with the mailbox as the doorbell and a ring in SRAMX as its
 console. `lscore`, `ps`, `prime` and `connect` all reach it. Two
 lessons are in the README: the manual's CPUCTRL bit polarity is the
 opposite of what starts the core, and the board now builds in release

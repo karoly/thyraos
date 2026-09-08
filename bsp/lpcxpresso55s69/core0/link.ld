@@ -1,5 +1,5 @@
 /* LPC55S69 core 0: the flash below core 1's image at 0x50000 and
- * SRAM0+1; SRAM2+3 are core 1's and SRAM4 the shared area. */
+ * the first 140 KiB of SRAM; the rest is core 1's and SRAMX the shared area. */
 ENTRY(reset)
 EXTERN(_reset_vector)
 EXTERN(_exception_vectors)
@@ -8,7 +8,7 @@ EXTERN(_irq_vectors)
 MEMORY
 {
     FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 0x50000
-    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 128K
+    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x23000
 }
 
 __stack_top = ORIGIN(RAM) + LENGTH(RAM);

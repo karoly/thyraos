@@ -119,28 +119,29 @@
      * image can land later without moving core 0. SRAMX at
      * 0x0400_0000 is the 32 KiB code-bus block, not used yet. */
     /* Flash and RAM are split between the two kernels: core 0 owns the
-     * flash up to CORE1_IMAGE_ADDR and SRAM0+1, core 1 the flash from
-     * there to the protected region and SRAM2+3, and SRAM4 is the
-     * shared area for the cross-core rings. NXP's own layout splits at
-     * 0x72000 with SRAM2 alone for core 1; a kernel with the peer
-     * services needs 200 KiB of flash and 126 KiB of RAM, so the line
-     * sits lower and core 1 has two SRAMs. Core 0's release image is
-     * 247 KiB of flash and 117 KiB of RAM. */
+     * flash up to CORE1_IMAGE_ADDR and the first 140 KiB of the main
+     * SRAM, core 1 the flash from there to the protected region and the
+     * remaining 132 KiB, and SRAMX, the 32 KiB on the code bus that
+     * both cores reach, is the shared area for the cross-core rings.
+     * NXP's own layout splits at 0x72000 with SRAM2 alone for core 1;
+     * a kernel with the peer services needs 200 KiB of flash and
+     * 126 KiB of RAM, and core 0's suite image 138 KiB of RAM, so the
+     * main SRAM is split by need rather than by block. Core 0's
+     * release shell image is 247 KiB of flash and 117 KiB of RAM. */
     memory-map {
         m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0xA0000>; };
-        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x20000>; speed = "system"; };
-        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20020000 0x20000>; speed = "system"; };
-        m-shared { label = "SHARED"; kind = "sram";  reg = <0x20040000 0x4000>; speed = "system"; };
+        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x23000>; speed = "system"; };
+        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20023000 0x21000>; speed = "system"; };
         m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x8000>; speed = "code"; };
     };
 
-    /* SRAM4, the cross-core communication area: the log ring core 1
+    /* SRAMX, the cross-core communication area: the log ring core 1
      * writes its console into, then the region handed to applications
      * as BootInfo::shared_ipc. Both cores see it at the same address.
-     * PowerQuad would claim this SRAM if it were ever enabled. */
+     * CASPER would use its first 8 KiB if it were ever enabled. */
     shared-sram {
         compatible = "thyra,region";
-        reg = <0x20040000 0x4000>;
+        reg = <0x04000000 0x8000>;
         thyra,export = "SHARED_SRAM";
     };
 
