@@ -1,0 +1,460 @@
+# MCXN947 driver roadmap
+
+This document plans the drivers and features for the NXP MCXN947 on the
+FRDM-MCXN947 board. It was written after reading the documents in
+`docs/MCXN947/` and NXP's board files and examples for this board, and
+every hardware claim below names where it came from, so that a later
+reader can check it without trusting this file.
+
+## Sources and how to read the claims
+
+The register truth is NXP's `MCXN947_cm33_core0.h` from the MCUXpresso
+SDK, cited as "header", and its drivers (`fsl_clock.c` and friends),
+cited as "SDK driver". The reference manual (MCXNx4xRM) is NOT in
+`docs/MCXN947/` as of 2026-09-08; where a phase needs a register
+sequence the header alone does not settle, the roadmap says so and
+names the SDK driver that carries it. The datasheet (MCXNP184M150F70,
+revision 8.2) is cited as "DS" with a table or section; the application
+notes by number: AN14132 and AN14241 (the NPU), AN14148 (secure boot),
+AN14151 (the PDM microphone interface), AN14172, AN14184, AN14509,
+AN14650 and AN15087 (SmartDMA), AN14185 (the DC-DC converter), AN14196
+(FlexPWM), AN14254 (QDC and quad timers), AN14271 (CRC), AN14300 (eDMA),
+AN14361 and AN14407 (ELS signatures, DICE), AN14423 (on-device
+training), AN14460 (ISP flash programming), AN14470 (FlexIO PWM). Board
+wiring comes from NXP's `board.h`, `clock_config.c` and the per-example
+`pin_mux.c` files in the `mcux-sdk-examples` repository
+(`frdmmcxn947/`), cited as "SDK board files"; NXP's board page names
+the parts on the board. The errata sheet is MCXNx4x_0P02G revision 1.0.
+
+Each claim is one of four kinds, as the repository's writing rules ask:
+a verified finding says how it was verified on this board; a vendor
+assertion names the document; an inference says what it was inferred
+from; a bet says which experiment settles it.
+
+## Where the port stands today
+
+Verified on the board (2026-09-08): the LP_FLEXCOMM 4 LPUART console
+both ways at 115200, the boot-time clock decode (12 MHz FRO12M from the
+ROM, FRO_HF already running at 48 MHz), the switch to FRO_HF at 48 MHz
+with one flash wait state, the tick against a wall clock, `reboot`, the
+RGB LED and both buttons through PORT and GPIO, the platform shell with
+`/dev`, and the validation suite at 72/72. The drivers are
+`thyra_drivers::mcxn::{syscon, port, gpio, lpuart}`.
+
+Three facts about the running image matter for everything below:
+
+- The image is a plain image the ROM enters in the Secure state with
+  the SAU off and every interrupt Secure (`NVIC_ITNS` all zero, read on
+  silicon), so the non-secure aliases the drivers use work. Nothing in
+  this roadmap changes that; the secure-boot phase would.
+- RAMA (the first 32 KiB of SRAM) and SRAMX are the ECC blocks and the
+  ROM leaves their controllers' automatic clock gating on; in that
+  state byte stores to them are lost or hang the core (README, "The
+  SRAM trap"). The platform disables the gating before anything else
+  runs. Any driver that hands a buffer to a DMA master should still
+  keep it out of those two blocks until a phase has proven them under
+  DMA traffic.
+- As on the LPC55, most peripherals are unclocked at reset and most
+  clock selectors reset to 7, "no clock" (header comments on the
+  `*CLKSEL` fields; `FCCLKSEL[5..9]` read 7 on silicon). A driver
+  enables its AHB clock, selects and un-halts its functional clock, and
+  releases its reset, in that order (`syscon::enable`,
+  `syscon::flexcomm_clock`).
+
+## Board wiring (SDK board files unless noted)
+
+| Function | Wiring | Source |
+|---|---|---|
+| Console | LP_FLEXCOMM 4 as LPUART, TX P1.8, RX P1.9, function 2, via the MCU-Link VCP | verified |
+| RGB LED | RED P0.10, GREEN P0.27, BLUE P1.2, active low; P0.10 is also `CT0_MAT0` on function 4 | verified (LED), SDK ctimer example (match output) |
+| Buttons | SW2 P0.23, SW3 P0.6, active low; SW3 doubles as ISP entry | verified |
+| Temperature sensor | P3T1755 on I3C1: SCL P1.17, SDA P1.16, PUR P1.11, function 10 | SDK i3c example, board page |
+| QSPI flash | W25Q64JVSSIQ on FlexSPI0 port A: SS0 P3.0, SCLK P3.7, DQS P3.6, DATA0 to 7 on P3.8 to P3.15, function 8 | SDK flexspi example |
+| Ethernet | LAN8741 RMII PHY, address 0: TX_CLK P1.4, TXEN P1.5, TXD0 P1.6, TXD1 P1.7, RXDV P1.13, RXD0 P1.14, RXD1 P1.15, MDC P1.20, MDIO P1.21, function 9 | SDK enet example, `board.h` |
+| CAN | TJA1152 transceiver on CAN0: TXD P1.10, RXD P1.11, function per the SDK flexcan interrupt_transfer pin table | SDK flexcan examples, board page |
+| microSD | uSDHC0: CLK P2.4, CMD P2.5, D0 P2.3, D1 P2.2, D2 P2.7, D3 P2.6, function 3; card detect P2.1 as GPIO. **The slot is "DNP" on NXP's board page**: check the board before planning on it | SDK sdcard example, board page |
+| USB | USB1 high-speed with on-chip PHY on the Type-C connector; USB0 full-speed on dedicated pins | board page, header |
+| PDM microphone header | PDM0 CLK P0.16, DATA0 P0.17, function 9 (no microphone on the board itself) | SDK pdm example |
+| Touch pad | TSI0 channel 3 on P1.3 (self-capacitance), mutual mode TX 0 / RX 14 | SDK tsi example, `board.h` |
+| Arduino and mikroBUS I2C/SPI | LP_FLEXCOMM 2 on P4.0 to P4.3 (function 2) and LP_FLEXCOMM 1 on P0.24 to P0.27 | SDK lpi2c and lpspi examples |
+| FlexPWM header | PWM1 A0 P2.6, B0 P2.7, A1 P2.4, A2 P2.2, function 5 (shared with the SD pins) | SDK pwm example |
+| ADC, DAC, comparator, op-amp | ADC0_A2 P4.23, DAC0_OUT P4.2, CMP0_IN0 P1.0, OPAMP0 in P4.12 out P4.15 | SDK examples |
+| Frequency meter inputs | FREQME_CLK_IN0 P1.18, CLK_IN1 P1.19, function 1 | SDK freqme example |
+| Crystal | a 32 kHz crystal on the VBAT domain and a high-speed crystal (`BOARD_XTAL0_CLK_HZ`) for the SCG; the SCG's own PLL config uses FRO_HF, not the crystal | `board.h`, `clock_config.c` |
+
+There is no accelerometer and no audio codec on this board (board
+page); the `BOARD_ACCEL_I2C_BASEADDR` lines in `board.h` are inherited
+from the EVK and point at LP_FLEXCOMM 2 with nothing on it.
+
+## Principles for this port
+
+- Verify on the connected board, phase by phase; each phase ends with
+  a `/dev` entry or a shell verb that shows the result.
+- Registers from the header, sequences from the SDK driver named in
+  the phase, never from memory of another NXP part: the MCX N mixes
+  LPC and Kinetis blocks and the mix is where guesses go wrong.
+- No RTOS name-dropping; NXP's driver sources are cited by file name.
+- Clock facts are measured where a measurement exists (the frequency
+  meter, phase 1), and decoded from the selectors otherwise.
+
+## Phase 1: the clock tree, from 48 to 150 MHz
+
+**What**: the frequency meter against the crystal, then PLL0 at
+150 MHz through the SPC's over-drive voltage sequence.
+
+**Registers**: `FREQME0` at 0x4001_1000 (header), reference and target
+selected through `INPUTMUX0` (0x4000_6000, header), inputs `CLK_IN0`
+on P1.18 and `CLK_IN1` on P1.19 (SDK freqme example). PLL0 is the SCG's
+APLL: `APLLCTRL` (SOURCE 1, SELI 27, SELP 13), `APLLNDIV` 8, `APLLPDIV`
+1, `APLLMDIV` 50, from `BOARD_BootClockPLL150M` in `clock_config.c`;
+`kPLL0_to_MAIN_CLK` is `RCCR.SCS` 5. Before the switch the SDK sets the
+DC-DC and core LDO to their over-drive voltages (`SPC0` at
+0x4004_5000, `ACTIVE_CFG` 0x100: `CORELDO_VDD_LVL` bits 3:2 and
+`DCDC_VDD_LVL` bits 11:10, header), the SRAM to 1.2 V
+(`SPC_SetSRAMOperateVoltage`, `SRAMCTL` 0x40 with REQ and ACK, header),
+and `FMU0 FCTRL.RWSC` to 3 (SDK, DS Table "flash wait states" through
+`CLOCK_SetFLASHAccessCyclesForFreq`: 3 above 100 MHz in over-drive).
+The order that matters (SDK `clock_config.c`): main clock to FRO12M
+first, voltages up, wait states up, then the PLL, then the switch. DS
+section 3.1 gives the mid-drive limit as 100 MHz and over-drive as
+150 MHz; the current 48 MHz is at mid drive.
+
+**Verification**: `cat /dev/clk` prints the main clock measured against
+the crystal; `uptime` agrees with a wall clock; the suite's timing
+tests move by the expected ratio; the LPUART stays on FRO12M and keeps
+its rate. Bet: the over-drive sequence works from the defaults without
+touching the DC-DC's `DCDC_VDD_DS` field; AN14185 settles it if not.
+
+## Phase 2: timebases, watchdogs and calendar
+
+**What**: a microsecond timebase for the kernel's `micros`, the
+software timers' reference, the watchdog, and a calendar.
+
+**Registers**: five `CTIMER`s at 0x4000_C000 to 0x4001_0000 (LPC-style
+PR, MR, MCR, header) with IRQs 31, 32, 34, 55, 56; `OSTIMER0` at 0x4004_9000 (a 64-bit Gray-code counter on the 1 MHz or 32 kHz clock, IRQ 57, `OSTIMERCLKSEL` at SYSCON 0x5E0, header, `GRAY_CODE_LSB` in SYSCON at 0xB60 for the conversion);
+`MRT0` at 0x4001_3000 (IRQ 30), `UTICK0` at 0x4001_2000 (IRQ 29), `LPTMR0/1` at 0x4004_A000 and 0x4004_B000 (IRQ 143 for LPTMR0; survive low-power modes, header); `WWDT0` at 0x4001_6000 (IRQ 152, beyond the arch table's 150 lines: the table grows first);
+`EWM0` at 0x400C_0000 (IRQ 100); two `CDOG` code watchdogs at
+0x400B_B000 and 0x400B_C000 (IRQs 93, 94); the RTC at 0x4004_C000 in the VBAT domain (`RTC_IRQn` 52; the SDK's `irtc` example is the sequence source, and `VBAT0` at 0x4005_9000 owns the 32 kHz crystal, header `VBAT_OSCCTLA`). The CTIMER clock select is `CTIMERCLKSEL[5]` at SYSCON 0x26C (header), LPC-style.
+
+**Verification**: `cat /dev/timer0` shows the count agreeing with the
+tick over a minute; `wdg` reboots the board and `cat /dev/wdg` names the
+cause after; `date` survives `reboot` through the VBAT domain (bet: it
+does without a battery, since VBAT is bridged to VDD on the board,
+inference from the board having no coin cell).
+
+## Phase 3: button interrupts
+
+**What**: the board's buttons waking a thread on an edge instead of
+polling.
+
+**Registers**: this part has both the Kinetis per-port interrupt
+(`GPIOn` `ISFR` and `ICR[pin]`, IRQs `GPIO00`/`GPIO01` 17 and 18 for
+port 0, two lines per port up to port 5 at 27 and 28, header; NXP's
+`board.h` wires SW2 and SW3 to `GPIO00_IRQn`) and the LPC-style `PINT`
+with eight channels through `INPUTMUX` (`PINT0_IRQn` 47, one line for
+all eight, header; the SDK pint example uses P0.6 and P0.23). `PINT0` sits at 0x4000_4000. The per-port interrupt costs nothing to route and covers every pin; PINT
+adds pattern matching. The plan is the GPIO port interrupt for
+`WaitEdge`, PINT later if something needs its pattern engine.
+
+**Verification**: `button SW2 wait` returns on a press with the core
+idle (WFI) between, seen as `top` showing idle; the suite's button
+case if one exists.
+
+## Phase 4: PWM and the breathing LED
+
+**What**: the red LED breathing on hardware PWM.
+
+**Registers**: P0.10 is `CT0_MAT0` on function 4 (SDK ctimer
+simple_pwm example), so CTIMER0's match 0 drives the LED as the LPC's
+CTIMER2 did; the SCTimer (`SCT0` at 0x4009_1000, IRQ 33, `SCTCLKSEL` at SYSCON 0x2F0) and the two FlexPWMs (`PWM1` outputs on P2.2 to P2.7, function
+5, SDK pwm example; AN14196) are the alternatives for the header pins.
+The CTIMER PWM mode is the LPC one (PWMC, MR3 as period), header.
+
+**Verification**: the LED breathes with no visible steps; `pwm 50`
+measured on a pin with the frequency meter's edge count or PINT.
+Trap to carry from the XMC: check whether any clock gate freezes the
+timer during WFI (the MCX N's `CMC0` at 0x4004_8000 owns
+the sleep modes, header).
+
+## Phase 5: I3C and the temperature sensor
+
+**What**: the P3T1755 read over I3C1 in I2C mode first, then I3C SDR.
+
+**Registers**: `I3C1` at 0x4002_2000, IRQ 96, pins P1.16/P1.17 function
+10 and the pull-up line P1.11 (SDK i3c example
+`master_read_sensor_p3t1755`, which is the sequence source; the header
+has the `I3C_Type` map). The sensor's registers are in its own data
+sheet (not in `docs/`): temperature at register 0, 12 bits, 0.0625 C
+per LSB, an inference from the P3T1755's family and to be confirmed
+against the SDK's `fsl_p3t1755.c`.
+
+**Verification**: `cat /dev/temp` prints a plausible room temperature
+that rises when the sensor is touched; the ADC's on-chip sensor
+(phase 7) agrees within a few degrees.
+
+## Phase 6: LP_FLEXCOMM as I2C and SPI on the headers
+
+**What**: the generic bus drivers the flash layer and future boards
+need: LPI2C and LPSPI inside an LP_FLEXCOMM.
+
+**Registers**: `LPI2Cn` sits at the LP_FLEXCOMM base plus 0x800,
+`LPSPIn` at the base itself (header: `LPI2C2` 0x4009_4800, `LPSPI2`
+0x4009_4000), selected by `PSELID.PERSEL` 3 and 2 (`fsl_lpflexcomm.h`).
+Pins: LP_FLEXCOMM 2 on P4.0 to P4.3, function 2 (Arduino/mikroBUS
+header), LP_FLEXCOMM 1 on P0.24 to P0.27 (SDK examples). The LPI2C
+master is the Kinetis one (MCFGR, MCCR, MTDR command FIFO;
+`fsl_lpi2c.c`), the LPSPI the Kinetis one (TCR frame word, TDR/RDR
+FIFOs; `fsl_lpspi.c`). This board has nothing on either bus by
+default: `i2cscan` finds the P3T1755 only if I3C1's pins are also
+routed to an I2C bus, which they are not; a mikroBUS click or the
+Arduino header supplies the device.
+
+**Verification**: `i2cscan` on LP_FLEXCOMM 2 lists whatever is plugged
+in; SPI loopback with MOSI wired to MISO on the header; a SPI flash
+click through the shared `spinor` layer.
+
+## Phase 7: the small blocks: CRC, RNG, hash, ADC and temperature
+
+**What**: the cheap-to-verify blocks that give `/dev` its readings.
+
+**Registers**: `CRC0` at 0x400C_B000 (LPC-style MODE/SEED/SUM, header;
+AN14271); the TRNG lives inside the EdgeLock secure subsystem (`ELS`,
+IRQ 73), not as a standalone RNG block, so random numbers come through
+the ELS command interface (`fsl_els.c`) and belong to phase 14; the
+same for hashing (ELS SHA-2). Two `ADC`s at 0x4010_D000 and
+0x4010_E000 (IRQs 45, 46, the Kinetis LPADC: CFG, CMD, TCTRL, FIFO;
+`fsl_lpadc.c`), ADC0_A2 on P4.23 (SDK example), a temperature sensor
+per ADC (DS feature list; the conversion constants are in the SDK's
+`lpadc` temperature example). `VREF0` at 0x4011_1000 supplies the 1.0 V reference (header); `ADC0CLKSEL` is at SYSCON 0x2A4. Three comparators `CMP0..2`
+(0x4005_1000 onward, CMP0_IN0 on P1.0), two 12-bit and one 14-bit DAC
+(`DAC0` 0x4010_F000, `DAC0_OUT` on P4.2; `DAC2` 0x4011_4000 is the
+14-bit one), three op-amps (`OPAMP0` 0x4011_0000, in P4.12, out P4.15).
+
+**Verification**: `crc` matches the cross-board vector (the LPC found
+its engine's CRC-32 is the reflected IEEE one and the vector needs
+MPEG-2; check which of the CRC0 modes this header offers); `adc` reads
+the DAC's output pin looped to the ADC pin on the header within 1 %;
+`cat /dev/temp` agrees with the P3T1755.
+
+## Phase 8: DMA
+
+**What**: memory to memory first, then the LPUART's receive side.
+
+**Registers**: two eDMA3 modules, `DMA0` at 0x4008_0000 and `DMA1` at 0x400A_0000, 16 channels each with one IRQ per channel (IRQs 1 to 16 and
+77 to 92, header; AN14300; `fsl_edma.c`). This is the Kinetis eDMA with
+TCDs, not the LPC's descriptor ring, so nothing from the LPC driver
+carries over. Request sources are in `DMA0 CHn MUX` (header
+`DMA_CH_MUX_SRC`); the LPUART's are `kDmaRequestMuxLpFlexcomm4Rx`
+(header enum). SmartDMA (`SMARTDMA_IRQn` 53, AN14650) is a separate
+co-processor and is out of scope until a camera or keypad wants it.
+
+**Verification**: `dmatest` copies a 4 KiB block and compares; the
+console's receive path runs through a DMA ring with the CPU idle;
+a buffer in RAMA under DMA traffic, to settle the ECC-block question.
+
+## Phase 9: FlexSPI and the QSPI flash
+
+**What**: the W25Q64 as a block device, then as the run-time store.
+
+**Registers**: `FLEXSPI0` at 0x400C_8000, IRQ 58, port A pins P3.0 to
+P3.15 on function 8 (SDK octal example; the board's part is quad, so
+DATA0 to DATA3 plus SS0, SCLK and DQS). The LUT programming and the
+IP-command path are in `fsl_flexspi.c`; the W25Q64's command set is
+the JEDEC one the tree's `spinor` layer already speaks. The clock is `FLEXSPICLKSEL` at SYSCON 0x4A8 (header). Prefer IP commands over AHB (XIP)
+access: a block device does not need memory mapping, and the cache
+(`CACHE64_CTRL0` 0x4001_B000) then stays out of the picture.
+
+**Verification**: `cat /dev/qspi0` prints the JEDEC id (Winbond 0xEF
+0x40 0x17 for a 64 Mbit part, inference from the part number);
+`mkfs`/`mount` a littlefs volume, `cp` a file, survive `reboot`.
+
+## Phase 10: the SD card
+
+**What**: the microSD slot, if the board has one.
+
+**Registers**: `USDHC0` at 0x4010_9000 (IRQ 61, `USDHCCLKSEL` at SYSCON 0x558), pins P2.2 to
+P2.7 on function 3, card detect P2.1 as GPIO (SDK sdcard example). This
+is the i.MX uSDHC the pico port already drives
+(`thyra_drivers::imx7::usdhc`), which is the driver to reuse. The slot
+is marked DNP on NXP's board page.
+
+**Verification**: look at the board first. If a slot is fitted:
+`mount /dev/sd0`, `ls /mnt/sd0`, the shared `sd` layer's soak.
+
+## Phase 11: Ethernet
+
+**What**: the LAN8741 PHY and a frame on the wire.
+
+**Registers**: `ENET0` at 0x4010_0000 (the DesignWare-style "ENET with
+QoS", not the Kinetis ENET; `fsl_enet.c` with descriptor rings), IRQs 139 to 141 (`ETHERNET`, `ETHERNET_PMT`, `ETHERNET_MACLP`, header, within the arch's 150-line table), `ENETRMIICLKSEL` at SYSCON 0x5B0, RMII pins on
+port 1 function 9 (SDK example), PHY address 0 (`board.h`,
+`fsl_phylan8741.c` for the PHY's registers), the RMII reference clock
+from `ENET0_TX_CLK` on P1.4. The tree has an FEC driver (pico) and a
+PHY layer (`thyra_drivers::phy`); the MAC here is new.
+
+**Verification**: link up on `cat /dev/eth0`; a ping answered from the
+kernel's stack, if the tree's network layer is on this board by then;
+else a raw frame loopback through the PHY's loopback mode.
+
+## Phase 12: USB
+
+**What**: a USB serial console on the Type-C port.
+
+**Registers**: `USB1` high-speed at 0x4010_B000 with the on-chip PHY at 0x4010_A000 (`USB1_HS_IRQn` 67, `USB1_HS_PHY_IRQn` 66; the PHY calibration constants
+`BOARD_USB_PHY_D_CAL` 0x04 and `TXCAL45DP/DM` 0x07 are in `board.h`),
+`USB0` full-speed at 0x400D_D000 (IRQ 50, the LPC IP). The full-speed block is the LPC
+one the LPC roadmap planned and never reached; the high-speed one is
+the i.MX RT's (`fsl_usb`, EHCI-like device controller). Start with
+full-speed if the FS pins reach a connector (board page lists HS
+Type-C only; bet: FS is not connected, settled by the schematic).
+
+**Verification**: the host enumerates a CDC ACM device and the shell
+answers on it.
+
+## Phase 13: CAN
+
+**What**: CAN FD frames through the TJA1152.
+
+**Registers**: `CAN0` at 0x400D_4000, IRQ 62, pins P1.10/P1.11 (SDK
+flexcan examples; the mux number is in the example's pin_mux.c
+structure, not in its comments: read it there). This is the FlexCAN
+with FD (`fsl_flexcan.c`): message buffers in RAM, not the XMC's list
+panel. The TJA1152 needs its standby line released and, being a
+secure transceiver, may need configuration over the bus (its data
+sheet; bet: it passes frames in its default state).
+
+**Verification**: internal loopback first (`FLEXCAN` has one), then a
+frame to a second CAN node on the header.
+
+## Phase 14: the second core
+
+**What**: core 1 as the AMP peer, as the LPC does it.
+
+**Registers**: `CPUCTRL` at SYSCON 0x800 (reads 0x28 on silicon: core
+1 clocked and held in reset, same polarity trap as the LPC),
+`CPBOOT` at 0x804, `MAILBOX` at 0x400B_2000 (IRQ 54), `SEMA42_0` at 0x400B_1000 for cross-core locks (SDK dual-core examples). Whether core 1 has an FPU is a header question (`__FPU_PRESENT` in the core 1 header; the DS block diagram shows two M33 cores and says nothing more). NXP's linker puts core 1's image at flash 0xC0000 and its RAM
+at 0x2004_E000; the tree keeps that split. The MCX N has two SysTicks
+and per-core `SYSTICKCLKSEL0/1` (header), so core 1's tick needs its
+own selector.
+
+**Verification**: `lscore` shows both cores running, `connect` opens
+core 1's shell, the mailbox rings both ways, the suite's SMP cases
+stay green (they run single-core today).
+
+## Phase 15: low power
+
+**What**: sleep, deep sleep and power-down with a wake source.
+
+**Registers**: `CMC0` at 0x4004_8000 (the Kinetis clock and mode
+controller: `PMCTRL`, `CKCTRL`, `SRAMDIS`, header), `SPC0` for the
+regulators and the low-power voltage config (`LP_CFG`, header;
+AN14185), `VBAT0` at 0x4005_9000 for the always-on domain (IRQ 99), `WUU0` at 0x4004_6000 for wake-up pins (header). NXP's `syspm` example and the power manager component are
+the sequence source. The datasheet's figures (DS Table "power
+consumption": deep sleep 170 uA with full retention) are the target.
+
+**Verification**: current on the board's measurement header in each
+mode, if the board exposes one; wake from the button and from LPTMR.
+
+## Phase 16: flash, boot and in-field programming
+
+**What**: the internal flash as a run-time store, and the ISP paths.
+
+**Registers**: `FMU0` at 0x4004_3000 (the Kinetis flash memory unit:
+`FSTAT`, `FCCOB[8]`, commands by number; the SDK's `romapi` example
+uses the ROM's `FLASH_*` API instead, AN14460 for ISP). The LPC's
+lesson applies twice over: the ROM API borrows RAM the kernel owns,
+and ECC flash (DS: the flash has ECC) makes an erased page read as an
+ECC error rather than 0xFF. Program the FMU directly, phrase-aligned
+(16 bytes), and treat "erased" as a state the driver tracks, not one
+it reads.
+
+**Verification**: erase and program the block above core 1's image,
+read back through AHB, a littlefs volume there surviving `reboot`.
+
+## Phase 17: security, last and deliberately
+
+**What**: the EdgeLock subsystem (ELS: TRNG, SHA-2, AES, key store),
+the PKC accelerator, the PUF, the tamper controller, and secure boot.
+
+**Registers**: `ELS` (IRQ 73), `PKC` (IRQ 74), `PUF` (IRQ 75), `ITRC0` at 0x4002_6000 (IRQ 132), `GDET0/1`, `TDET0` (header; AN14148 for secure boot,
+AN14361 and AN14407 for signing and attestation). The ELS is a command
+engine with its own key slots (`fsl_els.c`, the `els_pkc_examples`
+tree); random numbers and hashes for `/dev/rng` and `sha256` come from
+it, which is why phase 7 left them out. Secure boot changes the image
+format and is the one phase that can make the board unbootable from
+this tree; it comes last, on a spare board.
+
+**Verification**: `cat /dev/rng` changes between reads and passes the
+suite's byte-frequency check; `sha256` matches the host; secure boot
+only after a documented recovery path (ISP over the MCU-Link) has been
+exercised.
+
+## Phase 18: the rest of the part
+
+Everything the datasheet lists that no phase above needs, with where
+its pins reach this board: FlexIO (P4.22/P4.23 on the header, function
+6, AN14470), the two SAIs and the PDM interface (P0.16/P0.17, AN14151;
+no codec or microphone on the board), the two EMV smart-card
+interfaces, the QDC and the event generator (TRIG_IN pins on P1.0 to
+P1.2), the SINC filter (P4.12 to P4.15), the PLU (P4.x, SDK example),
+the touch pad (TSI0 channel 3 on P1.3, the one on-board device in
+this group), the PowerQUAD DSP block, the NPU (AN14132, AN14241) and
+the PLC controller. Each is a driver when something on a header needs
+it; the touch pad is the only one with a verification on the bare
+board.
+
+## The `/dev` this ends with
+
+console, clk, timer0, wdg, rtc, temp (P3T1755), adc, dac, cmp, crc,
+rng, qspi0 (and its littlefs), sd0 if the slot exists, eth0, usb0,
+can0, flash0, and the peer core's log ring. Roughly the LPC's list
+plus the Ethernet, CAN and FlexSPI devices the LPC board lacks, and
+minus the accelerometer and codec this board lacks.
+
+## Quick reference
+
+| Block | Base | IRQ | Source |
+|---|---|---|---|
+| SYSCON | 0x4000_0000 | | header |
+| SCG0 | 0x4004_4000 | | header |
+| SPC0 | 0x4004_5000 | | header |
+| CMC0 | 0x4004_8000 | | header |
+| FMU0 | 0x4004_3000 | | header |
+| INPUTMUX0 | 0x4000_6000 | | header |
+| PORT0 to PORT4 | 0x4011_6000, 0x1000 apart | | header |
+| GPIO0 to GPIO4 | 0x4009_6000, 0x2000 apart | 17 to 26, two per port | header |
+| PINT0 | 0x4000_4000 | 47 | header |
+| LP_FLEXCOMM0 to 3 | 0x4009_2000, 0x1000 apart | 35 to 38 | header |
+| LP_FLEXCOMM4 to 9 | 0x400B_4000, 0x1000 apart | 39 to 44 | header |
+| CTIMER0 to 4 | 0x4000_C000, 0x1000 apart | 31, 32, 34, 55, 56 | header |
+| MRT0 / UTICK0 / OSTIMER0 | 0x4001_3000 / 0x4001_2000 / 0x4004_9000 | 30 / 29 / 57 | header |
+| SCT0 | 0x4009_1000 | 33 | header |
+| RTC0 / VBAT0 / WUU0 | 0x4004_C000 / 0x4005_9000 / 0x4004_6000 | 52 / 99 / | header |
+| LPTMR0, LPTMR1 | 0x4004_A000, 0x4004_B000 | | header |
+| FREQME0 | 0x4001_1000 | 71 | header |
+| DMA0, DMA1 | 0x4008_0000, 0x400A_0000 | 1 to 16, 77 to 92 | header |
+| ADC0, ADC1 | 0x4010_D000, 0x4010_E000 | 45, 46 | header |
+| DAC0, DAC1, DAC2 | 0x4010_F000, 0x4011_2000, 0x4011_4000 | | header |
+| CMP0 to CMP2 | 0x4005_1000, 0x1000 apart | | header |
+| OPAMP0 to 2 | 0x4011_0000, 0x4011_3000, 0x4011_5000 | | header |
+| CRC0 | 0x400C_B000 | | header |
+| I3C0, I3C1 | 0x4002_1000, 0x4002_2000 | 95, 96 | header |
+| FLEXSPI0 | 0x400C_8000 | 58 | header |
+| ENET0 | 0x4010_0000 | 139 to 141 | header |
+| USDHC0 | 0x4010_9000 | 61 | header |
+| CAN0, CAN1 | 0x400D_4000, 0x400D_8000 | 62, 63 | header |
+| USB0 FS / USB1 HS / PHY | 0x400D_D000 / 0x4010_B000 / 0x4010_A000 | 50 / 67 / 66 | header |
+| SAI0, SAI1 | 0x4010_6000, 0x4010_7000 | 59, 60 | header |
+| FLEXIO0 | 0x4010_5000 | | header |
+| MAILBOX | 0x400B_2000 | 54 | header |
+| CDOG0, CDOG1 | 0x400B_B000, 0x400B_C000 | 93, 94 | header |
+| EWM0 | 0x400C_0000 | 100 | header |
+| ITRC0 | 0x4002_6000 | 132 | header |
+| SEMA42_0 | 0x400B_1000 | | header |
+| PWM0, PWM1 | 0x400C_E000, 0x400D_0000 | | header |
+| VREF0 | 0x4011_1000 | | header |
+| ELS / PKC / PUF | | 73 / 74 / 75 | header |
+| WWDT0 | 0x4001_6000 | 152 (above the arch's 150-line table) | header |
+
+Every base and IRQ not listed is in the header; this table holds what
+the phases above cite, not the whole map.
