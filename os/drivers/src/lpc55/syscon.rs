@@ -12,6 +12,7 @@ const SYSCON: usize = 0x4000_0000;
 const AHBCLKCTRLSET: usize = SYSCON + 0x220;
 const PRESETCTRLCLR: usize = SYSCON + 0x140;
 const FCCLKSEL0: usize = SYSCON + 0x2B0;
+const HSLSPICLKSEL: usize = SYSCON + 0x2D0;
 const CTIMERCLKSEL0: usize = SYSCON + 0x26C;
 const WDTCLKDIV: usize = SYSCON + 0x38C;
 const ADCCLKSEL: usize = SYSCON + 0x2A4;
@@ -110,6 +111,7 @@ pub const DMA0: Periph = Periph { set: 0, bit: 1 << 20 };
 pub const ADC: Periph = Periph { set: 0, bit: 1 << 27 };
 pub const RNG: Periph = Periph { set: 2, bit: 1 << 13 };
 pub const HASH: Periph = Periph { set: 2, bit: 1 << 18 };
+pub const HS_LSPI: Periph = Periph { set: 2, bit: 1 << 28 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const ANALOG_CTRL: Periph = Periph { set: 2, bit: 1 << 27 };
 
@@ -133,6 +135,12 @@ pub enum FlexcommClock {
 
 pub fn flexcomm_clock(index: usize, clk: FlexcommClock) {
     unsafe { write_volatile((FCCLKSEL0 + index * 4) as *mut u32, clk as u32) }
+}
+
+/// The high-speed SPI's clock, same choices as a Flexcomm's
+/// (`HSLSPICLKSEL`, UM11126 Table 87), no fractional generator.
+pub fn hs_spi_clock(clk: FlexcommClock) {
+    set(HSLSPICLKSEL, clk as u32);
 }
 
 fn reg(addr: usize) -> u32 {

@@ -57,6 +57,22 @@
         thyra,pin-exports = "ACCEL_SCL", "ACCEL_SDA";
     };
 
+    /* The high-speed SPI, Flexcomm 8, on the pins NXP's own SPI
+     * example for this board uses: SCK P1.2 and MISO P1.3 on function
+     * 6, MOSI P0.26 on function 9, and its SSEL1 on P1.1 (function 5),
+     * which this tree drives as a GPIO chip select instead, as the
+     * shared flash layer expects. Where these reach a header is the
+     * schematic's to say; NXP's example wires two boards together on
+     * them. Its NVIC line is HS_SPI_IRQn, 59. */
+    spi@4009f000 {
+        compatible = "nxp,hs-spi";
+        reg = <0x4009f000 0x1000>;
+        clock-frequency = <96000000>;
+        pins = "P1.2.6", "P0.26.9", "P1.3.6", "P1.1";
+        thyra,export = "HS_SPI";
+        thyra,pin-exports = "HS_SPI_SCK", "HS_SPI_MOSI", "HS_SPI_MISO", "HS_SPI_NCS";
+    };
+
     /* The RGB LED's three dies are separate lines, driven low to
      * light (board.h: LOGIC_LED_ON is 0). Labelled by colour, as the
      * silkscreen does. */

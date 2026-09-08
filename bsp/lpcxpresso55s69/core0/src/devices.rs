@@ -4,8 +4,10 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::lpc55::{adc, crc, ctimer, dma, freqme, gpio, hashcrypt, i2c, iocon, pint, rng, rtc, syscon, wwdt};
-use thyra_hal::{I2cBus, OutputPin};
+use thyra_drivers::lpc55::{adc, crc, ctimer, dma, freqme, gpio, hashcrypt, i2c, iocon, pint, rng, rtc, spi, syscon, wwdt};
+use thyra_drivers::spinor::{self, BlockNor, SpiNor};
+use thyra_hal::{I2cBus, NoDevice, OutputPin, SpiBus};
+use thyra_kernel::dev::LazyBlock;
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -648,6 +650,110 @@ thyra_cmd::command!("dmatest", "dmatest: copy flash to RAM with DMA0 and verify"
     }
 });
 
+// ---- the high-speed SPI and whatever flash hangs on it ---------------------------
+
+/// The bus at `hz` in mode 0 with its three pins on the Flexcomm and
+/// the chip select as a GPIO, idle high.
+fn hs_spi_up(hz: u32) -> (spi::Spi, gpio::Output, u32) {
+    let mut cs = gpio::Pin::from_ref(board::HS_SPI_NCS).into_output();
+    cs.set_high();
+    let (bus, hz) = spi::Spi::new(spi::HS_SPI, 0, hz);
+    for p in [board::HS_SPI_SCK, board::HS_SPI_MOSI, board::HS_SPI_MISO] {
+        iocon::function_pull(p.port, p.pin, p.af, iocon::Pull::Up);
+    }
+    (bus, cs, hz)
+}
+
+fn spi_status() {
+    let (bus, _cs, hz) = hs_spi_up(12_000_000);
+    kprintln!(
+        "  Flexcomm 8 as a master at {} MHz, mode 0, {}",
+        hz / 1_000_000,
+        if bus.idle() { "idle" } else { "busy" }
+    );
+}
+
+static SPI_DEVICE: dev::Device = dev::Device {
+    name: "spi8",
+    class: dev::Class::Other("spi"),
+    info: "high-speed SPI (Flexcomm 8) on P1.2/P0.26/P1.3, chip select P1.1 as a GPIO",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(spi_status),
+};
+
+// Whether the bus clocks at all is a test, and one that needs nothing
+// attached: a PINT channel pointed at the clock pad counts the edges
+// the bus makes, eight rising per byte. The bus runs at 2 kHz for it,
+// because the count is an interrupt per edge and at 12 MHz a byte's
+// eight clocks fit inside one interrupt's latency and count as one.
+thyra_cmd::command!("spitest", "spitest: clock 16 bytes out slowly and count the SCK edges with PINT", |_| {
+    static CHANNEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    let sck = board::HS_SPI_SCK;
+    let ch = match CHANNEL.load(core::sync::atomic::Ordering::Acquire) {
+        0 => match pint::claim() {
+            Some(c) => {
+                pint::attach(c, sck.port, sck.pin, pint::Edge::Rising);
+                CHANNEL.store(c as u8 + 1, core::sync::atomic::Ordering::Release);
+                c
+            }
+            None => return kprintln!("spitest: all eight PINT channels are taken"),
+        },
+        c => c as usize - 1,
+    };
+    let (mut bus, mut cs, hz) = hs_spi_up(2_000);
+    let before = pint::edges(ch);
+    let mut rx = [0u8; 16];
+    cs.set_low();
+    let r = bus.transfer(&[0x55u8; 16], &mut rx);
+    cs.set_high();
+    thyra_kernel::sched::sleep_ms(2);
+    let seen = pint::edges(ch) - before;
+    kprintln!(
+        "spitest: 16 bytes at {} Hz, {seen} rising SCK edges seen on P{}.{} (128 expected), MISO read {:#04x}...: {}",
+        hz,
+        sck.port,
+        sck.pin,
+        rx[0],
+        if r.is_ok() && seen == 128 { "PASS" } else { "FAIL" }
+    );
+});
+
+type Nor = BlockNor<spi::Spi, gpio::Output>;
+static NOR_SCRATCH: spinor::Scratch = spinor::Scratch::new();
+
+fn flash_up() -> Result<Nor, NoDevice> {
+    let (bus, cs, _) = hs_spi_up(12_000_000);
+    let (nor, _id) = SpiNor::probe(bus, cs).ok_or(NoDevice)?;
+    Ok(BlockNor::new(nor, &NOR_SCRATCH))
+}
+
+static FLASH: LazyBlock<Nor, NoDevice> = LazyBlock::new(flash_up);
+
+/// Whatever NOR answers a JEDEC id on the bus; nothing is on the board
+/// itself, so this is the header's business.
+fn flash_status() {
+    let r = FLASH.with(|f| {
+        let id = f.nor().jedec_id();
+        kprintln!("  jedec {:02x} {:02x} {:02x}: {} KiB", id[0], id[1], id[2], (1usize << id[2]) / 1024);
+        Ok(())
+    });
+    if r.is_err() {
+        kprintln!("  no NOR answers on the high-speed SPI (nothing on the header?)");
+    }
+}
+
+static FLASH_DEVICE: dev::Device = dev::Device {
+    name: "flash0",
+    class: dev::Class::Block,
+    info: "a SPI NOR on the high-speed SPI header, if one is attached (JEDEC probed)",
+    block: Some(&FLASH),
+    flash: Some(&FLASH),
+    reserved: 0,
+    status: Some(flash_status),
+};
+
 // ---- pin interrupts --------------------------------------------------------------
 
 // Whether an edge on a pad reaches a task is a test, so it keeps a
@@ -739,6 +845,8 @@ pub(crate) fn register() {
         &ADC_DEVICE,
         &TEMP_DEVICE,
         &DMA_DEVICE,
+        &SPI_DEVICE,
+        &FLASH_DEVICE,
     ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);

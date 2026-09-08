@@ -352,10 +352,16 @@ the ROM can make secure and is left alone (UM 21.3; AN12351). SPI over
 DMA needs EOT on the last word, by a linked final descriptor or a
 32-bit write that carries the control bits (UM 34.7.6.1).
 
-## Phase 8: SPI and a bus device
+## Phase 8: SPI and a bus device (bus done 2026-09-08; device awaits hardware)
 
 The goal is the shared `spinor` device layer proving a JEDEC id, as the
 DISCO and the XMC do.
+
+What happened: the bus is done and proven by counting its clock edges
+with PINT (`spitest`), and `flash0` is wired through the NOR layer and
+reports that nothing answers, which is correct on the bare board. The
+JEDEC proof waits for a flash on the header, and for the schematic to
+say which header P1.2, P0.26, P1.3 and P1.1 reach.
 
 The bus is the high-speed SPI, Flexcomm 8, which sits at 0x4009_F000
 behind AHBCLKCTRL2 bit 28 and HSLSPICLKSEL on IRQ 59 and runs up to

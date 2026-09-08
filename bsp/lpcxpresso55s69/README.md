@@ -107,7 +107,17 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   boundary; `dmatest` copies 4 KiB of the image's flash into RAM on
   channel 0 by software trigger in 125 us and the CPU finds every word
   equal. The descriptors hold end addresses (the last item, not one
-  past it) and the count minus one, at most 1024 per descriptor. probe-rs's separate `reset` step afterwards
+  past it) and the count minus one, at most 1024 per descriptor.
+- **SPI**: the high-speed SPI (Flexcomm 8) on the pins NXP's own SPI
+  example uses here, SCK P1.2, MOSI P0.26, MISO P1.3, with SSEL1's
+  pin P1.1 driven as a GPIO chip select the way the shared NOR layer
+  expects; the hardware selects stay deasserted. `spitest` proves the
+  bus without anything attached: a PINT channel on the clock pad
+  counts 128 rising edges for 16 bytes, with the bus at 2 kHz because
+  eight 12 MHz clocks fit inside one interrupt's latency and count as
+  one. `/dev/flash0` probes for a JEDEC id at 12 MHz and reports that
+  nothing answers, which is true of this board on its own; a NOR on
+  the header would make it a block and flash device like the XMC's. probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:
