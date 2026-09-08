@@ -43,6 +43,20 @@
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
     };
 
+    /* Flexcomm 4 as an I2C master on the board's sensor bus: the
+     * accelerometer (and the audio codec's control port) hang on it,
+     * SCL on P1.20 and SDA on P1.21, both function 5 with the board's
+     * own pull-ups (NXP's pin table for this board), clocked from the
+     * 12 MHz FRO. Its NVIC line is FLEXCOMM4_IRQn, 18. */
+    i2c@4008a000 {
+        compatible = "nxp,flexcomm-i2c";
+        reg = <0x4008a000 0x1000>;
+        clock-frequency = <12000000>;
+        pins = "P1.20.5", "P1.21.5";
+        thyra,export = "ACCEL_I2C";
+        thyra,pin-exports = "ACCEL_SCL", "ACCEL_SDA";
+    };
+
     /* The RGB LED's three dies are separate lines, driven low to
      * light (board.h: LOGIC_LED_ON is 0). Labelled by colour, as the
      * silkscreen does. */

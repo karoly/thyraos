@@ -82,6 +82,22 @@ pub const IOCON: Periph = Periph { set: 0, bit: 1 << 13 };
 pub const GPIO0: Periph = Periph { set: 0, bit: 1 << 14 };
 pub const GPIO1: Periph = Periph { set: 0, bit: 1 << 15 };
 pub const FLEXCOMM0: Periph = Periph { set: 1, bit: 1 << 11 };
+
+/// Flexcomm `index`'s gate and reset: `AHBCLKCTRL1` bits 11 to 18
+/// for Flexcomm 0 to 7 (UM11126 4.5.18).
+pub const fn flexcomm(index: usize) -> Periph {
+    Periph { set: 1, bit: 1 << (11 + index) }
+}
+
+/// Flexcomm `index`'s register block (UM11126 Table 596): the first
+/// five sit together, the last three a little further on.
+pub const fn flexcomm_base(index: usize) -> usize {
+    if index < 5 {
+        0x4008_6000 + index * 0x1000
+    } else {
+        0x4009_6000 + (index - 5) * 0x1000
+    }
+}
 pub const TIMER0: Periph = Periph { set: 1, bit: 1 << 26 };
 pub const WWDT: Periph = Periph { set: 0, bit: 1 << 22 };
 pub const RTC: Periph = Periph { set: 0, bit: 1 << 23 };

@@ -15,6 +15,7 @@
 pub mod ctimer;
 pub mod freqme;
 pub mod gpio;
+pub mod i2c;
 pub mod iocon;
 pub mod pint;
 pub mod rtc;

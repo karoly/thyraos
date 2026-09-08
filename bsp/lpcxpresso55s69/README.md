@@ -79,7 +79,15 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   in WFI, so unlike the XMC's CCU this timer keeps its clock in sleep,
   as UM11126 13.3.3 says. The demo's `button` task toggles the green
   LED once per press of SW3, parked on PINT in between; confirmed by
-  hand the same day. probe-rs's separate `reset` step afterwards
+  hand the same day.
+- **I2C**: Flexcomm 4 as a master at about 95 kHz from the 12 MHz FRO
+  on P1.20 (SCL) and P1.21 (SDA), function 5 with pull-ups as NXP's
+  pin table has them; the driver is the manual's MSTPENDING and
+  MSTSTATE state machine with a repeated start for register reads.
+  `i2cscan` (and `cat /dev/i2c4`) find the WM8904 codec at 0x1A and
+  the accelerometer at 0x1D; `cat /dev/accel0` reads its WHO_AM_I as
+  0x4A, an MMA8652, and its three axes: 1.01 g on Z with the board
+  flat on the desk. probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

@@ -34,6 +34,19 @@ pub fn function(port: u8, pin: u8, func: u8) {
     unsafe { write_volatile(word(port, pin), (func as u32 & 0xf) | DIGIMODE) }
 }
 
+/// Alternate function `func` with a pull, which is what an I2C pin
+/// on this board wants (NXP's pin table: the function, a pull-up,
+/// digital mode, open drain off).
+pub fn function_pull(port: u8, pin: u8, func: u8, pull: Pull) {
+    syscon::enable(syscon::IOCON);
+    unsafe {
+        write_volatile(
+            word(port, pin),
+            (func as u32 & 0xf) | ((pull as u32) << MODE_SHIFT) | DIGIMODE,
+        )
+    }
+}
+
 /// Plain digital GPIO (function 0) with a pull.
 pub fn gpio(port: u8, pin: u8, pull: Pull) {
     syscon::enable(syscon::IOCON);

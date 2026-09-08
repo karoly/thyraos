@@ -257,10 +257,16 @@ same A/B the XMC needed, a static 1 % duty watched by eye with the
 shell idle. The demo goes on red through CTIMER2, and `/dev/pwm0`
 reads the live registers rather than a stored value.
 
-## Phase 5: I2C and the accelerometer
+## Phase 5: I2C and the accelerometer (done 2026-09-08)
 
 The goal is `i2cscan` finding the accelerometer and `/dev/accel0`
 printing WHO_AM_I and a reading.
+
+What happened: both, on the first flash. The bus also shows the WM8904
+codec at 0x1A, which is the audio phase's control port when that day
+comes. The part is an MMA8652 at 0x1D, as NXP's WHO_AM_I table
+suggested, and the tree now carries the bus as `i2c@4008a000` with its
+two pins exported.
 
 Flexcomm 4 sits at 0x4008_A000 behind AHBCLKCTRL1 bit 15, takes its
 functional clock from FCCLKSEL4 = 2 for FRO 12 MHz, and becomes an I2C

@@ -4,8 +4,8 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::lpc55::{ctimer, freqme, gpio, iocon, pint, rtc, syscon, wwdt};
-use thyra_hal::OutputPin;
+use thyra_drivers::lpc55::{ctimer, freqme, gpio, i2c, iocon, pint, rtc, syscon, wwdt};
+use thyra_hal::{I2cBus, OutputPin};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -299,6 +299,112 @@ thyra_cmd::command!("pwm", "pwm <0-100>: light the red LED from CTIMER2 at 20 kH
     kprintln!("pwm: {} lit {percent} % from CTIMER{timer} match {channel}, {period} counts at 20 kHz", board::LED_NAMES[0]);
 });
 
+// ---- the sensor bus and what hangs on it -------------------------------------------
+
+/// Flexcomm 4 as the sensor bus. The block is Flexcomm 4 by the
+/// tree's address, which is what the driver indexes it by.
+fn accel_bus() -> i2c::I2c {
+    let index = (board::ACCEL_I2C.base - 0x4008_6000) / 0x1000;
+    let bus = i2c::I2c::new(index);
+    iocon::function_pull(board::ACCEL_SCL.port, board::ACCEL_SCL.pin, board::ACCEL_SCL.af, iocon::Pull::Up);
+    iocon::function_pull(board::ACCEL_SDA.port, board::ACCEL_SDA.pin, board::ACCEL_SDA.af, iocon::Pull::Up);
+    bus
+}
+
+/// `cat /dev/i2c4`: who answers on the bus.
+fn i2c_status() {
+    let mut bus = accel_bus();
+    let mut found = 0;
+    for addr in 0x08..0x78u8 {
+        if bus.write(addr, &[]).is_ok() {
+            kprintln!(
+                "  {addr:#04x}{}",
+                match addr {
+                    0x1a => " (WM8904 audio codec)",
+                    0x1c..=0x1f => " (accelerometer)",
+                    _ => "",
+                }
+            );
+            found += 1;
+        }
+    }
+    kprintln!("  {found} device(s) answered on Flexcomm 4 at about 95 kHz");
+}
+
+static I2C_DEVICE: dev::Device = dev::Device {
+    name: "i2c4",
+    class: dev::Class::Other("i2c"),
+    info: "Flexcomm 4 as an I2C master on P1.20/P1.21, the board's sensor bus",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(i2c_status),
+};
+
+// A scan is a test of the bus rather than a reading, so it also keeps
+// the verb every other board has.
+thyra_cmd::command!("i2cscan", "i2cscan: list the addresses that answer on the sensor bus", |_| {
+    i2c_status();
+});
+
+/// The accelerometer: an NXP MMA8652-family part at one of 0x1C to
+/// 0x1F (NXP's example probes all four), WHO_AM_I at 0x0D and the
+/// three axes at 0x01 to 0x06 as 12-bit left-aligned values once
+/// CTRL_REG1's ACTIVE bit is set. Which part answers is read from
+/// WHO_AM_I rather than assumed.
+fn accel_status() {
+    const WHO_AM_I: u8 = 0x0D;
+    const OUT_X_MSB: u8 = 0x01;
+    const CTRL_REG1: u8 = 0x2A;
+    let mut bus = accel_bus();
+    let mut who = [0u8; 1];
+    let Some(addr) = (0x1Cu8..=0x1F).find(|&a| bus.write_read(a, &[WHO_AM_I], &mut who).is_ok()) else {
+        return kprintln!("  nothing answers at 0x1c to 0x1f");
+    };
+    let part = match who[0] {
+        0x4A => "MMA8652",
+        0x5A => "MMA8653",
+        0x1A => "MMA8451",
+        0x2A => "MMA8452",
+        0x3A => "MMA8453",
+        0xC7 => "FXOS8700",
+        _ => "unknown part",
+    };
+    kprintln!("  {addr:#04x}: WHO_AM_I {:#04x} ({part})", who[0]);
+    // Active, 800 Hz, normal mode; then a sample after it has had a
+    // conversion's worth of time.
+    if bus.write(addr, &[CTRL_REG1, 0x01]).is_err() {
+        return kprintln!("  could not write CTRL_REG1");
+    }
+    thyra_kernel::sched::sleep_ms(5);
+    let mut xyz = [0u8; 6];
+    if bus.write_read(addr, &[OUT_X_MSB], &mut xyz).is_err() {
+        return kprintln!("  could not read the axes");
+    }
+    let axis = |i: usize| (i16::from_be_bytes([xyz[i], xyz[i + 1]]) >> 4) as i32;
+    // 12-bit at the default 2 g range: 1024 counts per g.
+    let mg = |v: i32| v * 1000 / 1024;
+    kprintln!(
+        "  x {} mg, y {} mg, z {} mg (raw {} {} {}; 1 g on one axis means it is sitting still)",
+        mg(axis(0)),
+        mg(axis(2)),
+        mg(axis(4)),
+        axis(0),
+        axis(2),
+        axis(4)
+    );
+}
+
+static ACCEL_DEVICE: dev::Device = dev::Device {
+    name: "accel0",
+    class: dev::Class::Other("sensor"),
+    info: "the board's accelerometer on Flexcomm 4 (I2C), three axes in milli-g",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(accel_status),
+};
+
 // ---- pin interrupts --------------------------------------------------------------
 
 // Whether an edge on a pad reaches a task is a test, so it keeps a
@@ -375,7 +481,16 @@ pub(crate) fn register() {
     if kept {
         kprintln!("rtc: count kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE] {
+    for d in [
+        &CONSOLE_DEVICE,
+        &CLK_DEVICE,
+        &TIMER_DEVICE,
+        &WDT_DEVICE,
+        &RTC_DEVICE,
+        &PWM_DEVICE,
+        &I2C_DEVICE,
+        &ACCEL_DEVICE,
+    ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);
         }
