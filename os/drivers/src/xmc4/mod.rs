@@ -8,6 +8,7 @@
 //! facts marked VERIFY are re-checked at bring-up.
 
 pub mod board_devices;
+pub mod can;
 pub mod ccu4;
 pub mod cpuclk;
 pub mod dts;

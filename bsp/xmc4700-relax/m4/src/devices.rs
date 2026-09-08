@@ -299,6 +299,54 @@ static CRC_DEVICE: dev::Device = dev::Device {
     status: Some(crc_status),
 };
 
+// ---- CAN ---------------------------------------------------------------------
+// The controller is on the board; whether anything is plugged into its
+// header is not knowable from here, so the entry reports the node and
+// `cantest` proves the controller in internal loopback, which needs no
+// transceiver and no partner.
+
+fn can_status() {
+    use thyra_drivers::xmc4::can;
+    let (tx, rx, lec) = can::node_status();
+    kprintln!(
+        "  node 0 {}, node 1 {}, last error code {lec}",
+        if tx { "has transmitted" } else { "nothing transmitted" },
+        if rx { "has received" } else { "nothing received" },
+    );
+}
+
+static CAN_DEVICE: dev::Device = dev::Device {
+    name: "can0",
+    class: dev::Class::Other("can"),
+    info: "MultiCAN+ nodes 0 and 1 (`cantest` runs a frame between them in loopback)",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(can_status),
+};
+
+// A frame either comes back byte for byte or it does not, so this is a
+// test and keeps a verb.
+thyra_cmd::command!("cantest", "cantest: send a frame through CAN loopback and check it", |_| {
+    use thyra_drivers::xmc4::can;
+    const SENT: [u8; 8] = [0xC5, 0x01, 0x02, 0x03, 0xFE, 0xED, 0xBE, 0xEF];
+    if !can::loopback_up(board::PERIPH_HZ, 0x123) {
+        return kprintln!("cantest: the controller did not come up");
+    }
+    match can::loopback_frame(&SENT) {
+        None => {
+            let (tx, rx, lec) = can::node_status();
+            kprintln!("cantest: no frame came back (tx {tx}, rx {rx}, last error {lec}): FAIL");
+        }
+        Some((got, len)) => {
+            let ok = len == SENT.len() && got == SENT;
+            kprintln!("cantest: sent {SENT:02x?}");
+            kprintln!("cantest: got  {:02x?} ({len} bytes)", &got[..len.min(8)]);
+            kprintln!("cantest: {}", if ok { "identical: PASS" } else { "MISMATCH: FAIL" });
+        }
+    }
+});
+
 // A self-test rather than a device: the ERU is an interrupt router,
 // with no state of its own worth reading. P1.0 is free on this board
 // and reaches ERU0 channel 3 as input B0, so driving it as an output
@@ -521,6 +569,7 @@ pub fn register() {
         &CRC_DEVICE,
         &DMA_DEVICE,
         &WDT_DEVICE,
+        &CAN_DEVICE,
     ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);

@@ -216,7 +216,26 @@ changes.
     pulsed, not the flag bit written: writing `FL` alone does nothing
     and looks like an edge that will not go away.
 
-  Planned: VADC, CAN, CCU8/PWM. **Not** ERU-for-buttons:
+  - **CAN** (MultiCAN+) carries a frame in internal loopback, so it
+    proves itself with no transceiver and nothing on the header
+    (`cantest`). Four things the register map does not tell you, all of
+    which present as a node that sits there with TXRQ high and no error
+    reported:
+    - **Loopback is a bus between nodes, not self-reception.** `LBM`
+      puts a node on an internal CAN bus shared with every other
+      looped-back node; it does not make a node hear itself, any more
+      than a real one does. It takes two nodes, which is what the RM's
+      own example in 19.4 does.
+    - **`MCR.CLKSEL`** selects the kernel clock, separately from the
+      fractional divider. Without it the divider is programmed and the
+      protocol engine still has no clock.
+    - **`MOAR.PRI` must be non-zero**, or the object never arbitrates.
+    - Message objects are allocated by a **command panel**, not a
+      register write: list 0 is the free pool and node `n` owns list
+      `n + 1`. An object left in the free list is inert however
+      carefully its own registers are programmed.
+
+  Planned: VADC, CCU8/PWM. **Not** ERU-for-buttons:
   the plan that used to sit here assumed the buttons could raise pin
   interrupts, and they cannot. `BUTTON1` and `BUTTON2` are on P15.13
   and P15.12, and no P14 or P15 pin appears anywhere in the ERU input
