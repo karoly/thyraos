@@ -50,7 +50,6 @@ const N_NBTR: usize = 0x10;
 /// Message objects, 32 bytes each.
 const MO_BASE: usize = 0x4801_5000;
 const MO_MOFCR: usize = 0x00;
-const MO_MOAMR: usize = 0x0C;
 const MO_MODATAL: usize = 0x10;
 const MO_MODATAH: usize = 0x14;
 const MO_MOAR: usize = 0x18;
@@ -86,13 +85,6 @@ const NSR_LEC: u32 = 0x7;
 // MOCTR: the low half clears, the high half sets, same bit order.
 const RES_RXPND: u32 = 1 << 0;
 const RES_NEWDAT: u32 = 1 << 3;
-const RES_MSGVAL: u32 = 1 << 5;
-const RES_RTSEL: u32 = 1 << 6;
-const RES_RXEN: u32 = 1 << 7;
-const RES_TXRQ: u32 = 1 << 8;
-const RES_TXEN0: u32 = 1 << 9;
-const RES_TXEN1: u32 = 1 << 10;
-const RES_DIR: u32 = 1 << 11;
 const SET_MSGVAL: u32 = 1 << 21;
 const SET_RXEN: u32 = 1 << 23;
 const SET_TXRQ: u32 = 1 << 24;

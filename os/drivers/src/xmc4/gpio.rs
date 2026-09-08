@@ -97,6 +97,16 @@ impl Pin {
         }
     }
 
+    /// The level at the pad, whoever is driving it.
+    ///
+    /// `Pn_IN` follows the pad rather than the output register, so this
+    /// reads a pin that a peripheral owns just as well as one the CPU
+    /// does: it is how a PWM can be checked against its own output
+    /// without a scope.
+    pub fn level(&self) -> bool {
+        (unsafe { read_volatile((self.base + IN) as *const u32) }) & (1 << self.n) != 0
+    }
+
     pub fn into_output(self) -> Output {
         self.enable_digital();
         self.set_mode(Mode::Output);

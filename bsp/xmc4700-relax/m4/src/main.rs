@@ -24,7 +24,7 @@ const BAUD: u32 = 115_200;
 
 /// Actual CPU/peripheral clock: 144 MHz once the PLL is up, else the
 /// board's measured boot clock.
-static CPU_HZ: AtomicU32 = AtomicU32::new(board::PERIPH_HZ);
+pub(crate) static CPU_HZ: AtomicU32 = AtomicU32::new(board::PERIPH_HZ);
 
 static mut UART: UsicUart = unsafe { UsicUart::new(0x4003_0000) };
 

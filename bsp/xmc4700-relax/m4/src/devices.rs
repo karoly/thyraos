@@ -299,6 +299,107 @@ static CRC_DEVICE: dev::Device = dev::Device {
     status: Some(crc_status),
 };
 
+// ---- hardware PWM on LED1 ----------------------------------------------------
+// P5.9 carries LED1 and is CCU80.OUT20 on ALT3, which is slice 2's
+// first output, so the brightness can come from the timer rather than
+// from the CPU toggling a pin.
+
+/// LED1 is on CCU80 slice 2.
+const PWM_SLICE: usize = 2;
+static PWM_PERIOD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn pwm_status() {
+    use thyra_drivers::xmc4::{ccu8, gpio, pins};
+    let period = PWM_PERIOD.load(core::sync::atomic::Ordering::Relaxed);
+    if period == 0 {
+        return kprintln!("  not running (`pwm <percent>` starts it on LED1)");
+    }
+    // Two reads: a period that does not move is a slice with no clock,
+    // which looks identical to one that is simply idle.
+    let a = ccu8::timer(PWM_SLICE);
+    let b = ccu8::timer(PWM_SLICE);
+    kprintln!(
+        "  slice {PWM_SLICE} driving LED1 (P5.9), period {period} counts, timer {a}{}",
+        if a == b { " (NOT counting)" } else { "" }
+    );
+
+    // What the pin is actually doing, sampled off the pad. `Pn_IN`
+    // follows the pad whoever drives it, so this measures the duty the
+    // LED really sees rather than the number that was asked for. It is
+    // the only check here that would notice a slice configured
+    // perfectly and routed to the wrong pin.
+    let pin = gpio::Pin::from_ref(pins::p5(9));
+    let mut high = 0u32;
+    let mut edges = 0u32;
+    let mut samples = 0u32;
+    let mut last = pin.level();
+    // Sampled across a known number of kernel ticks, so the edge count
+    // is a frequency and not just a number. 10 ticks is 100 ms.
+    let start = thyra_kernel::timer::ticks();
+    while thyra_kernel::timer::ticks().wrapping_sub(start) < 10 {
+        let now = pin.level();
+        if now != last {
+            edges += 1;
+            last = now;
+        }
+        if now {
+            high += 1;
+        }
+        samples += 1;
+    }
+    if samples == 0 {
+        return;
+    }
+    // Two edges per period, over 100 ms.
+    kprintln!(
+        "  pad measures {} % high at about {} Hz",
+        high * 100 / samples,
+        edges * 10 / 2
+    );
+}
+
+static PWM_DEVICE: dev::Device = dev::Device {
+    name: "pwm0",
+    class: dev::Class::Other("pwm"),
+    info: "CCU80 slice 2 on P5.9 (LED1); `pwm <percent>` sets the brightness",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(pwm_status),
+};
+
+thyra_cmd::command!("pwm", "pwm <0-100>: drive LED1 at that brightness from CCU80", |args| {
+    use thyra_drivers::xmc4::{ccu8, gpio, pins};
+    let Ok(percent) = args.trim().parse::<u32>() else {
+        return kprintln!("usage: pwm <0-100>   (state: cat /dev/pwm0)");
+    };
+    if percent > 100 {
+        return kprintln!("pwm: {percent} is not a percentage");
+    }
+
+    // The clock the board actually configured, not `measure_cpu_hz`:
+    // that reads 0 until the calibration task has finished a couple of
+    // seconds into the boot, and a zero clock makes every period come
+    // out zero.
+    let module_hz = crate::CPU_HZ.load(core::sync::atomic::Ordering::Relaxed);
+    // 1 kHz: far above the eye, far below anything the slice strains at.
+    let period = ccu8::pwm_up(PWM_SLICE, module_hz, 1000);
+    if period == 0 {
+        return kprintln!("pwm: cannot make 1 kHz from this clock");
+    }
+    PWM_PERIOD.store(period as u32, core::sync::atomic::Ordering::Relaxed);
+    ccu8::duty(PWM_SLICE, period, (period as u32 * percent / 100) as u16);
+    // The pin last, so the LED never shows an unconfigured slice.
+    gpio::Pin::from_ref(pins::p5(9).af(3)).set_mode(gpio::Mode::Alt(3));
+    kprintln!("pwm: LED1 at {percent} % from CCU80 slice {PWM_SLICE}, 1 kHz, period {period}");
+    // The bench image's `blinky` demo owns this LED as a GPIO and goes
+    // on toggling it every 250 ms. Taking the pad to ALT3 makes those
+    // writes land on a register nothing is driving from, so the timer
+    // wins, but the LED visibly stops blinking and that is worth
+    // saying rather than leaving as a surprise.
+    kprintln!("pwm: the blinky demo no longer reaches LED1; reset the board to give it back");
+});
+
 // ---- CAN ---------------------------------------------------------------------
 // The controller is on the board; whether anything is plugged into its
 // header is not knowable from here, so the entry reports the node and
@@ -570,6 +671,7 @@ pub fn register() {
         &DMA_DEVICE,
         &WDT_DEVICE,
         &CAN_DEVICE,
+        &PWM_DEVICE,
     ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);

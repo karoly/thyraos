@@ -10,6 +10,7 @@
 pub mod board_devices;
 pub mod can;
 pub mod ccu4;
+pub mod ccu8;
 pub mod cpuclk;
 pub mod dts;
 pub mod eru;

@@ -235,7 +235,28 @@ changes.
       `n + 1`. An object left in the free list is inert however
       carefully its own registers are programmed.
 
-  Planned: VADC, CCU8/PWM. **Not** ERU-for-buttons:
+  - **CCU8** drives LED1 as hardware PWM (`pwm <percent>`, `cat
+    /dev/pwm0`). Which pin a slice can reach is fixed silicon and lives
+    in the RM's port table rather than any header: P5.9 is
+    `CCU80.OUT20` on **ALT3**, slice 2's first output. Calibrate the
+    table's columns against a pin already in use (P1.5's console
+    function sits in column 2 and the board uses ALT2) before trusting
+    a column number.
+    - The compare value is the **on** time: the output is passive below
+      it and active above. Reasoning it the other way round asked for
+      25 % and produced 74 %, which is why `cat /dev/pwm0` measures the
+      duty off the pad instead of reporting the number it was given.
+      `Pn_IN` follows the pad whoever drives it, so a pin a peripheral
+      owns can still be sampled, and that is the only check here that
+      would catch a slice configured perfectly and routed to the wrong
+      pin.
+    - **The bench image's `blinky` demo owns the same LED** and keeps
+      toggling it as a GPIO every 250 ms. `pwm` takes the pad to ALT3
+      and wins, so the LED stops blinking and holds the brightness; a
+      reset gives it back. Two owners for one LED is the kind of thing
+      that reads as a driver bug from across the room.
+
+  Planned: VADC. **Not** ERU-for-buttons:
   the plan that used to sit here assumed the buttons could raise pin
   interrupts, and they cannot. `BUTTON1` and `BUTTON2` are on P15.13
   and P15.12, and no P14 or P15 pin appears anywhere in the ERU input
