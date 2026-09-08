@@ -11,7 +11,7 @@ console and loading an image.
 | --- | --- | --- |
 | rustup | everything | cross targets install on first build |
 | `qemu-system-aarch64`, `qemu-system-riscv64` | the two emulated targets | no hardware |
-| SEGGER J-Link tools (`JLinkExe`) **or** `probe-rs` | XMC4700 only | the harness tries `JLinkExe` first, then `probe-rs` |
+| SEGGER J-Link tools (`JLinkExe`) **or** `probe-rs` | XMC4700, LPC55S69 | the harness tries `JLinkExe` first, then `probe-rs`; the LPC's on-board probe speaks CMSIS-DAP, so there only probe-rs works |
 | a terminal program (`picocom`, `screen`, `minicom`) | attaching by hand | the harness does not need one |
 
 Nothing else. Flashing the DISCO is a file copy, and the U-Boot boards
@@ -66,6 +66,23 @@ merge across repeated runs.
 
 `cargo xtask run xmc` flashes and tails. If neither flasher is
 installed the harness says so rather than appearing to hang.
+
+### LPCXpresso55S69
+
+| | |
+| --- | --- |
+| cable | one USB micro-B to the **Debug Link** port (P6, the LPC-Link2) |
+| adapter | none |
+| console | LPC-Link2 CDC virtual COM port, **115200** 8N1; appears as `/dev/cu.usbmodem<probe serial>` |
+| flashing | probe-rs only: the LPC-Link2 on revision A2 runs CMSIS-DAP firmware, which J-Link tools do not speak |
+| reset | flashing resets the target; `reboot` works too |
+
+`cargo xtask run lpc` flashes and tails. The J-Link step prints
+"unavailable" and falls through to probe-rs; probe-rs's own `reset`
+afterwards logs `Dap(FaultResponse)`, which is noise on this chip:
+the download's reset has already restarted the board. Only the
+LPC-Link2 need be attached; a second CMSIS-DAP or J-Link probe on the
+same host makes probe-rs's choice ambiguous.
 
 ### PICO-PI-IMX7
 

@@ -19,6 +19,8 @@ use thyra_drivers::xmc4::board_devices::{Button, Led};
 use thyra_drivers::rtd16xx::board_devices::{Button, Led};
 #[cfg(feature = "nrf53-bench")]
 use thyra_drivers::nrf53::board_devices::{Button, Led};
+#[cfg(feature = "lpc55-bench")]
+use thyra_drivers::lpc55::board_devices::{Button, Led};
 
 // Devices are addressed by index or by their SILKSCREEN label (the board
 // crate owns both), never by colour, which nobody can verify from code.

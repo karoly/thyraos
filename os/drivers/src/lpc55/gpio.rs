@@ -1,0 +1,92 @@
+//! GPIO: two 32-line ports behind one block. Direction is `DIR[port]`
+//! at +0x2000, the pad reads back through `PIN[port]` at +0x2100, and
+//! writes go to the `SET`/`CLR`/`NOT` words at +0x2200/+0x2280/+0x2300,
+//! so an output never read-modify-writes. Offsets per `GPIO_Type` in
+//! NXP's header. The pin's mux and pull live in IOCON, which this
+//! programs on the way in.
+
+use core::ptr::{read_volatile, write_volatile};
+
+use thyra_hal::{InputPin, OutputPin};
+
+use super::{iocon, syscon};
+
+const GPIO: usize = 0x4008_C000;
+const DIR: usize = 0x2000;
+const PIN: usize = 0x2100;
+const SET: usize = 0x2200;
+const CLR: usize = 0x2280;
+const NOT: usize = 0x2300;
+
+pub use iocon::Pull;
+
+pub struct Pin {
+    port: u8,
+    n: u8,
+}
+
+impl Pin {
+    /// Claim a pin from a device-tree reference (`P<port>.<pin>`).
+    pub fn from_ref(r: thyra_hal::dt::PinRef) -> Pin {
+        Pin::new(r.port, r.pin)
+    }
+
+    pub fn new(port: u8, n: u8) -> Pin {
+        assert!(port < 2 && n < 32);
+        syscon::enable(if port == 0 { syscon::GPIO0 } else { syscon::GPIO1 });
+        Pin { port, n }
+    }
+
+    fn reg(&self, off: usize) -> *mut u32 {
+        (GPIO + off + self.port as usize * 4) as *mut u32
+    }
+
+    /// The pad's level, whoever drives it.
+    pub fn level(&self) -> bool {
+        (unsafe { read_volatile(self.reg(PIN)) }) & (1 << self.n) != 0
+    }
+
+    pub fn into_output(self) -> Output {
+        iocon::gpio(self.port, self.n, Pull::None);
+        unsafe {
+            let dir = read_volatile(self.reg(DIR));
+            write_volatile(self.reg(DIR), dir | 1 << self.n);
+        }
+        Output { pin: self }
+    }
+
+    pub fn into_input(self, pull: Pull) -> Input {
+        iocon::gpio(self.port, self.n, pull);
+        unsafe {
+            let dir = read_volatile(self.reg(DIR));
+            write_volatile(self.reg(DIR), dir & !(1 << self.n));
+        }
+        Input { pin: self }
+    }
+}
+
+pub struct Output {
+    pin: Pin,
+}
+
+impl OutputPin for Output {
+    fn set_high(&mut self) {
+        unsafe { write_volatile(self.pin.reg(SET), 1 << self.pin.n) }
+    }
+    fn set_low(&mut self) {
+        unsafe { write_volatile(self.pin.reg(CLR), 1 << self.pin.n) }
+    }
+    fn toggle(&mut self) {
+        unsafe { write_volatile(self.pin.reg(NOT), 1 << self.pin.n) }
+    }
+}
+
+pub struct Input {
+    pin: Pin,
+}
+
+impl InputPin for Input {
+    fn is_high(&self) -> bool {
+        self.pin.level()
+    }
+}

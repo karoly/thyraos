@@ -101,6 +101,10 @@ extern "C" fn _thyra_armv7em_swap(cur_sp: *mut u8) -> *mut u8 {
 union Vector {
     #[allow(dead_code)] // read by hardware, not by Rust
     handler: unsafe extern "C" fn(),
+    /// A slot the architecture reserves. Zero, not a handler: some
+    /// boot ROMs read these words as data (see the table below).
+    #[allow(dead_code)]
+    reserved: u32,
 }
 unsafe impl Sync for Vector {}
 
@@ -143,6 +147,19 @@ static EXCEPTIONS: [Vector; 14] = {
     v[2] = Vector { handler: _thyra_memmanage }; // 4 MemManage
     v[3] = Vector { handler: _thyra_busfault }; // 5 BusFault
     v[4] = Vector { handler: _thyra_usagefault }; // 6 UsageFault
+    // Exceptions 8, 9, 10 and 13 are reserved on every Cortex-M, and
+    // the core never fetches them, so what sits there is data. NXP's
+    // LPC55 boot ROM reads exactly these words as the image header
+    // (length at 0x20, image type at 0x24, header offset at 0x28, load
+    // address at 0x34) and boots a plain image only if the type is
+    // zero; a handler address there names a type that does not exist,
+    // and the ROM refuses the image without a word. Every vendor
+    // startup file puts zeros here for that reason. Slot 7 stays a
+    // handler: it is SecureFault on v8-M.
+    v[6] = Vector { reserved: 0 }; // 8
+    v[7] = Vector { reserved: 0 }; // 9
+    v[8] = Vector { reserved: 0 }; // 10
+    v[11] = Vector { reserved: 0 }; // 13
     v[12] = Vector { handler: _thyra_pendsv }; // 14 PendSV
     v[13] = Vector { handler: systick }; // 15 SysTick
     v

@@ -16,6 +16,7 @@ pub mod gicv2;
 pub mod ncring;
 pub mod gicv3;
 pub mod imx7;
+pub mod lpc55;
 pub mod pl011;
 pub mod rtd16xx;
 pub mod sd;

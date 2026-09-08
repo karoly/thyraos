@@ -1,0 +1,87 @@
+/dts-v1/;
+
+/* NXP LPCXpresso55S69 (LPC55S69-EVK, revision A2): the board's wiring
+ * as data, compiled by thyra-dtc into the consts the board crate
+ * exports. Core 0 only for now; core 1 stays in reset. Pin syntax is
+ * the numeric-port dialect, P<port>.<pin>[.<func>], two ports of 32.
+ * Every address and pin here is from NXP's LPC55S69_cm33_core0.h and
+ * the LPCXpresso55S69 board files in the MCUXpresso SDK; nothing is
+ * silicon-verified until the README says so. */
+
+/ {
+    model = "NXP LPCXpresso55S69";
+    thyra,driver-family = "lpc55";
+
+    /* Two Cortex-M33 cores in one cluster; only core 0 boots from
+     * ROM. The ROM hands core 0 over on FRO_HF (96 MHz) through an
+     * AHB divider of two, so 48 MHz, MEASURED: the first image assumed
+     * the 12 MHz FRO that NXP's FRO12M board file names and its tick
+     * ran four times fast. The board decodes the selectors at boot and
+     * arms the tick from what it finds; this is the documented value
+     * for `lscore`. */
+    cpus {
+        cluster-0 {
+            label = "M33";
+            core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <48>; };
+            core-1 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <48>; };
+        };
+    };
+
+    /* Flexcomm 0 as a USART, wired to the on-board LPC-Link2's virtual
+     * COM port, 115200 8N1. Both pins are function 1; the block is
+     * clocked from the 12 MHz FRO (FCCLKSEL0 = 2), which is what NXP's
+     * own board file selects. The non-secure alias is used
+     * throughout: the core boots Secure with the SAU off and reaches
+     * both aliases. */
+    serial@40086000 {
+        compatible = "nxp,flexcomm-usart";
+        reg = <0x40086000 0x1000>;
+        clock-frequency = <12000000>;
+        reg-shift = <0>;
+        pins = "P0.30.1", "P0.29.1";
+        thyra,export = "CONSOLE";
+        thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
+    };
+
+    /* The RGB LED's three dies are separate lines, driven low to
+     * light (board.h: LOGIC_LED_ON is 0). Labelled by colour, as the
+     * silkscreen does. */
+    leds {
+        led-0 { label = "RED"; gpios = "P1.6"; active-low; };
+        led-1 { label = "GREEN"; gpios = "P1.7"; active-low; };
+        led-2 { label = "BLUE"; gpios = "P1.4"; active-low; };
+    };
+
+    /* Three user buttons, active low, pull-ups on chip. SW1 doubles
+     * as the ISP entry pin at reset and SW2 as WAKEUP; SW3 is the
+     * plain user button, so it is first. */
+    buttons {
+        button-0 { label = "SW3"; gpios = "P1.9"; active-low; };
+        button-1 { label = "SW2"; gpios = "P1.18"; active-low; };
+        button-2 { label = "SW1"; gpios = "P0.5"; active-low; };
+    };
+
+    /* 640 KiB of flash from zero. The SRAM at 0x2000_0000 is 272 KiB
+     * of which the SDK's core 0 image takes the first 204 KiB, leaving
+     * the top for core 1; the same split is kept here so a core 1
+     * image can land later without moving core 0. SRAMX at
+     * 0x0400_0000 is the 32 KiB code-bus block, not used yet. */
+    memory-map {
+        m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0xA0000>; };
+        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x33000>; speed = "system"; };
+        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20033000 0x11000>; speed = "system"; };
+        m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x8000>; speed = "code"; };
+    };
+
+    constants-u32 {
+        /* The main clock as the boot ROM leaves it, MEASURED: FRO_HF
+         * 96 MHz through AHBCLKDIV 1, so 48 MHz (MAINCLKSELA 3,
+         * MAINCLKSELB 0). Only the fallback if the boot-time decode of
+         * those selectors fails; the core reads them itself. Running
+         * the full 96 MHz or the PLL is a later step with its own flash
+         * wait-state and core-voltage rules. */
+        CPU_HZ = <48000000>;
+        /* Flexcomm 0's NVIC line, from the header's FLEXCOMM0_IRQn. */
+        CONSOLE_IRQ = <14>;
+    };
+};

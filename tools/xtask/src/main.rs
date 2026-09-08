@@ -196,6 +196,20 @@ const PLATFORMS: &[Platform] = &[
         soft_reboot: true,
         example_features: &["xmc4-bench", "board-devices"],
     },
+    Platform {
+        arch: "lpc",
+        package: "lpcxpresso55s69",
+        target: "thumbv8m.main-none-eabi",
+        run: Run::Probe {
+            chip: "LPC55S69JBD100",
+            jlink_device: "LPC55S69_M33_0",
+            load_addr: "0x00000000",
+            peer: None,
+        },
+        console_baud: 115200,
+        soft_reboot: true,
+        example_features: &["lpc55-bench", "board-devices"],
+    },
 ];
 
 fn main() {

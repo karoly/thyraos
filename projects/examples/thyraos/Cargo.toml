@@ -44,6 +44,9 @@ nrf53-bench = []
 xmc4-bench = ["thyra-platform/eth-xmc4"]
 # RTD16xx-silicon test bench (XpressReal T3 die temperature).
 rtd16xx-bench = []
+# LPC55-silicon bench: today only the device types the `led`/`button`
+# commands need; the board's benches join as its drivers land.
+lpc55-bench = []
 # `led`/`button` shell commands for boards following the LED/button
 # contract; requested by the platform alongside its silicon bench.
 board-devices = []
