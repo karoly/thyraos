@@ -19,11 +19,19 @@
      * ran four times fast. The board decodes the selectors at boot and
      * arms the tick from what it finds; this is the documented value
      * for `lscore`. */
+    /* Both cores; each is its own cluster so tasks can name the AMP
+     * peer as cluster(cpu::CPU1). Core 1 runs its own kernel image
+     * from flash at CORE1_IMAGE_ADDR on the same 150 MHz main clock;
+     * it has no FPU, MPU or TrustZone (UM11126 1.7). Ids follow
+     * declaration order and match BootInfo::core_id. */
     cpus {
         cluster-0 {
-            label = "M33";
+            label = "CPU0";
             core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <150>; };
-            core-1 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <150>; };
+        };
+        cluster-1 {
+            label = "CPU1";
+            core-0 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <150>; };
         };
     };
 
@@ -110,11 +118,43 @@
      * the top for core 1; the same split is kept here so a core 1
      * image can land later without moving core 0. SRAMX at
      * 0x0400_0000 is the 32 KiB code-bus block, not used yet. */
+    /* Flash and RAM are split between the two kernels: core 0 owns the
+     * flash up to CORE1_IMAGE_ADDR and SRAM0+1, core 1 the flash from
+     * there to the protected region and SRAM2+3, and SRAM4 is the
+     * shared area for the cross-core rings. NXP's own layout splits at
+     * 0x72000 with SRAM2 alone for core 1; a kernel with the peer
+     * services needs 200 KiB of flash and 126 KiB of RAM, so the line
+     * sits lower and core 1 has two SRAMs. Core 0's release image is
+     * 247 KiB of flash and 117 KiB of RAM. */
     memory-map {
         m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0xA0000>; };
-        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x33000>; speed = "system"; };
-        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20033000 0x11000>; speed = "system"; };
+        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x20000>; speed = "system"; };
+        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20020000 0x20000>; speed = "system"; };
+        m-shared { label = "SHARED"; kind = "sram";  reg = <0x20040000 0x4000>; speed = "system"; };
         m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x8000>; speed = "code"; };
+    };
+
+    /* SRAM4, the cross-core communication area: the log ring core 1
+     * writes its console into, then the region handed to applications
+     * as BootInfo::shared_ipc. Both cores see it at the same address.
+     * PowerQuad would claim this SRAM if it were ever enabled. */
+    shared-sram {
+        compatible = "thyra,region";
+        reg = <0x20040000 0x4000>;
+        thyra,export = "SHARED_SRAM";
+    };
+
+    /* Layout within SHARED_SRAM (offsets shared by both images), and
+     * where core 1's image lives: flash 0x50000 with vector table
+     * first, the address CPBOOT is pointed at. */
+    constants-usize {
+        CORE1_IMAGE_ADDR = <0x00050000>;
+        LOG_RING_OFF = <0x0000>;
+        APP_IPC_OFF = <0x1800>;
+        /* Within the app IPC region: the boot gate. Core 1's image
+         * holds in its startup until core 0 writes CORE_GATE_RUN here,
+         * so the primary core owns when (and whether) the peer runs. */
+        CORE_GATE_OFF = <0x100C>;
     };
 
     constants-u32 {
@@ -133,6 +173,8 @@
         XTAL_HZ = <16000000>;
         /* Flexcomm 0's NVIC line, from the header's FLEXCOMM0_IRQn. */
         CONSOLE_IRQ = <14>;
+        /* "RUN!"; any other value holds core 1 in its boot gate. */
+        CORE_GATE_RUN = <0x52554E21>;
         /* The first LED's pad, P1.6, is CTIMER2's match output 1 on
          * pin function 3 (UM11126 Table 340), which is how the LED gets
          * hardware PWM. P1.4 shares the same match output; P1.7 is

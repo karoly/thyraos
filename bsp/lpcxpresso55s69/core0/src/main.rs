@@ -15,6 +15,7 @@
 #![no_main]
 
 mod devices;
+mod peer;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -55,6 +56,11 @@ fn usart_rx_irq() {
 
 fn platform_tasks() {
     devices::register();
+    // The shared area first, so the pump never reads whatever the ring's
+    // RAM held before; then the pump; then core 1 is released into it.
+    peer::shared_init(CPU_HZ.load(Ordering::Relaxed));
+    peer::LOG_PUMP.spawn("log-pump", 3, peer::log_pump).unwrap();
+    peer::start();
 }
 
 /// The core clock as the frequency meter sees it against the crystal:
@@ -113,6 +119,7 @@ fn irq_init() {
     // SAFETY: console UART is initialized by now.
     unsafe { (*core::ptr::addr_of_mut!(UART)).enable_rx_interrupt() };
     thyra_kernel::irq::register(board::CONSOLE_IRQ as usize, usart_rx_irq);
+    thyra_kernel::irq::register(peer::MAILBOX_IRQ, peer::doorbell_irq);
 }
 
 #[cfg(feature = "examples")]
@@ -156,9 +163,9 @@ extern "C" fn kmain() -> ! {
         memories: &board::MEMORIES,
         core_id: 0,
         cluster_id: 0,
-        shared_ipc: 0,
+        shared_ipc: peer::SHARED_IPC,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: None,
+        ipc_notify: Some(peer::ring_core1),
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,

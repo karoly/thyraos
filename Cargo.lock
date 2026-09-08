@@ -57,6 +57,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lpcxpresso55s69-core1"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-examples",
+ "thyra-kernel",
+ "thyra-platform",
+ "thyra-shell",
+]
+
+[[package]]
 name = "maix-amigo"
 version = "0.1.0"
 dependencies = [

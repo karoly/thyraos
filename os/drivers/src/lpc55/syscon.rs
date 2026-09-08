@@ -111,6 +111,7 @@ pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 11 };
 pub const PINT: Periph = Periph { set: 0, bit: 1 << 18 };
 pub const CRC: Periph = Periph { set: 0, bit: 1 << 21 };
 pub const DMA0: Periph = Periph { set: 0, bit: 1 << 20 };
+pub const MAILBOX: Periph = Periph { set: 0, bit: 1 << 26 };
 pub const ADC: Periph = Periph { set: 0, bit: 1 << 27 };
 pub const RNG: Periph = Periph { set: 2, bit: 1 << 13 };
 pub const HASH: Periph = Periph { set: 2, bit: 1 << 18 };

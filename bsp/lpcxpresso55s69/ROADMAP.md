@@ -397,10 +397,20 @@ enables the slot's power (UM 22.6.20; SDK board files). The kernel's
 `sd` and FAT layers are already proven on two other boards, so the
 work is the host driver alone.
 
-## Phase 10: the second core
+## Phase 10: the second core (done as a peer, 2026-09-08)
 
 The goal is the two Cortex-M33 cores both scheduling, the way the two
 A7s of the Pico do.
+
+What happened: the fallback, not the bet. The manual is silent on a
+cross-core exclusive monitor and NXP's examples share nothing through
+atomics, so core 1 runs its own kernel image the way the DISCO's M4
+does, with the mailbox as the doorbell and a ring in SRAM4 as its
+console. `lscore`, `ps`, `prime` and `connect` all reach it. Two
+lessons are in the README: the manual's CPUCTRL bit polarity is the
+opposite of what starts the core, and the board now builds in release
+so that two kernels fit the flash. SMP stays open for a day when the
+exclusive-monitor question is settled on silicon.
 
 CPU1 is held in reset until CPU0 writes CPBOOT with a 128-byte aligned
 vector table, whose first two words are CPU1's stack pointer and entry,

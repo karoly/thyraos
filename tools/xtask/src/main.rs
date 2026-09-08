@@ -81,6 +81,11 @@ struct Platform {
     /// core. Sending it there does not recover the board, it bricks
     /// the session until someone cuts power.
     soft_reboot: bool,
+    /// Build this platform in release whatever the command line says:
+    /// the LPC55S69 carries two kernels in 640 KiB of flash, and the
+    /// examples shell image alone is 636 KiB unoptimised (247 KiB in
+    /// release, which keeps symbols).
+    always_release: bool,
 }
 
 const PLATFORMS: &[Platform] = &[
@@ -95,6 +100,7 @@ const PLATFORMS: &[Platform] = &[
         },
         console_baud: 115200,
         soft_reboot: true,
+        always_release: false,
         example_features: &[],
     },
     Platform {
@@ -109,6 +115,7 @@ const PLATFORMS: &[Platform] = &[
         },
         console_baud: 115200,
         soft_reboot: true,
+        always_release: false,
         example_features: &[],
     },
     Platform {
@@ -118,6 +125,7 @@ const PLATFORMS: &[Platform] = &[
         run: Run::DiscoFlash,
         console_baud: 460800,
         soft_reboot: true,
+        always_release: false,
         example_features: &["stm32h7-bench", "board-devices"],
     },
     Platform {
@@ -128,6 +136,7 @@ const PLATFORMS: &[Platform] = &[
         // No user LEDs/buttons declared yet, and no SG2000 driver bench.
         console_baud: 115200,
         soft_reboot: false,
+        always_release: false,
         example_features: &[],
     },
     Platform {
@@ -144,6 +153,7 @@ const PLATFORMS: &[Platform] = &[
         },
         console_baud: 115200,
         soft_reboot: true,
+        always_release: false,
         example_features: &[],
     },
     Platform {
@@ -153,6 +163,7 @@ const PLATFORMS: &[Platform] = &[
         run: Run::UBoot { load_addr: "0x10000000", install: None },
         console_baud: 460800,
         soft_reboot: true,
+        always_release: false,
         example_features: &["rtd16xx-bench", "board-devices"],
     },
     Platform {
@@ -165,6 +176,7 @@ const PLATFORMS: &[Platform] = &[
         // flash firmware, not U-Boot; only the UBoot run mode reads
         // this flag, and kflash resets the board itself anyway.
         soft_reboot: true,
+        always_release: false,
         example_features: &[],
     },
     Platform {
@@ -179,6 +191,7 @@ const PLATFORMS: &[Platform] = &[
         },
         console_baud: 0, // console is RTT, not a UART
         soft_reboot: true,
+        always_release: false,
         example_features: &["nrf53-bench", "board-devices"],
     },
     Platform {
@@ -194,6 +207,7 @@ const PLATFORMS: &[Platform] = &[
         },
         console_baud: 115200,
         soft_reboot: true,
+        always_release: false,
         example_features: &["xmc4-bench", "board-devices"],
     },
     Platform {
@@ -204,10 +218,11 @@ const PLATFORMS: &[Platform] = &[
             chip: "LPC55S69JBD100",
             jlink_device: "LPC55S69_M33_0",
             load_addr: "0x00000000",
-            peer: None,
+            peer: Some(("lpcxpresso55s69-core1", "LPC55S69_M33_1", "0x00050000")),
         },
         console_baud: 115200,
         soft_reboot: true,
+        always_release: true,
         example_features: &["lpc55-bench", "board-devices"],
     },
 ];
@@ -250,6 +265,7 @@ fn main() {
     match cmd {
         "build" => {
             for p in &selected {
+                let release = release || p.always_release;
                 build(p, release, &example, board_app);
             }
         }
@@ -257,7 +273,7 @@ fn main() {
             let mut rows: Vec<(&str, String)> = Vec::new();
             for p in &selected {
                 println!("\n==== testing {} ====", p.arch);
-                rows.push((p.arch, test_platform(p, release)));
+                rows.push((p.arch, test_platform(p, release || p.always_release)));
             }
             println!("\n==== suite matrix ====");
             let mut bad = false;
@@ -275,6 +291,7 @@ fn main() {
                 exit(2);
             }
             let p = selected[0];
+            let release = release || p.always_release;
             build(p, release, &example, board_app);
             match &p.run {
                 Run::Qemu { qemu, args, raw } => run_qemu(p, qemu, args, *raw, release),
@@ -298,6 +315,7 @@ fn main() {
                 exit(2);
             }
             let p = selected[0];
+            let release = release || p.always_release;
             match &p.run {
                 Run::UBoot { load_addr, install: Some(inst) } => {
                     build(p, release, &example, board_app);
@@ -438,8 +456,15 @@ fn flash_probe(
     if let Some((net_pkg, net_device, net_addr)) = peer {
         let net_elf = format!("target/{}/{}/{net_pkg}", p.target, if release { "release" } else { "debug" });
         if !jlink_loadbin(&net_elf, net_device, net_addr, false) {
-            eprintln!("net-core flash failed");
-            exit(1);
+            // No J-Link: probe-rs takes the ELF, whose addresses say
+            // where it goes (the LPC's second core, behind CMSIS-DAP).
+            eprintln!("J-Link unavailable for the peer image; trying probe-rs...");
+            let mut c = Command::new("probe-rs");
+            c.args(["download", "--chip", chip, &net_elf]);
+            if !matches!(c.status(), Ok(s) if s.success()) {
+                eprintln!("peer-core flash failed");
+                exit(1);
+            }
         }
     }
     if !try_flash_probe(p, release, chip, jlink_device, load_addr) {

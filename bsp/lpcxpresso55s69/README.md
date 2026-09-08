@@ -1,7 +1,36 @@
 # NXP LPCXpresso55S69 (LPC55S69-EVK, revision A2)
 
-Dual Cortex-M33 with TrustZone; core 0 only for now. Third Cortex-M
-vendor in the tree, the second ARMv8-M part after the Thingy:53.
+Dual Cortex-M33 with TrustZone, both cores running ThyraOS as an
+asymmetric pair (two kernels, one console). Third Cortex-M vendor in
+the tree, the second ARMv8-M part after the Thingy:53.
+
+- **Two kernels**: `bsp/lpcxpresso55s69/core0` is the console core and
+  `core1` its peer, the way the DISCO's M7 and M4 pair up. Core 0
+  prepares the shared area in SRAM4 (the log ring, the boot gate, the
+  published clock), points `CPBOOT` at core 1's image at flash
+  0x50000 and releases it through `CPUCTRL`; core 1 writes its console
+  into the ring, core 0's log pump forwards it, and the mailbox is the
+  doorbell each way (IRQ0 rings core 1, IRQ1 rings core 0, NVIC line
+  31 on both). `lscore` shows both cores, `ps` both thread tables,
+  `prime` runs on core 1's worker, `connect` opens core 1's shell, and
+  `core [start|stop|restart]` owns its lifecycle. The peer prompt
+  still says `m4>`, a name the platform inherited from the DISCO.
+- **Why the manual's CPUCTRL table cannot be followed**: Table 136
+  reads bit 3 as "1 = clock not enabled" and bit 5 as "1 = not in
+  reset"; written that way core 1's RAM stayed untouched and the core
+  never ran. NXP's own multicore manager writes both bits to one
+  (clock on, reset held), then clears bit 5, and sets bit 15 with the
+  0xC0C4 key; done that way core 1 runs. The manual has no cross-core
+  exclusive monitor either, and NXP's examples never share atomics
+  between the cores, which is why this is two kernels and not SMP.
+- **Flash and RAM split, and why the LPC builds in release**: the
+  examples shell image with the platform is 636 KiB unoptimised, more
+  than the whole flash, and 247 KiB in release (symbols kept); core 1
+  with the peer services is 200 KiB of flash and 126 KiB of RAM. So
+  `xtask` builds this board in release whatever the command line
+  says, core 0 has the flash to 0x50000 and SRAM0+1, core 1 the rest
+  of the flash and SRAM2+3, and SRAM4 is shared. NXP's own split at
+  0x72000 with SRAM2 alone was too small for core 1.
 
 - **Console**: Flexcomm 0 as a USART on P0.30 (TX) / P0.29 (RX), both
   function 1, to the on-board LPC-Link2's virtual COM port at
