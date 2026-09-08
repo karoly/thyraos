@@ -25,6 +25,14 @@ const PRESETCTRLCLR: usize = SYSCON + 0x140;
 const FCCLKSEL: usize = SYSCON + 0x2B0;
 const FLEXCOMMCLKDIV: usize = SYSCON + 0x850;
 const AHBCLKDIV: usize = SYSCON + 0x380;
+/// `CLOCK_CTRL`: which source clocks are routed to the frequency
+/// meter (and USB host, LPTMR): bit 1 `CLKIN_ENA_FM_USBH_LPT`, bit 3
+/// `FRO12MHZ_ENA`, bit 4 `FRO_HF_ENA`, bit 5 `CLKIN_ENA` (header).
+/// NXP's meter example sets the first three.
+const CLOCK_CTRL: usize = SYSCON + 0xA18;
+const CLOCK_CTRL_CLKIN_ENA_FM: u32 = 1 << 1;
+const CLOCK_CTRL_FRO12MHZ_ENA: u32 = 1 << 3;
+const CLOCK_CTRL_FRO_HF_ENA: u32 = 1 << 4;
 /// The SRAM controllers' automatic clock gating: RAMB to RAMH in
 /// `AUTOCLKGATEOVERRIDE`, RAMX and RAMA in `AUTOCLKGATEOVERRIDEC`
 /// (bits 30 and 31). A set bit disables the gating.
@@ -36,10 +44,75 @@ const AUTOCLKGATEOVERRIDEC_RAMA: u32 = 1 << 31;
 const ECC_ENABLE_CTRL: usize = SYSCON + 0xE44;
 
 const SCG: usize = 0x4004_4000;
+const SCG_TRIM_LOCK: usize = SCG + 0x08;
 const SCG_CSR: usize = SCG + 0x10;
 const SCG_RCCR: usize = SCG + 0x14;
+const SCG_SOSCCSR: usize = SCG + 0x100;
+const SCG_SOSCCFG: usize = SCG + 0x108;
 const SCG_FIRCCSR: usize = SCG + 0x300;
 const SCG_FIRCCFG: usize = SCG + 0x308;
+/// PLL0 is the SCG's "APLL"; the header names its registers so.
+const SCG_APLLCSR: usize = SCG + 0x500;
+const SCG_APLLCTRL: usize = SCG + 0x504;
+const SCG_APLLNDIV: usize = SCG + 0x50C;
+const SCG_APLLMDIV: usize = SCG + 0x510;
+const SCG_APLLPDIV: usize = SCG + 0x514;
+const SCG_APLLLOCK_CNFG: usize = SCG + 0x518;
+const SCG_APLLSSCG0: usize = SCG + 0x524;
+const SCG_APLLSSCG1: usize = SCG + 0x528;
+const SCG_LDOCSR: usize = SCG + 0x800;
+
+/// SPC, the system power controller: the regulators' active-mode
+/// voltage levels and the SRAM's operating voltage (header).
+const SPC: usize = 0x4004_5000;
+const SPC_SC: usize = SPC + 0x10;
+const SPC_SRAMCTL: usize = SPC + 0x40;
+const SPC_ACTIVE_CFG: usize = SPC + 0x100;
+const SPC_SC_BUSY: u32 = 1;
+const SPC_SRAMCTL_VSM_MASK: u32 = 0x3;
+const SPC_SRAMCTL_REQ: u32 = 1 << 30;
+const SPC_SRAMCTL_ACK: u32 = 1 << 31;
+const ACTIVE_CFG_CORELDO_VDD_LVL_SHIFT: u32 = 2;
+const ACTIVE_CFG_CORELDO_VDD_LVL_MASK: u32 = 0x3 << ACTIVE_CFG_CORELDO_VDD_LVL_SHIFT;
+const ACTIVE_CFG_DCDC_VDD_LVL_SHIFT: u32 = 10;
+const ACTIVE_CFG_DCDC_VDD_LVL_MASK: u32 = 0x3 << ACTIVE_CFG_DCDC_VDD_LVL_SHIFT;
+/// The regulators' level codes on this part (NXP's `fsl_spc.h`, the
+/// branch without `*_VOLTAGE_LEVEL_DECREASE`, which the MCXN947's
+/// feature header does not define): 1 is mid drive (1.0 V, the reset
+/// value, read on silicon as `ACTIVE_CFG` 0x3F101615), 2 is the
+/// normal, "over-drive" level (1.2 V) the 150 MHz configuration asks
+/// for, for both the core LDO and the DC-DC.
+const VDD_LVL_OVER: u32 = 2;
+/// `SRAMCTL.VSM`: 1 is 1.0 V, 2 is 1.1 V (NXP's current `fsl_spc.h`);
+/// 3 is the 1.2 V NXP's older `kSPC_sramOperateAt1P2V` named, which
+/// this board's `clock_config.c` requests for 150 MHz. Bet, settled
+/// by the ACK bit: the wait below is bounded and reported.
+const SRAM_VSM_1V2: u32 = 3;
+
+const SOSCCSR_SOSCEN: u32 = 1 << 0;
+const SOSCCSR_SOSCCM: u32 = 1 << 16;
+const SOSCCSR_LK: u32 = 1 << 23;
+const SOSCCSR_SOSCVLD: u32 = 1 << 24;
+const SOSCCSR_SOSCERR: u32 = 1 << 26;
+const SOSCCFG_EREFS: u32 = 1 << 2;
+const SOSCCFG_RANGE_SHIFT: u32 = 4;
+const LDOCSR_LDOEN: u32 = 1 << 0;
+const APLLCSR_PWREN: u32 = 1 << 0;
+const APLLCSR_CLKEN: u32 = 1 << 1;
+const APLLCSR_CM: u32 = 1 << 16;
+const APLLCSR_CMRE: u32 = 1 << 17;
+const APLLCSR_LOCK: u32 = 1 << 24;
+const APLLCTRL_SELI_SHIFT: u32 = 4;
+const APLLCTRL_SELP_SHIFT: u32 = 10;
+const APLLCTRL_BYPASSPOSTDIV2: u32 = 1 << 16;
+const APLLCTRL_BYPASSPREDIV: u32 = 1 << 19;
+const APLLCTRL_BYPASSPOSTDIV: u32 = 1 << 20;
+const APLLCTRL_SOURCE_SHIFT: u32 = 25;
+/// `APLLCTRL.SOURCE`: 0 the crystal (SOSC), 1 FRO_HF, 2 the 32 kHz
+/// oscillator (NXP's `CLOCK_GetPLL0InClockRate`).
+const APLL_SOURCE_FRO_HF: u32 = 1;
+const APLL_REQ: u32 = 1 << 31;
+const TRIM_LOCK_UNLOCK_KEY: u32 = 0x5A5A_0001;
 
 /// FMU0, the flash controller; `FCTRL.RWSC` is the read wait-state
 /// count, bits 3:0.
@@ -98,6 +171,9 @@ pub const PORT0: Periph = Periph { set: 0, bit: 1 << 13 };
 pub const PORT1: Periph = Periph { set: 0, bit: 1 << 14 };
 pub const GPIO0: Periph = Periph { set: 0, bit: 1 << 19 };
 pub const GPIO1: Periph = Periph { set: 0, bit: 1 << 20 };
+/// `AHBCLKCTRL0.MUX`, the INPUTMUX.
+pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 12 };
+pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 
 /// LP_FLEXCOMM `index`'s gate and reset: `AHBCLKCTRL1` bits 11 to 20
 /// for LP_FLEXCOMM 0 to 9 (`SYSCON_AHBCLKCTRL1_FC4_MASK` is 0x8000).
@@ -165,20 +241,200 @@ pub fn cpu_hz() -> Option<u32> {
     let main = match main_select() {
         SCS_FRO12M => FRO12M_HZ,
         SCS_FRO_HF => fro_hf_hz(),
+        SCS_PLL0 => pll0_hz()?,
         _ => return None,
     };
     Some(main / (ahb_div() + 1))
 }
 
+/// PLL0's output as its registers describe it: input over N, times
+/// M, over 2P (NXP's `CLOCK_GetPll0OutFreq`, the integer-M case; the
+/// spread-spectrum M is not decoded). `None` while it is off or
+/// unlocked, or fed from a source this driver cannot put a number to.
+pub fn pll0_hz() -> Option<u32> {
+    let csr = reg(SCG_APLLCSR);
+    if csr & (APLLCSR_PWREN | APLLCSR_CLKEN | APLLCSR_LOCK) != (APLLCSR_PWREN | APLLCSR_CLKEN | APLLCSR_LOCK) {
+        return None;
+    }
+    let ctrl = reg(SCG_APLLCTRL);
+    let input = match (ctrl >> APLLCTRL_SOURCE_SHIFT) & 0x3 {
+        APLL_SOURCE_FRO_HF => fro_hf_hz(),
+        _ => return None,
+    };
+    let n = if ctrl & APLLCTRL_BYPASSPREDIV != 0 { 1 } else { (reg(SCG_APLLNDIV) & 0xFF).max(1) };
+    let m = reg(SCG_APLLMDIV) & 0xFFFF;
+    let p = if ctrl & APLLCTRL_BYPASSPOSTDIV != 0 {
+        1
+    } else {
+        let pdiv = (reg(SCG_APLLPDIV) & 0x1F).max(1);
+        if ctrl & APLLCTRL_BYPASSPOSTDIV2 != 0 { pdiv } else { 2 * pdiv }
+    };
+    Some(((input as u64 / n as u64) * m as u64 / p as u64) as u32)
+}
+
+/// The tree as the registers say it, for `/dev/clk`.
+pub struct ClockTree {
+    pub scs: u32,
+    pub ahb_div: u32,
+    pub rwsc: u32,
+    pub fro_hf_hz: u32,
+    pub crystal_ready: bool,
+    pub pll0_hz: Option<u32>,
+    pub pll0_powered: bool,
+    pub pll0_locked: bool,
+    pub coreldo_lvl: u32,
+    pub dcdc_lvl: u32,
+    pub sram_vsm: u32,
+}
+
+impl ClockTree {
+    pub fn read() -> ClockTree {
+        let csr = reg(SCG_APLLCSR);
+        let cfg = reg(SPC_ACTIVE_CFG);
+        ClockTree {
+            scs: main_select(),
+            ahb_div: ahb_div(),
+            rwsc: flash_wait_states_now(),
+            fro_hf_hz: fro_hf_hz(),
+            crystal_ready: crystal_ready(),
+            pll0_hz: pll0_hz(),
+            pll0_powered: csr & APLLCSR_PWREN != 0,
+            pll0_locked: csr & APLLCSR_LOCK != 0,
+            coreldo_lvl: (cfg & ACTIVE_CFG_CORELDO_VDD_LVL_MASK) >> ACTIVE_CFG_CORELDO_VDD_LVL_SHIFT,
+            dcdc_lvl: (cfg & ACTIVE_CFG_DCDC_VDD_LVL_MASK) >> ACTIVE_CFG_DCDC_VDD_LVL_SHIFT,
+            sram_vsm: reg(SPC_SRAMCTL) & SPC_SRAMCTL_VSM_MASK,
+        }
+    }
+
+    pub fn cpu_hz(&self) -> Option<u32> {
+        cpu_hz()
+    }
+}
+
+/// Whether the crystal oscillator reports itself valid.
+pub fn crystal_ready() -> bool {
+    reg(SCG_SOSCCSR) & SOSCCSR_SOSCVLD != 0
+}
+
+/// Start the crystal oscillator on `hz` (NXP's `CLOCK_SetupExtClocking`:
+/// range by frequency, `EREFS` for a crystal rather than an external
+/// clock, the SCG's LDO on, the clock monitor on, then wait for valid).
+/// Returns whether it came up; the board's crystal is 24 MHz
+/// (`BOARD_XTAL0_CLK_HZ`), range 1.
+pub fn crystal_start(hz: u32) -> bool {
+    if crystal_ready() {
+        return true;
+    }
+    let range = match hz {
+        16_000_000..=19_999_999 => 0,
+        20_000_000..=29_999_999 => 1,
+        30_000_000..=49_999_999 => 2,
+        50_000_000..=65_999_999 => 3,
+        _ => return false,
+    };
+    if reg(SCG_SOSCCSR) & SOSCCSR_LK != 0 {
+        return false;
+    }
+    set(SCG_SOSCCSR, SOSCCSR_SOSCERR);
+    set(SCG_LDOCSR, reg(SCG_LDOCSR) | LDOCSR_LDOEN);
+    set(SCG_SOSCCFG, SOSCCFG_EREFS | (range << SOSCCFG_RANGE_SHIFT));
+    set(SCG_SOSCCSR, reg(SCG_SOSCCSR) & !SOSCCSR_LK);
+    set(SCG_SOSCCSR, reg(SCG_SOSCCSR) | SOSCCSR_SOSCCM | SOSCCSR_SOSCEN);
+    spin(crystal_ready)
+}
+
+/// The SPC's regulators to the over-drive level and the SRAM to its
+/// matching voltage, the order NXP's `BOARD_BootClockPLL150M` uses,
+/// each write waiting for the controller's BUSY to clear. Returns
+/// false if the SRAM voltage request is never acknowledged.
+fn spc_over_drive() -> bool {
+    if !spin(|| reg(SPC_SC) & SPC_SC_BUSY == 0) {
+        return false;
+    }
+    let cfg = reg(SPC_ACTIVE_CFG);
+    set(SPC_ACTIVE_CFG, (cfg & !ACTIVE_CFG_DCDC_VDD_LVL_MASK) | (VDD_LVL_OVER << ACTIVE_CFG_DCDC_VDD_LVL_SHIFT));
+    if !spin(|| reg(SPC_SC) & SPC_SC_BUSY == 0) {
+        return false;
+    }
+    let cfg = reg(SPC_ACTIVE_CFG);
+    set(SPC_ACTIVE_CFG, (cfg & !ACTIVE_CFG_CORELDO_VDD_LVL_MASK) | (VDD_LVL_OVER << ACTIVE_CFG_CORELDO_VDD_LVL_SHIFT));
+    if !spin(|| reg(SPC_SC) & SPC_SC_BUSY == 0) {
+        return false;
+    }
+    set(SPC_SRAMCTL, (reg(SPC_SRAMCTL) & !SPC_SRAMCTL_VSM_MASK) | SRAM_VSM_1V2);
+    set(SPC_SRAMCTL, reg(SPC_SRAMCTL) | SPC_SRAMCTL_REQ);
+    let ok = spin(|| reg(SPC_SRAMCTL) & SPC_SRAMCTL_ACK != 0);
+    set(SPC_SRAMCTL, reg(SPC_SRAMCTL) & !SPC_SRAMCTL_REQ);
+    ok
+}
+
+/// Run the core at 150 MHz on PLL0 from FRO_HF: 48 MHz over N 8,
+/// times M 50, over 2 times P 1 (NXP's `BOARD_BootClockPLL150M`, whose
+/// `pll0Setup` this is), through the over-drive voltages and three
+/// flash wait states. The order is NXP's: main clock to FRO12M first,
+/// voltages up, wait states up, FRO_HF on, the PLL programmed with
+/// its latch bits (`CLOCK_SetPLL0Freq`), lock waited for, the monitor
+/// off, then the switch. Returns the core clock, or `None` with the
+/// core left on whatever it was running before the switch.
+pub fn run_on_pll0_150() -> Option<u32> {
+    let was = main_select();
+    if !select_main(SCS_FRO12M) {
+        return None;
+    }
+    if !spc_over_drive() {
+        select_main(was);
+        return None;
+    }
+    set_flash_wait_states(3);
+    set(SCG_FIRCCFG, 0);
+    set(SCG_FIRCCSR, reg(SCG_FIRCCSR) & !FIRCCSR_LK);
+    set(SCG_FIRCCSR, reg(SCG_FIRCCSR) | FIRCCSR_SCLK_PERIPH_EN | FIRCCSR_FCLK_PERIPH_EN | FIRCCSR_FIRCEN);
+    if !spin(|| reg(SCG_FIRCCSR) & FIRCCSR_FIRCVLD != 0) {
+        return None;
+    }
+    const N: u32 = 8;
+    const M: u32 = 50;
+    const P: u32 = 1;
+    set(SCG_LDOCSR, reg(SCG_LDOCSR) | LDOCSR_LDOEN);
+    set(SCG_APLLCSR, reg(SCG_APLLCSR) & !(APLLCSR_PWREN | APLLCSR_CLKEN));
+    set(
+        SCG_APLLCTRL,
+        (APLL_SOURCE_FRO_HF << APLLCTRL_SOURCE_SHIFT) | (27 << APLLCTRL_SELI_SHIFT) | (13 << APLLCTRL_SELP_SHIFT),
+    );
+    set(SCG_APLLNDIV, N);
+    set(SCG_APLLNDIV, N | APLL_REQ);
+    set(SCG_APLLPDIV, P);
+    set(SCG_APLLPDIV, P | APLL_REQ);
+    set(SCG_APLLMDIV, M);
+    set(SCG_APLLMDIV, M | APLL_REQ);
+    set(SCG_APLLSSCG0, 0);
+    set(SCG_APLLSSCG1, 0);
+    // The lock time, in cycles of the reference (input over N):
+    // 500 us of it plus 300, NXP's formula.
+    set(SCG_TRIM_LOCK, TRIM_LOCK_UNLOCK_KEY);
+    set(SCG_APLLLOCK_CNFG, (FRO_HF_48M_HZ / N) / 2000 + 300);
+    set(SCG_APLLCSR, reg(SCG_APLLCSR) | APLLCSR_PWREN | APLLCSR_CLKEN);
+    if !spin(|| reg(SCG_APLLCSR) & APLLCSR_LOCK != 0) {
+        return None;
+    }
+    set(SCG_APLLCSR, reg(SCG_APLLCSR) & !(APLLCSR_CM | APLLCSR_CMRE));
+    if !select_main(SCS_PLL0) {
+        return None;
+    }
+    set(AHBCLKDIV, 0);
+    cpu_hz()
+}
+
 /// The flash read wait states for a core clock, from NXP's
-/// `CLOCK_SetFLASHAccessCyclesForFreq` at the mid-drive voltage the
-/// ROM leaves the core at: 0 to 36 MHz, 1 to 64, 2 to 100. Faster
-/// needs the over-drive voltage and is refused.
-pub fn flash_wait_states(hz: u32) -> Option<u32> {
+/// `CLOCK_SetFLASHAccessCyclesForFreq`: 0 to 36 MHz, 1 to 64, 2 to
+/// 100, and 3 to 150 in over-drive only. Above 100 MHz at the
+/// mid-drive voltage the ROM leaves the core at is refused.
+pub fn flash_wait_states(hz: u32, over_drive: bool) -> Option<u32> {
     match hz {
         0..=36_000_000 => Some(0),
         36_000_001..=64_000_000 => Some(1),
         64_000_001..=100_000_000 => Some(2),
+        100_000_001..=150_000_000 if over_drive => Some(3),
         _ => None,
     }
 }
@@ -210,7 +466,7 @@ pub fn run_on_fro_hf_48() -> Option<u32> {
         return None;
     }
     let hz = FRO_HF_48M_HZ / (ahb_div() + 1);
-    set_flash_wait_states(flash_wait_states(hz)?);
+    set_flash_wait_states(flash_wait_states(hz, false)?);
     if !select_main(SCS_FRO_HF) {
         return None;
     }
@@ -251,4 +507,11 @@ pub fn sram_gating_off() -> u32 {
 /// `(AUTOCLKGATEOVERRIDEC, ECC_ENABLE_CTRL)` as they stand.
 pub fn sram_config() -> (u32, u32) {
     (reg(AUTOCLKGATEOVERRIDEC), reg(ECC_ENABLE_CTRL))
+}
+
+/// Route the crystal, FRO12M and FRO_HF to the frequency meter
+/// (`CLOCK_CTRL`, the bits NXP's meter example sets). Without them
+/// the meter waits on a reference that never ticks.
+pub fn meter_enable() {
+    set(CLOCK_CTRL, reg(CLOCK_CTRL) | CLOCK_CTRL_CLKIN_ENA_FM | CLOCK_CTRL_FRO12MHZ_ENA | CLOCK_CTRL_FRO_HF_ENA);
 }

@@ -18,7 +18,7 @@ mod devices;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use board_current as board;
-use thyra_drivers::mcxn::{lpuart::Lpuart, port, syscon};
+use thyra_drivers::mcxn::{freqme, lpuart::Lpuart, port, syscon};
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;
 
@@ -58,27 +58,49 @@ fn platform_tasks() {
     devices::register();
 }
 
-/// No independent reference is measured against yet: the selectors
-/// are what `lscore` gets.
+/// The core clock as the frequency meter sees it against the crystal.
+/// Zero until the crystal runs.
 fn measure_cpu_hz() -> u32 {
-    0
+    if !syscon::crystal_ready() {
+        return 0;
+    }
+    freqme::measure(freqme::Source::CpuAhb, freqme::Source::Crystal, board::XTAL_HZ, 16).unwrap_or(0)
 }
 
-/// Take the core from the ROM's 12 MHz FRO to FRO_HF's 48 MHz and
-/// store what the selectors then say. Any failure leaves the core
-/// where it was, which is still a working clock.
+/// Take the core from the ROM's 12 MHz FRO to 150 MHz on PLL0, or to
+/// FRO_HF's 48 MHz if the PLL sequence fails, and store what the
+/// selectors then say. Any failure leaves the core on a working clock.
 fn clocks_up() {
-    let raised = syscon::run_on_fro_hf_48();
+    let crystal = syscon::crystal_start(board::XTAL_HZ);
+    let pll = syscon::run_on_pll0_150();
+    let fro = if pll.is_none() { syscon::run_on_fro_hf_48() } else { None };
     if let Some(hz) = syscon::cpu_hz() {
         CPU_HZ.store(hz, Ordering::Relaxed);
     }
+    // The crystal is the truth and the FROs are trimmed to about a
+    // percent: the tick is armed from the measurement when there is
+    // one and it agrees with the selectors to 5 %, so `uptime` keeps
+    // wall-clock time whatever the FRO_HF happens to be today.
+    let measured = measure_cpu_hz();
+    let decoded = CPU_HZ.load(Ordering::Relaxed);
+    if measured != 0 && measured.abs_diff(decoded) < decoded / 20 {
+        CPU_HZ.store(measured, Ordering::Relaxed);
+    }
     thyra_kernel::kprintln!(
-        "clocks: cpu {} MHz from the selectors (SCG SCS {}, AHBCLKDIV {}, RWSC {}){}",
+        "clocks: cpu {} MHz from the selectors (SCG SCS {}, AHBCLKDIV {}, RWSC {}), measured {}.{:03} MHz against the {} MHz crystal{}{}",
         CPU_HZ.load(Ordering::Relaxed) / 1_000_000,
         syscon::main_select(),
         syscon::ahb_div(),
         syscon::flash_wait_states_now(),
-        if raised.is_none() { " (FRO_HF bring-up failed, boot clock)" } else { "" }
+        measured / 1_000_000,
+        (measured % 1_000_000) / 1_000,
+        board::XTAL_HZ / 1_000_000,
+        if crystal { "" } else { " (crystal not ready)" },
+        match (pll, fro) {
+            (Some(_), _) => "",
+            (None, Some(_)) => " (PLL0 bring-up failed, FRO_HF)",
+            (None, None) => " (PLL0 and FRO_HF bring-up failed, boot clock)",
+        }
     );
 }
 

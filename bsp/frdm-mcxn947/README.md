@@ -18,16 +18,42 @@ an LPUART inside each LP_FLEXCOMM).
   and probe-rs does the work (`--chip MCXN947`). The boot ROM accepts a
   plain image with vector-table words 8, 9, 10 and 13 zero, as the LPC
   does, and the arch crate emits zeros there.
+- **The SWD speed trap**: once the core runs at 150 MHz with the
+  regulators at over-drive, probe-rs at the probe's default SWD clock
+  answers with access-port FAULTs. A download then fails (and the old
+  image keeps running, so symbol addresses lie), and a reset that
+  errors leaves the board booting **silent**: the banner never
+  arrives while typed input is still acted on and a byte written into
+  the LPUART's data register through the probe still comes out. It
+  looked like a dead transmitter for an evening. MEASURED: 200 kHz and
+  500 kHz clean on every try, 1 MHz one boot in three broken, 2 and
+  4 MHz clean in small samples, and a later run saw one 500 kHz reset
+  fail. The harness downloads at 500 kHz, resets at 200 kHz and
+  retries a failed reset; by hand, pass `--speed 200` to every
+  probe-rs command, and run `probe-rs verify` whenever the board and
+  the symbols disagree.
 - **Clock**: the ROM hands core 0 over on the **12 MHz FRO** (SCG
   `CSR.SCS` 2, `AHBCLKDIV` 0, read on silicon before the first image
-  ran) with FRO_HF already running at 48 MHz. The platform selects
-  **FRO_HF at 48 MHz** as the main clock at the reset voltages, one
-  flash wait state (`FMU0 FCTRL.RWSC` 1), which is NXP's own
-  `BOARD_BootClockFROHF48M` for this board; `uptime` against a wall
-  clock agrees. 150 MHz on PLL0 needs the SPC's over-drive voltage
-  sequence first and is not done. A probe-rs reset does not reset the
-  SCG, so after the first image the boot line reports whatever the
-  previous image selected. `cat /dev/clk` prints the selectors.
+  ran) with FRO_HF already running at 48 MHz. The platform runs
+  **150 MHz on PLL0** from FRO_HF (48 MHz over N 8, times M 50, over
+  2P with P 1, NXP's `BOARD_BootClockPLL150M`), through the SPC's
+  over-drive levels for the core LDO and the DC-DC (`ACTIVE_CFG` level
+  code 2, 1.2 V per the datasheet) and the SRAM at its matching
+  voltage, with three flash wait states; the order is NXP's: main
+  clock to FRO12M, voltages, wait states, FRO_HF, the PLL with its
+  latch bits and lock wait, then the switch. FRO_HF at 48 MHz at the
+  reset voltages is the fallback. The 24 MHz crystal is started (SOSC
+  range 1) and the **frequency meter** measures the core against it:
+  150.6 MHz, because FRO_HF is 48.2 MHz on this unit and the PLL
+  multiplies the error, so the tick is armed from the measurement and
+  `uptime` keeps wall-clock time. The meter's sources only tick once
+  SYSCON `CLOCK_CTRL` routes them (bits 1, 3 and 4, NXP's meter
+  example); without that the reference never counts. `cat /dev/clk`
+  prints the selectors, the PLL, the regulator levels and the meter's
+  readings of the core, FRO_HF, FRO12M and the 32 kHz oscillator. A
+  probe-rs reset is a core reset only: the SCG, the SPC, the UART and
+  RAM contents all survive it, so the boot line reports whatever the
+  previous image selected.
 - **The SRAM trap**: RAMA, the first 32 KiB at 0x2000_0000, and SRAMX
   at 0x0400_0000 are the ECC-protected blocks, and the ROM leaves
   their controllers' **automatic clock gating on** (`SYSCON
@@ -56,13 +82,13 @@ an LPUART inside each LP_FLEXCOMM).
   BLUE P1.2, active low) through `led`, the two user buttons (SW2
   P0.23, SW3 P0.6, active low, on-chip pull-ups) through `button`; a
   button's edge wait polls, there being no pin-interrupt driver yet.
-- **Suite**: 72/72 (`cargo xtask test mcxn`), unoptimised at 48 MHz:
-  context switch 92 us (4452 cycles), IRQ latency 15 us, critical
-  section 12 us, loaded jitter 0, tick deviation 0.
+- **Suite**: 72/72 (`cargo xtask test mcxn`), unoptimised at 150 MHz:
+  context switch 36 us (5560 cycles), IRQ latency 6 us (worst 965 cycles), critical section 4 us, loaded jitter 0 us, tick deviation 0 permille, measured 2026-09-08. At 48 MHz on FRO_HF it was context switch 92 us
+  (4452 cycles), IRQ latency 15 us, critical section 12 us.
 - **NVIC**: 160 lines (ICTR 4), the arch table covers 150; the console
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
-Next: pin interrupts, a microsecond timer (CTIMER or OSTIMER), the
-SPC over-drive sequence and PLL0 for 150 MHz, core 1 as the AMP peer,
-and the rest of the part, each proven here first.
+Next, per `ROADMAP.md`: timebases and the watchdog, pin interrupts,
+PWM, the I3C temperature sensor, and on through the part, each proven
+here first.

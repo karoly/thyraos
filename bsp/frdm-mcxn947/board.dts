@@ -15,19 +15,19 @@
     /* Two Cortex-M33 cores; only core 0 boots from ROM, and it is
      * handed over on the 12 MHz FRO with the AHB divider at one
      * (SCG CSR.SCS 2, AHBCLKDIV 0, read on silicon before the first
-     * image ran). The platform raises it to FRO_HF's 48 MHz, NXP's
-     * own BOARD_BootClockFROHF48M setting, at the reset voltages;
-     * 150 MHz on PLL0 needs the over-drive voltage sequence and is
-     * not done yet. Ids follow declaration order and match
-     * BootInfo::core_id. */
+     * image ran). The platform raises it to 150 MHz on PLL0 from
+     * FRO_HF through the SPC's over-drive voltages, NXP's own
+     * BOARD_BootClockPLL150M setting; FRO_HF's 48 MHz at the reset
+     * voltages is the fallback. Ids follow declaration order and
+     * match BootInfo::core_id. */
     cpus {
         cluster-0 {
             label = "CPU0";
-            core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <48>; };
+            core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <150>; };
         };
         cluster-1 {
             label = "CPU1";
-            core-0 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <48>; };
+            core-0 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <150>; };
         };
     };
 
@@ -83,11 +83,15 @@
     };
 
     constants-u32 {
-        /* The core clock the platform runs at: FRO_HF at 48 MHz
-         * through an AHB divider of one. Only the fallback if the
-         * boot-time decode of the SCG's selectors fails; the core
-         * reads them itself. */
-        CPU_HZ = <48000000>;
+        /* The core clock the platform runs at: PLL0 at 150 MHz (FRO_HF
+         * 48 MHz over 8, times 50, over 2) through an AHB divider of
+         * one. Only the fallback if the boot-time decode of the SCG's
+         * selectors fails; the core reads them itself, and measures
+         * the result against the crystal. */
+        CPU_HZ = <150000000>;
+        /* The crystal on the board (BOARD_XTAL0_CLK_HZ in NXP's
+         * clock_config.h): the frequency meter's reference. */
+        XTAL_HZ = <24000000>;
         /* LP_FLEXCOMM 4's NVIC line, from the header's
          * LP_FLEXCOMM4_IRQn. */
         CONSOLE_IRQ = <39>;

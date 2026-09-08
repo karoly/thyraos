@@ -32,6 +32,15 @@ enum Run {
         chip: &'static str,
         jlink_device: &'static str,
         load_addr: &'static str,
+        /// SWD clock for probe-rs in kHz, 0 for probe-rs's default.
+        /// The MCXN947 sleeping on its PLL at over-drive answers a
+        /// fast SWD clock with access-port FAULTs: downloads fail and
+        /// a reset that errors leaves the board booting silent
+        /// (measured 2026-09-08: 200 kHz clean every time, 500 kHz
+        /// mostly, 1 MHz one boot in three broken, the probe's
+        /// default worse). Downloads run at this speed; resets always
+        /// at 200 kHz.
+        speed_khz: u32,
         /// A second image flashed to a peer core: (cargo package,
         /// J-Link device, load address). The nRF5340 network core
         /// lives behind its own debug AP at its own flash base.
@@ -187,6 +196,7 @@ const PLATFORMS: &[Platform] = &[
             chip: "nRF5340_xxAA",
             jlink_device: "NRF5340_XXAA_APP",
             load_addr: "0x0",
+            speed_khz: 0,
             peer: Some(("thingy53-net", "NRF5340_XXAA_NET", "0x01000000")),
         },
         console_baud: 0, // console is RTT, not a UART
@@ -203,6 +213,7 @@ const PLATFORMS: &[Platform] = &[
             jlink_device: "XMC4700-2048",
             // Uncached flash alias; the cached alias is not programmable.
             load_addr: "0x0C000000",
+            speed_khz: 0,
             peer: None,
         },
         console_baud: 115200,
@@ -218,6 +229,7 @@ const PLATFORMS: &[Platform] = &[
             chip: "LPC55S69JBD100",
             jlink_device: "LPC55S69_M33_0",
             load_addr: "0x00000000",
+            speed_khz: 0,
             peer: Some(("lpcxpresso55s69-core1", "LPC55S69_M33_1", "0x00050000")),
         },
         console_baud: 115200,
@@ -233,6 +245,7 @@ const PLATFORMS: &[Platform] = &[
             chip: "MCXN947",
             jlink_device: "MCXN947_M33_0",
             load_addr: "0x00000000",
+            speed_khz: 500,
             peer: None,
         },
         console_baud: 115200,
@@ -311,7 +324,7 @@ fn main() {
             match &p.run {
                 Run::Qemu { qemu, args, raw } => run_qemu(p, qemu, args, *raw, release),
                 Run::DiscoFlash => flash_disco(p, release),
-                Run::Probe { chip, jlink_device, load_addr, peer } => {
+                Run::Probe { chip, jlink_device, load_addr, peer, .. } => {
                     flash_probe(p, release, chip, jlink_device, load_addr, *peer)
                 }
                 Run::UBoot { load_addr, .. } => uboot_load(p, release, load_addr),
@@ -474,7 +487,7 @@ fn flash_probe(
             // No J-Link: probe-rs takes the ELF, whose addresses say
             // where it goes (the LPC's second core, behind CMSIS-DAP).
             eprintln!("J-Link unavailable for the peer image; trying probe-rs...");
-            let mut c = Command::new("probe-rs");
+            let mut c = probe_rs(p);
             c.args(["download", "--chip", chip, &net_elf]);
             if !matches!(c.status(), Ok(s) if s.success()) {
                 eprintln!("peer-core flash failed");
@@ -555,6 +568,18 @@ fn jlink_ensure_running(jlink_device: &str) -> bool {
 
 /// Like [`flash_probe`], but reports failure instead of exiting: the
 /// test matrix records an absent board as SKIP and moves on.
+/// A probe-rs command with the board's SWD clock, when it names one
+/// (`PROBE_RS_SPEED` is probe-rs's own environment knob).
+fn probe_rs(p: &Platform) -> Command {
+    let mut c = Command::new("probe-rs");
+    if let Run::Probe { speed_khz, .. } = p.run {
+        if speed_khz != 0 {
+            c.env("PROBE_RS_SPEED", speed_khz.to_string());
+        }
+    }
+    c
+}
+
 fn try_flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load_addr: &str) -> bool {
     let elf = elf_path(p, release);
     let bin = format!("{elf}.bin");
@@ -589,13 +614,29 @@ fn try_flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, 
         _ => eprintln!("J-Link flashing unavailable; trying probe-rs..."),
     }
 
-    let mut c = Command::new("probe-rs");
+    let mut c = probe_rs(p);
     c.args(["download", "--chip", chip, &elf]);
     match c.status() {
         Ok(s) if s.success() => {
-            let mut r = Command::new("probe-rs");
-            r.args(["reset", "--chip", chip]);
-            exec(&mut r);
+            // A reset that errors can leave the board booting silent
+            // (the MCXN947 at over-drive), and the next attempt goes
+            // through, so a failed reset is retried rather than
+            // reported.
+            for attempt in 1..=3 {
+                let mut r = probe_rs(p);
+                // Resets are the fragile step on a board that names a
+                // speed: 200 kHz was the one setting never seen to
+                // fail, and a reset is short whatever the clock.
+                if matches!(p.run, Run::Probe { speed_khz, .. } if speed_khz != 0) {
+                    r.env("PROBE_RS_SPEED", "200");
+                }
+                r.args(["reset", "--chip", chip]);
+                println!("+ probe-rs reset --chip {chip}");
+                if matches!(r.status(), Ok(s) if s.success()) {
+                    break;
+                }
+                eprintln!("probe-rs reset failed (attempt {attempt} of 3)");
+            }
         }
         _ => {
             eprintln!("no working flasher. Install SEGGER J-Link tools or probe-rs-tools.");

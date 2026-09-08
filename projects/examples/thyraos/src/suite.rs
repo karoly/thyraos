@@ -1317,12 +1317,12 @@ fn bounds() -> Bounds {
         // kernel alive. Unoptimised it measured 56 us and 10.4 us.
         // Fences ~3x the release figures.
         "lpcxpresso55s69" => Bounds { ctx_us: 30, irq_us: 5, jitter_us: 100, tick_permille: 20 },
-        // FRDM-MCXN947, M33 @48 MHz on FRO_HF, code in flash at one
-        // wait state, unoptimised (the board builds in debug): ctx
-        // 92 us (4452 cyc), irq latency 15 us, critical section
-        // 12 us, jitter 0, tick deviation 0 (2026-09-08, 72/72).
-        // Fences ~1.6x the measured figures.
-        "frdm-mcxn947" => Bounds { ctx_us: 150, irq_us: 25, jitter_us: 100, tick_permille: 20 },
+        // FRDM-MCXN947, M33 @150 MHz on PLL0, code in flash at three
+        // wait states, unoptimised (the board builds in debug): ctx
+        // 36 us (5560 cyc), irq latency 6 us, critical
+        // section 4 us, jitter 0, tick deviation 0 (2026-09-08,
+        // 72/72). At 48 MHz it was 92 us and 15 us. Fences ~1.6x.
+        "frdm-mcxn947" => Bounds { ctx_us: 58, irq_us: 11, jitter_us: 100, tick_permille: 20 },
         // Emulation: measurement-only fences.
         _ => Bounds { ctx_us: 20_000, irq_us: 20_000, jitter_us: 20_000, tick_permille: 500 },
     }

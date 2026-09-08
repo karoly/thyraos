@@ -97,7 +97,17 @@ from the EVK and point at LP_FLEXCOMM 2 with nothing on it.
 - Clock facts are measured where a measurement exists (the frequency
   meter, phase 1), and decoded from the selectors otherwise.
 
-## Phase 1: the clock tree, from 48 to 150 MHz
+## Phase 1: the clock tree, from 48 to 150 MHz (done 2026-09-08)
+
+Done and verified: the crystal starts (SOSC range 1, valid within the
+bounded wait), the SPC over-drive sequence, PLL0 at 150 MHz (`SCS` 5,
+`RWSC` 3), the meter against the crystal (150.6 MHz: FRO_HF is 48.2 MHz
+on this unit), the tick armed from the measurement, `cat /dev/clk`.
+Two traps found on the way, both in the README: the meter's sources
+need `CLOCK_CTRL` bits or the reference never ticks, and probe-rs at a
+fast SWD clock breaks downloads and resets once the core is at
+over-drive (500 kHz is the harness's setting). Bet settled: the SRAM
+voltage code 3 is acknowledged by `SRAMCTL.ACK`.
 
 **What**: the frequency meter against the crystal, then PLL0 at
 150 MHz through the SPC's over-drive voltage sequence.

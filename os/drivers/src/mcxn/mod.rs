@@ -20,6 +20,7 @@
 //! the pin interrupts, DMA and the rest of the part come later, each
 //! proven on the board first.
 
+pub mod freqme;
 pub mod gpio;
 pub mod lpuart;
 pub mod port;
