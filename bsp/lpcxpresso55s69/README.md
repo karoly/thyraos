@@ -102,7 +102,12 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   rather than setting. `adc0` calibrates (offset then gain, NXP's
   sequence) and reads VDDA as 3.298 V and the bandgap as 1.032 V at
   16 bits; `adc <n>` reads a channel (0 is P0.23). `temp0` reads the
-  die at 31 degrees through channel 26 and the revision 1B formula. probe-rs's separate `reset` step afterwards
+  die at 31 degrees through channel 26 and the revision 1B formula.
+- **DMA**: DMA0 with its 23-entry descriptor table in RAM on a 512-byte
+  boundary; `dmatest` copies 4 KiB of the image's flash into RAM on
+  channel 0 by software trigger in 125 us and the CPU finds every word
+  equal. The descriptors hold end addresses (the last item, not one
+  past it) and the count minus one, at most 1024 per descriptor. probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

@@ -106,6 +106,7 @@ pub const RTC: Periph = Periph { set: 0, bit: 1 << 23 };
 pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 11 };
 pub const PINT: Periph = Periph { set: 0, bit: 1 << 18 };
 pub const CRC: Periph = Periph { set: 0, bit: 1 << 21 };
+pub const DMA0: Periph = Periph { set: 0, bit: 1 << 20 };
 pub const ADC: Periph = Periph { set: 0, bit: 1 << 27 };
 pub const RNG: Periph = Periph { set: 2, bit: 1 << 13 };
 pub const HASH: Periph = Periph { set: 2, bit: 1 << 18 };

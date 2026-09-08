@@ -330,10 +330,15 @@ The analog comparator, PowerQuad and the PLU are noted (UM 39, 48, 37)
 and not planned; PowerQuad claims all of SRAM4 when enabled (UM 48.5),
 which the linker script must know if it is ever used.
 
-## Phase 7: DMA
+## Phase 7: DMA (memory to memory done 2026-09-08)
 
 The goal is `dmatest` (memory to memory) and then the console's
 transmit path through DMA, which is what makes a large `cat` cheap.
+
+What happened: `dma0` is in `/dev` and `dmatest` moves 4 KiB of flash
+into RAM on channel 0 and verifies it, 125 us for the move. The
+peripheral-paced path (the console's transmit through Flexcomm 0's
+request line 5) is not done; it joins when a consumer needs it.
 
 DMA0 sits at 0x4008_2000 behind AHBCLKCTRL0 bit 20 on IRQ 1 with 23
 channels; the

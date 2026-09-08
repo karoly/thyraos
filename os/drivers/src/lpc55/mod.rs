@@ -15,6 +15,7 @@
 pub mod adc;
 pub mod crc;
 pub mod ctimer;
+pub mod dma;
 pub mod freqme;
 pub mod gpio;
 pub mod hashcrypt;

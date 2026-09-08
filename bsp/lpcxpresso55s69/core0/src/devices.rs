@@ -4,7 +4,7 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::lpc55::{adc, crc, ctimer, freqme, gpio, hashcrypt, i2c, iocon, pint, rng, rtc, syscon, wwdt};
+use thyra_drivers::lpc55::{adc, crc, ctimer, dma, freqme, gpio, hashcrypt, i2c, iocon, pint, rng, rtc, syscon, wwdt};
 use thyra_hal::{I2cBus, OutputPin};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
@@ -600,6 +600,54 @@ static TEMP_DEVICE: dev::Device = dev::Device {
     status: Some(temp_status),
 };
 
+// ---- the DMA controller ----------------------------------------------------------
+
+/// The destination for `dmatest`: a fixed address the controller can
+/// reach, 4 KiB.
+static mut DMA_DST: [u32; 1024] = [0; 1024];
+
+fn dma_status() {
+    dma::init();
+    kprintln!(
+        "  DMA0, {} channels, {}",
+        dma::CHANNELS,
+        if dma::enabled() { "enabled" } else { "NOT enabled (clock or reset?)" }
+    );
+}
+
+static DMA_DEVICE: dev::Device = dev::Device {
+    name: "dma0",
+    class: dev::Class::Other("dma"),
+    info: "DMA0, 23 channels with a descriptor table in RAM (`dmatest` exercises it)",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(dma_status),
+};
+
+// A transfer either moves the right bytes or it does not, so this is a
+// test and keeps a verb. The source is the image's own flash, real data
+// at a known address that the CPU can read back to say whether the
+// controller agreed.
+thyra_cmd::command!("dmatest", "dmatest: copy flash to RAM with DMA0 and verify", |_| {
+    // SAFETY: the only user of this buffer, from one shell thread.
+    let dst = unsafe { &mut *core::ptr::addr_of_mut!(DMA_DST) };
+    // 4 KiB into the image rather than address zero, which Rust treats
+    // as null: still the image's own code.
+    let src = unsafe { core::slice::from_raw_parts(0x0000_1000 as *const u32, dst.len()) };
+    dst.fill(0);
+    let t0 = ctimer::micros();
+    let ok = dma::copy32(0, dst, src);
+    let us = ctimer::micros().wrapping_sub(t0);
+    if !ok {
+        return kprintln!("dmatest: the transfer did not complete");
+    }
+    match (0..dst.len()).find(|&i| dst[i] != src[i]) {
+        None => kprintln!("dmatest: {} bytes flash -> RAM in {us} us, every word matches: PASS", dst.len() * 4),
+        Some(i) => kprintln!("dmatest: word {i} is {:#010x}, expected {:#010x}: FAIL", dst[i], src[i]),
+    }
+});
+
 // ---- pin interrupts --------------------------------------------------------------
 
 // Whether an edge on a pad reaches a task is a test, so it keeps a
@@ -660,7 +708,7 @@ thyra_cmd::command!("pinttest", "pinttest: toggle an LED pad and count the edges
         if slept && woke { "PASS" } else { "FAIL" }
     );
     if !woke {
-        thyra_kernel::sched::kill(id);
+        let _ = thyra_kernel::sched::kill(id);
     }
     thyra_kernel::sched::join(id);
     WAITER.release();
@@ -690,6 +738,7 @@ pub(crate) fn register() {
         &HASH_DEVICE,
         &ADC_DEVICE,
         &TEMP_DEVICE,
+        &DMA_DEVICE,
     ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);
