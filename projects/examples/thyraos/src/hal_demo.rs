@@ -78,6 +78,13 @@ mod xmc_hw {
     use board_current as board;
     use thyra_drivers::xmc4::{ccu8, gpio};
 
+    /// A demo you cannot `ls /dev` from is a poor demo. Nothing here
+    /// calls the platform, so without this the linker leaves its
+    /// object (and with it `/dev`, `cat`, `mount` and the net
+    /// commands) out of the image; referencing one symbol keeps it.
+    #[used]
+    static _PLATFORM_ANCHOR: fn() = thyra_platform::anchor;
+
     /// LED1 breathing, the way a sleeping laptop does it, driven by
     /// CCU8 rather than by the CPU toggling a pin.
     ///
@@ -87,7 +94,11 @@ mod xmc_hw {
     /// output undoes the eye's response, which is roughly logarithmic:
     /// without that the LED spends most of the cycle looking equally
     /// bright and then drops off a cliff near zero.
-    #[task(prio = 2, stack = 4096, on = core(0))]
+    // 3 KiB against a measured high-water mark of 1204 bytes. This
+    // board's RAM is tight enough that the platform only fits in the
+    // demo image if the demo's own tasks are sized to what they use,
+    // and this one formats a line at startup on top of its loop.
+    #[task(prio = 2, stack = 3072, on = core(0))]
     pub fn breathe() {
         // Claimed even though the pin is handed to the timer a moment
         // later: the singleton is what stops something else deciding
@@ -201,7 +212,8 @@ mod xmc_hw {
         }
     }
 
-    #[task(prio = 2, stack = 8192, on = core(0))]
+    // 4 KiB against a measured 884; see `breathe`.
+    #[task(prio = 2, stack = 4096, on = core(0))]
     pub fn button() {
         let btn = board::take_button(0).unwrap();
         let mut other = board::take_led(1).unwrap();

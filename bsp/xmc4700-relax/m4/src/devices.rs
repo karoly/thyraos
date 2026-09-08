@@ -306,11 +306,14 @@ static CRC_DEVICE: dev::Device = dev::Device {
 
 /// LED1 is on CCU80 slice 2.
 const PWM_SLICE: usize = 2;
-static PWM_PERIOD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 fn pwm_status() {
     use thyra_drivers::xmc4::{ccu8, gpio, pins};
-    let period = PWM_PERIOD.load(core::sync::atomic::Ordering::Relaxed);
+    // From the slice itself, not from a note the `pwm` command left:
+    // the breathe demo drives the same slice without going through
+    // that command, and an entry that reported it idle while the LED
+    // was visibly pulsing would be the registry lying.
+    let period = ccu8::period(PWM_SLICE) as u32;
     if period == 0 {
         return kprintln!("  not running (`pwm <percent>` starts it on LED1)");
     }
@@ -406,7 +409,6 @@ thyra_cmd::command!("pwm", "pwm <0-100> | pwm raw <counts>: drive LED1 from CCU8
     if period == 0 {
         return kprintln!("pwm: cannot make 20 kHz from this clock");
     }
-    PWM_PERIOD.store(period as u32, core::sync::atomic::Ordering::Relaxed);
     let on = match raw {
         Some(counts) => counts.min(period as u32) as u16,
         None => (period as u32 * percent / 100) as u16,

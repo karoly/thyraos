@@ -31,10 +31,12 @@ const fn slice(n: usize) -> usize {
     CCU80 + 0x100 + n * 0x100
 }
 
+const S_TCST: usize = 0x08;
 const S_TCSET: usize = 0x0C;
 const S_TC: usize = 0x14;
 const S_PSL: usize = 0x18;
 const S_PSC: usize = 0x24;
+const S_PR: usize = 0x30;
 const S_PRS: usize = 0x34;
 const S_CR1S: usize = 0x3C;
 const S_CR2S: usize = 0x44;
@@ -159,4 +161,19 @@ pub fn duty(slice_n: usize, period: u16, on: u16) {
 /// The slice's live counter, for proving it runs.
 pub fn timer(slice_n: usize) -> u32 {
     reg(slice(slice_n) + S_TIMER) & 0xffff
+}
+
+/// Whether the slice's timer run bit is set, from the hardware rather
+/// than from whoever last thought they started it.
+pub fn running(slice_n: usize) -> bool {
+    reg(slice(slice_n) + S_TCST) & 1 != 0
+}
+
+/// The period the slice is actually counting to, in counts, or zero
+/// if it is not running. `PR` holds period minus one.
+pub fn period(slice_n: usize) -> u16 {
+    if !running(slice_n) {
+        return 0;
+    }
+    ((reg(slice(slice_n) + S_PR) & 0xffff) + 1) as u16
 }

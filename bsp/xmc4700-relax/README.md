@@ -287,6 +287,13 @@ changes.
       brightness steps from this clock. Both measure the carrier off
       the pad rather than quoting the frequency they asked for, because
       a period in counts says nothing about what an eye makes of it.
+    - **The demo image carries the platform too.** `--example
+      hal-demo` used to have no `/dev`, `ls`, `cat` or net commands on
+      this board, because nothing in it referenced the platform crate
+      and the linker left it out. It anchors one symbol now, and its
+      two tasks are sized to what they measurably use so that it still
+      fits: about 8 KiB of DSRAM1 is left for the main stack against
+      the shell image's 12.
     - **The demo app on this board is `breathe`** (`--example
       hal-demo`), which pulses LED1 the way a sleeping laptop does,
       from this same slice: smoothstep to flatten both ends of the
