@@ -110,7 +110,14 @@ mod xmc_hw {
         let period = ccu8::pwm_up(
             board::PWM_LED_SLICE as usize,
             if hz != 0 { hz } else { board::PERIPH_HZ },
-            1000, // well above the eye, so only the brightness is visible
+            // 20 kHz. A kilohertz is above flicker fusion for a light
+            // that stays still and is not enough for one that does not:
+            // short bright pulses smear into a dotted trail as the eye
+            // moves across them, and it reads as blinking at exactly
+            // the low duty end of this ramp. Reported from the board as
+            // flicker at 1 kHz; nothing at 20 kHz, and the period still
+            // leaves thousands of brightness steps.
+            20_000,
         );
         if period == 0 {
             kprintln!("[breathe] no PWM period fits this clock; LED1 left alone");
@@ -118,11 +125,26 @@ mod xmc_hw {
         }
         let pin = board::LED_NODES[0].pin.af(board::PWM_LED_AF as u8);
         gpio::Pin::from_ref(pin).set_mode(gpio::Mode::Alt(board::PWM_LED_AF as u8));
+        // Measured off the pad, not computed: the carrier is the one
+        // number here that has to be above what an eye can see, and a
+        // period in counts says nothing about that on its own.
+        ccu8::duty(board::PWM_LED_SLICE as usize, period, period / 2);
+        let probe = gpio::Pin::from_ref(board::LED_NODES[0].pin);
+        let (mut edges, mut last) = (0u32, probe.level());
+        let start = thyra_kernel::timer::ticks();
+        while thyra_kernel::timer::ticks().wrapping_sub(start) < 10 {
+            let now = probe.level();
+            if now != last {
+                edges += 1;
+                last = now;
+            }
+        }
         kprintln!(
-            "[breathe] {} pulsing from CCU80 slice {}, {} counts a period",
+            "[breathe] {} pulsing from CCU80 slice {}, {} counts a period, carrier {} Hz",
             board::LED_NAMES[0],
             board::PWM_LED_SLICE,
-            period
+            period,
+            edges * 10 / 2, // two edges a period, over 100 ms
         );
 
         // 100 steps each way at 20 ms is a four second cycle, which is

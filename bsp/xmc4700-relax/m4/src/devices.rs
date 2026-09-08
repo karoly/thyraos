@@ -382,8 +382,9 @@ thyra_cmd::command!("pwm", "pwm <0-100>: drive LED1 at that brightness from CCU8
     // seconds into the boot, and a zero clock makes every period come
     // out zero.
     let module_hz = crate::CPU_HZ.load(core::sync::atomic::Ordering::Relaxed);
-    // 1 kHz: far above the eye, far below anything the slice strains at.
-    let period = ccu8::pwm_up(PWM_SLICE, module_hz, 1000);
+    // 20 kHz: past the point where a moving eye can pick out the
+    // pulses, which a kilohertz is not (see the breathe demo).
+    let period = ccu8::pwm_up(PWM_SLICE, module_hz, 20_000);
     if period == 0 {
         return kprintln!("pwm: cannot make 1 kHz from this clock");
     }
@@ -391,7 +392,7 @@ thyra_cmd::command!("pwm", "pwm <0-100>: drive LED1 at that brightness from CCU8
     ccu8::duty(PWM_SLICE, period, (period as u32 * percent / 100) as u16);
     // The pin last, so the LED never shows an unconfigured slice.
     gpio::Pin::from_ref(pins::p5(9).af(3)).set_mode(gpio::Mode::Alt(3));
-    kprintln!("pwm: LED1 at {percent} % from CCU80 slice {PWM_SLICE}, 1 kHz, period {period}");
+    kprintln!("pwm: LED1 at {percent} % from CCU80 slice {PWM_SLICE}, 20 kHz, period {period}");
     // The bench image's `blinky` demo owns this LED as a GPIO and goes
     // on toggling it every 250 ms. Taking the pad to ALT3 makes those
     // writes land on a register nothing is driving from, so the timer
