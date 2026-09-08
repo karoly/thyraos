@@ -332,6 +332,12 @@ fn pwm_status() {
     let mut high = 0u32;
     let mut edges = 0u32;
     let mut samples = 0u32;
+    // The longest unbroken stretch of "off". At 20 kHz nothing can be
+    // dark for more than one period, 50 us, whatever the duty; an eye
+    // that sees blinking is seeing something darker for far longer,
+    // and averages and edge counts both hide that.
+    let mut low_run = 0u32;
+    let mut worst_low = 0u32;
     let mut last = pin.level();
     // Sampled across a known number of kernel ticks, so the edge count
     // is a frequency and not just a number. 10 ticks is 100 ms.
@@ -344,6 +350,10 @@ fn pwm_status() {
         }
         if now {
             high += 1;
+            low_run = 0;
+        } else {
+            low_run += 1;
+            worst_low = worst_low.max(low_run);
         }
         samples += 1;
     }
@@ -355,6 +365,11 @@ fn pwm_status() {
         "  pad measures {} % high at about {} Hz",
         high * 100 / samples,
         edges * 10 / 2
+    );
+    kprintln!(
+        "  longest dark stretch {} us (one period is {} us)",
+        worst_low as u64 * 100_000 / samples as u64,
+        if edges > 0 { 2_000_000 / (edges * 10) } else { 0 },
     );
 }
 
@@ -368,37 +383,38 @@ static PWM_DEVICE: dev::Device = dev::Device {
     status: Some(pwm_status),
 };
 
-thyra_cmd::command!("pwm", "pwm <0-100>: drive LED1 at that brightness from CCU80", |args| {
+thyra_cmd::command!("pwm", "pwm <0-100> | pwm raw <counts>: drive LED1 from CCU80", |args| {
     use thyra_drivers::xmc4::{ccu8, gpio, pins};
-    let Ok(percent) = args.trim().parse::<u32>() else {
-        return kprintln!("usage: pwm <0-100>   (state: cat /dev/pwm0)");
+    let args = args.trim();
+    // `raw <counts>` asks for an on-time in timer counts rather than
+    // per cent, which is how a single-count pulse gets looked at.
+    let raw = args.strip_prefix("raw ").and_then(|n| n.trim().parse::<u32>().ok());
+    let percent = match raw {
+        Some(_) => 0,
+        None => match args.parse::<u32>() {
+            Ok(p) if p <= 100 => p,
+            _ => return kprintln!("usage: pwm <0-100> | pwm raw <counts>   (state: cat /dev/pwm0)"),
+        },
     };
-    if percent > 100 {
-        return kprintln!("pwm: {percent} is not a percentage");
-    }
 
     // The clock the board actually configured, not `measure_cpu_hz`:
     // that reads 0 until the calibration task has finished a couple of
     // seconds into the boot, and a zero clock makes every period come
     // out zero.
     let module_hz = crate::CPU_HZ.load(core::sync::atomic::Ordering::Relaxed);
-    // 20 kHz: past the point where a moving eye can pick out the
-    // pulses, which a kilohertz is not (see the breathe demo).
     let period = ccu8::pwm_up(PWM_SLICE, module_hz, 20_000);
     if period == 0 {
-        return kprintln!("pwm: cannot make 1 kHz from this clock");
+        return kprintln!("pwm: cannot make 20 kHz from this clock");
     }
     PWM_PERIOD.store(period as u32, core::sync::atomic::Ordering::Relaxed);
-    ccu8::duty(PWM_SLICE, period, (period as u32 * percent / 100) as u16);
+    let on = match raw {
+        Some(counts) => counts.min(period as u32) as u16,
+        None => (period as u32 * percent / 100) as u16,
+    };
+    ccu8::duty(PWM_SLICE, period, on);
     // The pin last, so the LED never shows an unconfigured slice.
     gpio::Pin::from_ref(pins::p5(9).af(3)).set_mode(gpio::Mode::Alt(3));
-    kprintln!("pwm: LED1 at {percent} % from CCU80 slice {PWM_SLICE}, 20 kHz, period {period}");
-    // The bench image's `blinky` demo owns this LED as a GPIO and goes
-    // on toggling it every 250 ms. Taking the pad to ALT3 makes those
-    // writes land on a register nothing is driving from, so the timer
-    // wins, but the LED visibly stops blinking and that is worth
-    // saying rather than leaving as a surprise.
-    kprintln!("pwm: the blinky demo no longer reaches LED1; reset the board to give it back");
+    kprintln!("pwm: LED1 on for {on} of {period} counts from CCU80 slice {PWM_SLICE}, 20 kHz");
 });
 
 // ---- CAN ---------------------------------------------------------------------

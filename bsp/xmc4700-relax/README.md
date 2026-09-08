@@ -250,6 +250,30 @@ changes.
       owns can still be sampled, and that is the only check here that
       would catch a slice configured perfectly and routed to the wrong
       pin.
+    - **`SLEEPCR.CCUCR` must be set, or the CCU clock stops on every
+      WFI.** The third instance of the sleep-gating trap on this part,
+      after `SYSSEL` and `ETH0CR`, and the most deceptive. With the bit
+      clear, CCU4 and CCU8 freeze whenever the kernel idles, so a PWM
+      holds whatever level it had until the next interrupt: frozen high
+      is a full-brightness flash of up to a tick. It reads as an LED
+      that blinks brightly at low duty, at any carrier, even at a
+      static duty, and **no busy-polling measurement can see it**,
+      because measuring keeps the core awake and the clock running.
+      Every check taken off the pad said the PWM was perfect. What
+      finally split it was bit-banging the same 10 % from the CPU with
+      interrupts off, which was steady, against the CCU8, which was
+      not. `clocks.rs` sets the bit now. The CCU4 microsecond timebase
+      was gated the same way, so any `micros` interval spanning an idle
+      was short before this.
+    - **`CHC.OCS1` is an inversion selector**, not a channel selector:
+      clear connects channel 1's status bit to OUT0, set connects the
+      inverted one. **`STC.STM`** defaults to "period match *and* one
+      match"; a shadow transfer landing at one match can cut a pulse
+      mid-period, so `pwm_up` sets "only in period match", which is
+      what Infineon's own PWM app configures. The compare value is the
+      **off** time: 100 % is CR = 0 and 0 % is CR = PR + 1 (RM
+      24.2.14.1). One count is a pulse the pin must be able to make, so
+      the prescaler is chosen for that first and resolution second.
     - **A kilohertz carrier flickers visibly on an LED.** It is well
       above flicker fusion for a light that holds still and not enough
       for one that does not: short bright pulses smear into a dotted

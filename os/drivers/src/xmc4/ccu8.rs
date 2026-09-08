@@ -40,9 +40,27 @@ const S_CR1S: usize = 0x3C;
 const S_CR2S: usize = 0x44;
 const S_CHC: usize = 0x48;
 const S_TIMER: usize = 0x70;
+const S_STC: usize = 0x1B4;
 
-/// Output 0 driven by compare channel 1.
-const CHC_OCS1: u32 = 1 << 1;
+/// `STC.STM`: when a requested shadow transfer actually happens.
+///
+/// The reset value is 0, "period match **and** one match", and the
+/// second half of that is the problem: a transfer landing at one match
+/// happens in the middle of a period, so a compare value that changes
+/// while the timer is mid-pulse can cut that pulse short or stretch
+/// it. At a fixed duty nothing ever transfers and it cannot be seen;
+/// while a duty is being swept every update can glitch, which is how a
+/// smooth fade acquires visible jumps. 1 is "only in period match",
+/// which is what Infineon's own PWM app configures.
+const STC_ONLY_PERIOD_MATCH: u32 = 1 << 1;
+
+/// `CHC.OCS1` is an *inversion* selector, not a channel selector:
+/// clear connects channel 1's status bit to OUT0, set connects the
+/// inverted one. Setting it and then writing the complement of the
+/// duty is two wrongs that cancel in the average and leave the polarity
+/// of every edge backwards, which is how this driver first passed its
+/// own duty measurement.
+const CHC_NORMAL: u32 = 0;
 
 const PERIPH_CCU80: u32 = 1 << 7;
 
@@ -68,9 +86,30 @@ pub fn pwm_up(slice_n: usize, module_hz: u32, hz: u32) -> u16 {
     scu::enable(PERIPH_CCU80);
     set(SCU_CLKSET, CCUCEN);
 
-    // The slowest prescaler that still puts a whole period inside 16
-    // bits, so the duty resolution is as fine as the frequency allows.
+    // Resolution is chosen to match what the output can express, not
+    // to be as fine as the clock allows.
+    //
+    // Undivided, one count here is 7 ns. A pin and an LED cannot make
+    // a 7 ns pulse: measured on this board, an on-time of one count
+    // produces nothing at the pad at all and eight counts is already
+    // marginal. A fade that walks the duty up from zero therefore
+    // spends its darkest stretch asking for pulses that sometimes
+    // appear and sometimes do not, which is seen as the LED blinking
+    // exactly where it should be dimmest. Every register can be
+    // correct and it still happens, because the fault is in what is
+    // being asked for.
+    //
+    // So the prescaler is picked to make one count a pulse the output
+    // can actually produce, and the period follows from that. At
+    // 144 MHz and 20 kHz this gives about 450 counts a period: fewer
+    // brightness steps than the clock could offer, and every one of
+    // them real.
+    const MIN_COUNT_NS: u32 = 100;
     let mut psc = 0u32;
+    while psc < 15 && 1_000_000_000 / (module_hz >> psc).max(1) < MIN_COUNT_NS {
+        psc += 1;
+    }
+    // And still a whole period inside the 16-bit counter.
     while psc < 15 && (module_hz >> psc) / hz.max(1) > 0xffff {
         psc += 1;
     }
@@ -80,17 +119,21 @@ pub fn pwm_up(slice_n: usize, module_hz: u32, hz: u32) -> u16 {
     }
 
     set(GCTRL, 0);
-    // The slice out of idle and the module prescaler running: without
-    // the prescaler the slice gets no clock and its timer stays at 0.
-    set(GIDLC, (1 << slice_n) | (1 << 8) | (1 << 9));
     set(slice(slice_n) + S_TC, 0); // edge-aligned, counting up
     set(slice(slice_n) + S_PSL, 0); // passive level low
     set(slice(slice_n) + S_PSC, psc);
     set(slice(slice_n) + S_PRS, period - 1);
-    set(slice(slice_n) + S_CR1S, 0); // start fully passive
-    set(slice(slice_n) + S_CR2S, 0);
-    set(slice(slice_n) + S_CHC, CHC_OCS1);
+    set(slice(slice_n) + S_CR1S, period); // start fully passive
+    set(slice(slice_n) + S_CR2S, period);
+    set(slice(slice_n) + S_CHC, CHC_NORMAL);
+    set(slice(slice_n) + S_STC, STC_ONLY_PERIOD_MATCH);
     set(GCSS, 1 << (slice_n * 4)); // commit this slice's shadows
+    // Idle removed after the slice is configured and the prescaler
+    // started, which is the order the application note gives (AP32288,
+    // 1.10.1) and the order Infineon's own examples use. `SPRB` is bit
+    // 8 on both CCU4 and CCU8; the neighbouring bit this used to set
+    // as well is defined on neither.
+    set(GIDLC, (1 << slice_n) | (1 << 8));
     set(slice(slice_n) + S_TCSET, 1);
     period as u16
 }
@@ -102,12 +145,14 @@ pub fn pwm_up(slice_n: usize, module_hz: u32, hz: u32) -> u16 {
 /// pulse.
 pub fn duty(slice_n: usize, period: u16, on: u16) {
     let on = on.min(period);
-    // The output is passive below the compare value and active above
-    // it, so the compare value is the ON time directly. Measured off
-    // the pad rather than reasoned about: the other way round asked
-    // for 25 % and produced 74 %.
-    set(slice(slice_n) + S_CR1S, on as u32);
-    set(slice(slice_n) + S_CR2S, on as u32);
+    // Counting up from zero, channel 1's status bit is passive below
+    // the compare value and active above it, so the compare value is
+    // the OFF time and the output is active for the rest of the
+    // period. Channel 2 drives OUT2/OUT3, which nothing here uses, but
+    // it is kept in step so a board that routes them gets the same
+    // shape rather than a stale one.
+    set(slice(slice_n) + S_CR1S, (period - on) as u32);
+    set(slice(slice_n) + S_CR2S, (period - on) as u32);
     set(GCSS, 1 << (slice_n * 4));
 }
 

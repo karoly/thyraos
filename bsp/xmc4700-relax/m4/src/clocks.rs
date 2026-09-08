@@ -170,7 +170,18 @@ pub fn init() -> Option<u32> {
         // every frame dies in the RX FIFO while the MAC's own counters
         // (on the PHY-supplied RMII clock) keep counting. Found on
         // silicon by exactly that signature.
-        write_volatile(SLEEPCR as *mut u32, 1 | 1 << 18);
+        //
+        // CCUCR (bit 20) is the third instance of the same trap, and
+        // the most deceptive: with it clear the CCU4 and CCU8 clocks
+        // stop on every WFI, so a PWM freezes at whatever level it had
+        // until the next interrupt wakes the core. Frozen high is a
+        // full-brightness flash of up to a tick. It reads as an LED
+        // that blinks brightly at low duty, and no busy-polling
+        // measurement can ever see it, because measuring keeps the
+        // core awake and the clock running. Bit-banging the same PWM
+        // with interrupts off was steady, which is what finally
+        // pointed here.
+        write_volatile(SLEEPCR as *mut u32, 1 | 1 << 18 | 1 << 20);
 
         let c0 = read_volatile(PLLCON0 as *const u32);
         write_volatile(PLLCON0 as *mut u32, c0 & !OSCDISCDIS);

@@ -110,14 +110,25 @@ mod xmc_hw {
         let period = ccu8::pwm_up(
             board::PWM_LED_SLICE as usize,
             if hz != 0 { hz } else { board::PERIPH_HZ },
-            // 20 kHz. A kilohertz is above flicker fusion for a light
-            // that stays still and is not enough for one that does not:
-            // short bright pulses smear into a dotted trail as the eye
-            // moves across them, and it reads as blinking at exactly
-            // the low duty end of this ramp. Reported from the board as
-            // flicker at 1 kHz; nothing at 20 kHz, and the period still
-            // leaves thousands of brightness steps.
-            20_000,
+            // 2.5 kHz, which is a compromise between two limits that
+            // pull in opposite directions.
+            //
+            // One count has to be a pulse the pin can make, so the
+            // slice clock is held near 9 MHz (111 ns a count). A
+            // period then has f_slice / f_pwm counts, so a *higher*
+            // carrier buys fewer brightness steps: at 20 kHz there are
+            // only 450, the smallest non-zero duty is 0.22 %, and
+            // because perceived brightness goes roughly as the 1/2.2
+            // power of duty, that first step is already about 8 % of
+            // full brightness. The fade then sits at exactly zero for
+            // a quarter of a second and pops on, which is what reads
+            // as blinking at the dark end.
+            //
+            // At 2.5 kHz there are 3600 steps, the smallest is 0.028 %
+            // duty, and the first visible step is around 3 % of
+            // perceived brightness. Still far above flicker fusion for
+            // a light that holds still.
+            2_500,
         );
         if period == 0 {
             kprintln!("[breathe] no PWM period fits this clock; LED1 left alone");
@@ -147,24 +158,33 @@ mod xmc_hw {
             edges * 10 / 2, // two edges a period, over 100 ms
         );
 
-        // 100 steps each way at 20 ms is a four second cycle, which is
-        // about the rate a sleeping Mac breathes at.
-        const HALF: u32 = 100;
+        // 250 steps each way at 8 ms: still a four second cycle, but
+        // quantised four times as finely. A hundred steps is about one
+        // per cent of the perceptual range each, close enough to the
+        // eye's discrimination threshold to read as stepping rather
+        // than motion, and it was seen as jumps from the board.
+        const HALF: u32 = 250;
+        // In 1/65536 rather than per cent. At the dark end the duty is
+        // a handful of counts and the eye judges brightness by ratio,
+        // so 0 -> 7 -> 21 counts reads as three jumps rather than a
+        // fade: the arithmetic needs its resolution exactly where the
+        // numbers are smallest, which per-cent scaling does not have.
+        const ONE: u64 = 65_536;
         let mut step = 0u32;
         let mut rising = true;
-        let mut every = Periodic::every_ms(20);
+        let mut every = Periodic::every_ms(8);
         loop {
             every.wait();
-            // 0..1000 along this half of the cycle.
-            let x = step * 1000 / HALF;
-            // smoothstep: 3x^2 - 2x^3, still 0..1000.
-            let s = (3 * x * x / 1000).saturating_sub(2 * x * x / 1000 * x / 1000);
-            // and gamma, so the ramp looks even to the eye.
-            let level = s * s / 1000;
+            let x = step as u64 * ONE / HALF as u64; // 0..ONE
+            // smoothstep: 3x^2 - 2x^3, flat at both ends so the light
+            // does not visibly stop and turn around.
+            let s = (3 * x * x / ONE).saturating_sub(2 * x * x / ONE * x / ONE);
+            // and gamma, undoing the eye's roughly logarithmic response.
+            let level = s * s / ONE;
             ccu8::duty(
                 board::PWM_LED_SLICE as usize,
                 period,
-                (period as u32 * level / 1000) as u16,
+                (period as u64 * level / ONE) as u16,
             );
 
             if rising {
