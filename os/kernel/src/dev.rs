@@ -97,12 +97,25 @@ impl<D: BlockDevice + Send, E: BlockError> LazyBlock<D, E> {
     /// bring-up failure is classified by the driver's own error; an
     /// `Err` from `f` drops the handle, so the next call starts from a
     /// fresh bring-up (which is where a wedged host gets its reset).
-    pub fn with<R>(&self, f: impl FnOnce(&mut D) -> Result<R, BusError>) -> Result<R, BusError> {
+    ///
+    /// A handle that was up before and now times out is most likely a
+    /// medium that went away and came back (a card pulled and
+    /// reinserted answers nothing until it is identified again), so
+    /// that case gets one fresh bring-up and one more try before the
+    /// failure is reported. Seen on the LPC55S69: a reinserted card
+    /// read "not answering" once and worked on the next command.
+    pub fn with<R>(&self, mut f: impl FnMut(&mut D) -> Result<R, BusError>) -> Result<R, BusError> {
         let mut guard = self.dev.lock();
+        let was_up = guard.is_some();
         if guard.is_none() {
             *guard = Some((self.up)().map_err(thyra_hal::to_bus_error)?);
         }
-        let r = f(guard.as_mut().expect("just brought up"));
+        let mut r = f(guard.as_mut().expect("just brought up"));
+        if was_up && matches!(r, Err(BusError::Timeout)) {
+            *guard = None;
+            *guard = Some((self.up)().map_err(thyra_hal::to_bus_error)?);
+            r = f(guard.as_mut().expect("just brought up"));
+        }
         if r.is_err() {
             *guard = None;
         }
