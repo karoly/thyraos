@@ -117,7 +117,19 @@ vendor in the tree, the second ARMv8-M part after the Thingy:53.
   eight 12 MHz clocks fit inside one interrupt's latency and count as
   one. `/dev/flash0` probes for a JEDEC id at 12 MHz and reports that
   nothing answers, which is true of this board on its own; a NOR on
-  the header would make it a block and flash device like the XMC's. probe-rs's separate `reset` step afterwards
+  the header would make it a block and flash device like the XMC's.
+- **The microSD slot**: the SD/MMC host driven by the CPU through its
+  FIFO, the shared card layer on top. `cat /dev/sd0` identifies the
+  card in the slot (a 16 GB card, 31116288 blocks); `mount sd0` mounts
+  its exFAT volume and `ls`, `cat` and `fsum` read it. The trap was
+  the clock phase: at the 24 MHz data clock every block failed its
+  CRC while 12 MHz was clean, and the cure is the sample and drive
+  delays NXP's driver programs into SYSCON's SDIOCLKCTRL at every
+  speed (3 ns and 7.75 ns), which the manual's programming sequence
+  never mentions. The card clock is the 96 MHz FRO through SYSCON's
+  divider with the host's own divider bypassed, as 22.8.2.3 asks. The
+  device registry's ceiling went from 16 to 24 for this board's
+  seventeen entries. probe-rs's separate `reset` step afterwards
   reports `Dap(FaultResponse)` and can be ignored: the download's own
   reset has already restarted the board by then.
 - **Two things seen before the first image was even built**:

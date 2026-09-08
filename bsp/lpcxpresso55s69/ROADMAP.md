@@ -376,9 +376,14 @@ pass EOT. Which header the four pins reach on the board is not in the
 documents and is the first thing to read from the schematic. A flash
 board on that header is the bench device.
 
-## Phase 9: the SD card
+## Phase 9: the SD card (done 2026-09-08)
 
 The goal is `sdinfo`, `sdread` and a read-only FAT mount from the slot.
+
+What happened: `sd0` identifies the card and `mount sd0` mounts it
+(exFAT on the card that was in the slot), with the CPU moving the data
+through the FIFO; the internal DMA and the 4-bit bus are left for when
+throughput matters. The clock-phase trap is in the README.
 
 The SDIF sits at 0x4009_B000 behind AHBCLKCTRL2 bit 3 and takes its
 clock from SDIOCLKSEL and SDIOCLKDIV (un-halt), at most 50 MHz (UM

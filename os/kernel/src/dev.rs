@@ -192,7 +192,7 @@ pub struct Device {
 /// only storage registered; once every peripheral a board drives shows
 /// up in `/dev` (ADR 0003), a mid-range part fills that on its own. The
 /// cost of a spare slot is one pointer.
-const SLOTS: usize = 16;
+const SLOTS: usize = 24;
 static DEVICES: Mutex<[Option<&'static Device>; SLOTS]> = Mutex::new([None; SLOTS]);
 
 /// Register a device. False when the table is full or the name is

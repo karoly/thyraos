@@ -24,6 +24,7 @@ pub mod iocon;
 pub mod pint;
 pub mod rng;
 pub mod rtc;
+pub mod sdif;
 pub mod spi;
 pub mod syscon;
 pub mod usart;

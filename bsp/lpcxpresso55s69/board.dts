@@ -73,6 +73,20 @@
         thyra,pin-exports = "HS_SPI_SCK", "HS_SPI_MOSI", "HS_SPI_MISO", "HS_SPI_NCS";
     };
 
+    /* The microSD slot on the SD/MMC host, four data lines, with the
+     * slot's card-detect, power-enable and write-protect lines on the
+     * host's own functions (NXP's pin table for this board: function
+     * 2 throughout except write protect, function 5). Its NVIC line is
+     * SDIO_IRQn, 42. */
+    mmc@4009b000 {
+        compatible = "nxp,sdif";
+        reg = <0x4009b000 0x1000>;
+        clock-frequency = <96000000>;
+        pins = "P0.7.2", "P0.8.2", "P0.24.2", "P0.25.2", "P0.31.2", "P1.0.2", "P0.17.2", "P0.9.2", "P0.15.5";
+        thyra,export = "SD";
+        thyra,pin-exports = "SD_CLK", "SD_CMD", "SD_D0", "SD_D1", "SD_D2", "SD_D3", "SD_CD", "SD_POW", "SD_WP";
+    };
+
     /* The RGB LED's three dies are separate lines, driven low to
      * light (board.h: LOGIC_LED_ON is 0). Labelled by colour, as the
      * silkscreen does. */

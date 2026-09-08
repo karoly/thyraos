@@ -16,6 +16,9 @@ const HSLSPICLKSEL: usize = SYSCON + 0x2D0;
 const CTIMERCLKSEL0: usize = SYSCON + 0x26C;
 const WDTCLKDIV: usize = SYSCON + 0x38C;
 const ADCCLKSEL: usize = SYSCON + 0x2A4;
+const SDIOCLKSEL: usize = SYSCON + 0x2F8;
+const SDIOCLKCTRL: usize = SYSCON + 0x460;
+const SDIOCLKDIV: usize = SYSCON + 0x3BC;
 const ADCCLKDIV: usize = SYSCON + 0x394;
 const MAINCLKSELA: usize = SYSCON + 0x280;
 const MAINCLKSELB: usize = SYSCON + 0x284;
@@ -112,6 +115,7 @@ pub const ADC: Periph = Periph { set: 0, bit: 1 << 27 };
 pub const RNG: Periph = Periph { set: 2, bit: 1 << 13 };
 pub const HASH: Periph = Periph { set: 2, bit: 1 << 18 };
 pub const HS_LSPI: Periph = Periph { set: 2, bit: 1 << 28 };
+pub const SDIO: Periph = Periph { set: 2, bit: 1 << 3 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const ANALOG_CTRL: Periph = Periph { set: 2, bit: 1 << 27 };
 
@@ -182,6 +186,24 @@ pub fn wdt_clock_run() {
 pub fn adc_clock(div: u32) {
     set(ADCCLKSEL, 2);
     set(ADCCLKDIV, (div.clamp(1, 256) - 1) & 0xFF);
+}
+
+/// Clock the SD host from FRO 96 MHz through a divider of `div` (1 to
+/// 256): `SDIOCLKSEL` 3 is the FRO (UM11126 Table 90), and
+/// `SDIOCLKDIV` resets halted, so it is written un-halted.
+pub fn sdio_clock(div: u32) {
+    set(SDIOCLKSEL, 3);
+    set(SDIOCLKDIV, (div.clamp(1, 256) - 1) & 0xFF);
+}
+
+/// Delay the SD host's sample and drive clocks by `sample` and `drive`
+/// steps of 250 ps (`SDIOCLKCTRL`, UM11126 Table 120), with their
+/// enable bits; the phase shifter stays bypassed.
+pub fn sdio_clock_delays(sample: u32, drive: u32) {
+    set(
+        SDIOCLKCTRL,
+        (1 << 31) | ((sample & 0x1F) << 24) | (1 << 23) | ((drive & 0x1F) << 16),
+    );
 }
 
 /// The silicon revision from `DIEID.REV_ID`: 0 is revision 0A, 1 is

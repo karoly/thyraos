@@ -4,9 +4,10 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::lpc55::{adc, crc, ctimer, dma, freqme, gpio, hashcrypt, i2c, iocon, pint, rng, rtc, spi, syscon, wwdt};
+use thyra_drivers::lpc55::{adc, crc, ctimer, dma, freqme, gpio, hashcrypt, i2c, iocon, pint, rng, rtc, sdif, spi, syscon, wwdt};
+use thyra_drivers::sd::{CardError, SdCard};
 use thyra_drivers::spinor::{self, BlockNor, SpiNor};
-use thyra_hal::{I2cBus, NoDevice, OutputPin, SpiBus};
+use thyra_hal::{BlockDevice, I2cBus, NoDevice, OutputPin, SpiBus};
 use thyra_kernel::dev::LazyBlock;
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
@@ -754,6 +755,67 @@ static FLASH_DEVICE: dev::Device = dev::Device {
     status: Some(flash_status),
 };
 
+// ---- the microSD slot -------------------------------------------------------------
+
+type Card = SdCard<sdif::Sdif>;
+type CardErr = CardError<sdif::Error>;
+
+/// Pins onto the host, then the shared identification flow.
+fn sd_up() -> Result<Card, CardErr> {
+    for p in [
+        board::SD_CLK,
+        board::SD_CMD,
+        board::SD_D0,
+        board::SD_D1,
+        board::SD_D2,
+        board::SD_D3,
+        board::SD_CD,
+        board::SD_POW,
+        board::SD_WP,
+    ] {
+        iocon::function_pull(p.port, p.pin, p.af, iocon::Pull::Up);
+    }
+    if !sdif::card_present() {
+        // The host's own detect line: an empty slot is a timeout in
+        // the shared vocabulary, nothing completed.
+        return Err(CardError::Host(sdif::Error::Timeout));
+    }
+    SdCard::identify(sdif::Sdif::new())
+}
+
+static SD: LazyBlock<Card, CardErr> = LazyBlock::new(sd_up);
+
+fn sd_status() {
+    // The detect line needs its pin on the host's function first.
+    iocon::function_pull(board::SD_CD.port, board::SD_CD.pin, board::SD_CD.af, iocon::Pull::Up);
+    syscon::enable(syscon::SDIO);
+    if !sdif::card_present() {
+        return kprintln!("  no card in the slot (CDETECT high)");
+    }
+    kprintln!(
+        "  card present{}",
+        if sdif::write_protected() { ", write-protected" } else { "" }
+    );
+    let r = SD.with(|card| {
+        let blocks = card.blocks();
+        kprintln!("  identified: {blocks} blocks of 512 bytes, {} MiB", blocks as u64 / 2048);
+        Ok(())
+    });
+    if let Err(e) = r {
+        kprintln!("  identification failed: {e:?}");
+    }
+}
+
+static SD_DEVICE: dev::Device = dev::Device {
+    name: "sd0",
+    class: dev::Class::Block,
+    info: "microSD slot on the SD/MMC host, 1-bit, CPU-driven FIFO",
+    block: Some(&SD),
+    flash: None,
+    reserved: 0,
+    status: Some(sd_status),
+};
+
 // ---- pin interrupts --------------------------------------------------------------
 
 // Whether an edge on a pad reaches a task is a test, so it keeps a
@@ -847,6 +909,7 @@ pub(crate) fn register() {
         &DMA_DEVICE,
         &SPI_DEVICE,
         &FLASH_DEVICE,
+        &SD_DEVICE,
     ] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);
