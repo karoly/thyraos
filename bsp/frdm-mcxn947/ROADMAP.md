@@ -386,7 +386,22 @@ sheet; bet: it passes frames in its default state).
 **Verification**: internal loopback first (`FLEXCAN` has one), then a
 frame to a second CAN node on the header.
 
-## Phase 14: the second core
+## Phase 14: the second core (done 2026-09-09)
+
+Done and verified: core 1 boots its own kernel from the second flash
+block, released through `CPBOOT` and `CPUCTRL` with the LPC's
+sequence and polarity; its console comes through the SRAMX ring,
+`lscore` shows both cores answering the probe, `ps` both thread
+tables, `prime` runs on its worker over the mailbox doorbell (NVIC
+54), `connect` opens its shell, `core stop`/`core start` cycle it, and
+the suite stays 72/72 on core 0 with it alive (context switch 37 us,
+IRQ latency 6 us). Core 1 is soft-float without DSP, as NXP builds
+it. The RAM split is 224 KiB for core 0, 160 KiB for core 1 and RAMH
+left out: that block bus-faults on this unit (the README's RAMH
+trap), and core 1's stack on top of it reset the part on the first
+push. NXP's split at 0xC0000 is too small for an unoptimised peer.
+SEMA42 and the per-core SysTick selector were not needed: the tick
+runs from the processor clock on both cores.
 
 **What**: core 1 as the AMP peer, as the LPC does it.
 

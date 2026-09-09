@@ -37,6 +37,7 @@ members = [
     "bsp/lpcxpresso55s69/core0",
     "bsp/lpcxpresso55s69/core1",
     "bsp/frdm-mcxn947/core0",
+    "bsp/frdm-mcxn947/core1",
     "bsp/thingy53/app",
     "bsp/thingy53/net",
     "bsp/pico-pi-imx7/a7",

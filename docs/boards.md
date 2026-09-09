@@ -94,7 +94,9 @@ same host makes probe-rs's choice ambiguous.
 | flashing | probe-rs only (`--chip MCXN947`): the MCU-Link runs CMSIS-DAP firmware, which J-Link tools do not speak |
 | reset | flashing resets the target; `reboot` works too |
 
-`cargo xtask run mcxn` flashes and tails. As on the LPC, the J-Link
+`cargo xtask run mcxn` flashes both images and tails: core 1's ELF
+first (its addresses put it in the second flash block), then core 0's
+with `--reset`. As on the LPC, the J-Link
 step prints "unavailable" and falls through to probe-rs, which is run
 at 500 kHz SWD with `--reset` (its download leaves the core wherever
 the flash loader stopped otherwise) and no separate reset: a probe-rs
@@ -108,7 +110,9 @@ If an image hangs the bus at boot (the console silent from the first
 line and probe-rs reporting USB timeouts even after a replug), boot
 the ROM's ISP mode instead: unplug the USB cable, hold the ISP button
 (SW3), plug in, wait two seconds, release. The bus is then idle and
-probe-rs flashes as usual.
+probe-rs flashes as usual. A board stuck in a reboot loop still takes
+a download, but the peer image's download may fail first; flash core
+0 by hand then, and let the harness do both afterwards.
 
 ### PICO-PI-IMX7
 

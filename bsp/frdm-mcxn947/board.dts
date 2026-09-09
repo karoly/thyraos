@@ -96,20 +96,52 @@
 
     /* 2 MiB of flash in two 1 MiB blocks. The main SRAM at
      * 0x2000_0000 is 416 KiB (readable to 0x2006_8000 on silicon, a
-     * FAULT above it) of which NXP's core 0 image takes the first
-     * 312 KiB, leaving the top 104 KiB for core 1; the same split is
-     * kept here so a core 1 image can land later without moving
-     * core 0. Its first 32 KiB, RAMA, is the ECC block: usable only
+     * FAULT above it). Flash and RAM are split between the two
+     * kernels: core 0 owns the first flash block and the first 224 KiB
+     * of the main SRAM (its suite image needs 130, the shell 119),
+     * core 1 the second flash block and the 160 KiB above that, up to
+     * RAMH; NXP's own split (0x2004_E000, core 1 running from RAM)
+     * is too small for a kernel with the peer services, which is
+     * 520 KiB of flash unoptimised. RAMH, the last 32 KiB at
+     * 0x2006_0000, is left out: on this unit it bus-faults on both
+     * cores and on the debug port (MEASURED 2026-09-09; the same
+     * probe read it on 2026-09-08 before the ROM's ISP mode had been
+     * used, see the README), so no image may keep a stack there.
+     * RAMA, the first 32 KiB, is the ECC block: usable only
      * once the platform has switched its automatic clock gating off
      * (see the README; MEASURED, byte stores were lost before that).
-     * SRAMX at 0x0400_0000 is the 96 KiB code-bus block, with the
-     * same ECC and gating story, not used yet. */
+     * SRAMX at 0x0400_0000 is the 96 KiB code-bus block that both
+     * cores reach, with the same ECC and gating story; its first
+     * 32 KiB are the shared area for the cross-core rings. */
     memory-map {
         m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0x100000>; };
         m-flash1 { label = "FLASH1"; kind = "flash"; reg = <0x00100000 0x100000>; };
-        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x4E000>; speed = "system"; };
-        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x2004E000 0x1A000>; speed = "system"; };
+        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x38000>; speed = "system"; };
+        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20038000 0x28000>; speed = "system"; };
+        m-ramh   { label = "RAMH";   kind = "sram";  reg = <0x20060000 0x8000>; speed = "system"; };
         m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x18000>; speed = "code"; };
+    };
+
+    /* SRAMX, the cross-core communication area: the log ring core 1
+     * writes its console into, then the region handed to applications
+     * as BootInfo::shared_ipc. Both cores see it at the same address. */
+    shared-sram {
+        compatible = "thyra,region";
+        reg = <0x04000000 0x8000>;
+        thyra,export = "SHARED_SRAM";
+    };
+
+    /* Layout within SHARED_SRAM (offsets shared by both images), and
+     * where core 1's image lives: the second flash block with the
+     * vector table first, the address CPBOOT is pointed at. */
+    constants-usize {
+        CORE1_IMAGE_ADDR = <0x00100000>;
+        LOG_RING_OFF = <0x0000>;
+        APP_IPC_OFF = <0x1800>;
+        /* Within the app IPC region: the boot gate. Core 1's image
+         * holds in its startup until core 0 writes CORE_GATE_RUN here,
+         * so the primary core owns when (and whether) the peer runs. */
+        CORE_GATE_OFF = <0x100C>;
     };
 
     constants-u32 {
@@ -125,6 +157,8 @@
         /* LP_FLEXCOMM 4's NVIC line, from the header's
          * LP_FLEXCOMM4_IRQn. */
         CONSOLE_IRQ = <39>;
+        /* "RUN!"; any other value holds core 1 in its boot gate. */
+        CORE_GATE_RUN = <0x52554E21>;
         /* The first LED's pad, P0.10, is CTIMER0's match output 0 on
          * pin function 4 (NXP's ctimer example for this board), which
          * is how the LED gets hardware PWM; the microsecond timebase

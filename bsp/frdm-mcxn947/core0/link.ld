@@ -1,5 +1,6 @@
-/* MCXN947 core 0: the first 768 KiB of flash (NXP's own split, core 1's image following at 0xC0000) and
- * the first 312 KiB of the main SRAM; the rest is core 1's. */
+/* MCXN947 core 0: the first 1 MiB flash block (core 1's image is the
+ * second block) and the first 224 KiB of the main SRAM; see the board
+ * tree for the split. */
 ENTRY(reset)
 EXTERN(_reset_vector)
 EXTERN(_exception_vectors)
@@ -7,8 +8,8 @@ EXTERN(_irq_vectors)
 
 MEMORY
 {
-    FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 0xC0000
-    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x4E000
+    FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 0x100000
+    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x38000
 }
 
 __stack_top = ORIGIN(RAM) + LENGTH(RAM);

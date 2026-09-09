@@ -1,7 +1,7 @@
 # NXP FRDM-MCXN947 (MCXN947VDF)
 
-Dual Cortex-M33 with TrustZone, core 0 running ThyraOS; core 1 stays
-in reset for now. Fourth Cortex-M vendor family in the tree and the
+Dual Cortex-M33 with TrustZone, a kernel on each core: core 0 is the
+console core and core 1 its peer. Fourth Cortex-M vendor family in the tree and the
 third ARMv8-M part, after the Thingy:53 and the LPCXpresso55S69, whose
 port this one follows closely: the MCX N is an LPC55 that went to a
 Kinetis school (LPC-style SYSCON gates and Flexcomm clock muxes, but
@@ -149,11 +149,41 @@ an LPUART inside each LP_FLEXCOMM).
   peripherals in their ROM state and a HardFault marked active, which
   looks exactly like an early boot crash. The harness passes
   `--reset` and issues no separate reset on this board.
-- **Memory**: flash 0 to 0xC0000 for core 0 (NXP's split; core 1's
-  image would follow at 0xC0000, and the second 1 MiB block is
-  untouched), the first 312 KiB of the 416 KiB main SRAM, the rest
-  left for core 1. The board builds in debug like the other single
-  kernel boards.
+- **Two kernels** (phase 14): `bsp/frdm-mcxn947/core0` is the console
+  core and `core1` its peer, the LPC55S69's pattern register for
+  register: core 0 prepares the shared area in SRAMX (the log ring,
+  the boot gate, the published clock), points `CPBOOT` at core 1's
+  image and releases it through `CPUCTRL` (bit 3 set is the clock on,
+  bit 5 set is the reset held, the 0xC0C4 key and bit 15 in every
+  write, as NXP's multicore manager does it; the ROM hands over with
+  0x28); core 1 writes its console into the ring, core 0's log pump
+  forwards it, and the mailbox is the doorbell each way (`MBOXIRQ[1]`
+  rings core 1, `MBOXIRQ[0]` rings core 0, NVIC line 54 on both).
+  `lscore` shows both cores answering, `ps` both thread tables,
+  `prime` runs on core 1's worker, `connect` opens core 1's shell, and
+  `core [start|stop|restart]` owns its lifecycle (MEASURED, all of
+  them). Core 1 is built soft-float without the DSP extension, as NXP
+  builds it. Its image lives in the **second 1 MiB flash block**,
+  where probe-rs puts it from the ELF before core 0's image goes in:
+  unoptimised it is 520 KiB, twice what NXP's split at 0xC0000 leaves,
+  and this board builds in debug like the single-kernel ones.
+- **The RAMH trap**: the main SRAM's last block, RAMH at 0x2006_0000
+  (32 KiB), **bus-faults on this unit**: on core 0, on core 1 (whose
+  first push onto a stack at 0x2006_8000 reset the whole part, CMC
+  `SSRS` bit 16, "CPU1 system reset", a reboot loop that looked like a
+  broken release sequence for an hour) and on the debug port, in the
+  ROM's hand-over state before any clock or regulator code runs
+  (MEASURED 2026-09-09). The same probe read the block on 2026-09-08,
+  before the ROM's ISP mode had been used on the board; the block
+  clocks (`AHBCLKCTRL0` bits 2 to 8), the gating overrides, the ECC
+  control, the CMC's SRAM disable and retention, the SPC's SRAM
+  voltage and the AHBSC rules all read as for the working blocks. Bet:
+  the ISP ROM leaves the block locked until a power cycle. Until that
+  is known, no image keeps anything there: core 0 has the first
+  224 KiB of SRAM (its suite image needs 130), core 1 the 160 KiB
+  above that, and the tree lists RAMH as its own region. A release
+  sequence that "does nothing" is diagnosed the way it was found: a
+  spin loop poked into RAM, `CPBOOT` at it, then a push added.
 - **Board devices**: the RGB LED's three dies (RED P0.10, GREEN P0.27,
   BLUE P1.2, active low) through `led`, the two user buttons (SW2
   P0.23, SW3 P0.6, active low, on-chip pull-ups) through `button`.
@@ -170,12 +200,17 @@ an LPUART inside each LP_FLEXCOMM).
   breathing task; the microsecond timebase therefore lives on
   CTIMER1. `cargo xtask run mcxn --example hal-demo` breathes the red
   LED and toggles the green one on each press of SW2.
-- **Suite**: 72/72 (`cargo xtask test mcxn`), unoptimised at 150 MHz:
-  context switch 36 us (5560 cycles), IRQ latency 6 us (worst 965 cycles), critical section 4 us, loaded jitter 0 us, tick deviation 0 permille, measured 2026-09-08. At 48 MHz on FRO_HF it was context switch 92 us
-  (4452 cycles), IRQ latency 15 us, critical section 12 us.
+- **Suite**: 72/72 (`cargo xtask test mcxn`), unoptimised at 150 MHz
+  with core 1 alive: context switch 37 us (5721 cycles), IRQ latency
+  6 us (worst 975 cycles), critical section 5 us, loaded jitter 2 us,
+  tick deviation 0 permille, measured 2026-09-09. Single-kernel on
+  2026-09-08 it was 36 us, 6 us, 4 us and 0 us; at 48 MHz on FRO_HF
+  context switch 92 us (4452 cycles), IRQ latency 15 us, critical
+  section 12 us.
 - **NVIC**: 160 lines (ICTR 4), the arch table covers 150; the console
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
 Next, per `ROADMAP.md`: LPI2C and LPSPI on the headers, the analogue
-blocks behind a wire, and on through the part, each proven here first.
+blocks behind a wire, the internal flash, low power, and on through
+the part, each proven here first.

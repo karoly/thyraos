@@ -246,7 +246,7 @@ const PLATFORMS: &[Platform] = &[
             jlink_device: "MCXN947_M33_0",
             load_addr: "0x00000000",
             speed_khz: 500,
-            peer: None,
+            peer: Some(("frdm-mcxn947-core1", "MCXN947_M33_1", "0x00100000")),
         },
         console_baud: 115200,
         soft_reboot: true,

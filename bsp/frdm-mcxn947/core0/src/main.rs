@@ -14,6 +14,7 @@
 #![no_main]
 
 mod devices;
+mod peer;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -56,6 +57,11 @@ fn lpuart_rx_irq() {
 
 fn platform_tasks() {
     devices::register();
+    // The shared area first, so the pump never reads whatever the ring's
+    // RAM held before; then the pump; then core 1 is released into it.
+    peer::shared_init(CPU_HZ.load(Ordering::Relaxed));
+    peer::LOG_PUMP.spawn("log-pump", 3, peer::log_pump).unwrap();
+    peer::start();
 }
 
 /// The core clock as the frequency meter sees it against the crystal.
@@ -109,6 +115,7 @@ fn irq_init() {
     // SAFETY: console UART is initialized by now.
     unsafe { (*core::ptr::addr_of_mut!(UART)).enable_rx_interrupt() };
     thyra_kernel::irq::register(board::CONSOLE_IRQ as usize, lpuart_rx_irq);
+    thyra_kernel::irq::register(peer::MAILBOX_IRQ, peer::doorbell_irq);
 }
 
 #[cfg(feature = "examples")]
@@ -130,6 +137,7 @@ extern "C" fn kmain() -> ! {
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
     let gating_before = syscon::sram_gating_off();
+    let sram_gates_were_off = syscon::sram_clocks_on();
     thyra_kernel::kprintln!("boot: sram gating off, cpu init");
     thyra_arch_armv7em::init_cpu(0x0000_0000);
     // The clock the ROM handed over on, decoded from its own selectors
@@ -151,7 +159,7 @@ extern "C" fn kmain() -> ! {
     }
     let (gating, ecc) = syscon::sram_config();
     thyra_kernel::kprintln!(
-        "sram: ECC_ENABLE_CTRL {ecc:#x}, AUTOCLKGATEOVERRIDEC {gating_before:#010x} at hand-over, now {gating:#010x} (RAMA and RAMX gating off)"
+        "sram: ECC_ENABLE_CTRL {ecc:#x}, AUTOCLKGATEOVERRIDEC {gating_before:#010x} at hand-over, now {gating:#010x} (RAMA and RAMX gating off); block clocks off at hand-over {sram_gates_were_off:#05x}, now all on"
     );
     thyra_kernel::main(&BootInfo {
         arch: "armv8m",
@@ -168,9 +176,9 @@ extern "C" fn kmain() -> ! {
         memories: &board::MEMORIES,
         core_id: 0,
         cluster_id: 0,
-        shared_ipc: 0,
+        shared_ipc: peer::SHARED_IPC,
         irq_register: thyra_arch_armv7em::irq_register,
-        ipc_notify: None,
+        ipc_notify: Some(peer::ring_core1),
         app_tasks: spawn_all,
         platform_tasks,
         cores: 1,

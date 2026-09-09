@@ -19,6 +19,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 const SYSCON: usize = 0x4000_0000;
 /// AHBCLKCTRLSET[n] and PRESETCTRLCLR[n]: 4 bytes apart per set.
+const AHBCLKCTRL0: usize = SYSCON + 0x200;
 const AHBCLKCTRLSET: usize = SYSCON + 0x220;
 const PRESETCTRLCLR: usize = SYSCON + 0x140;
 /// FCCLKSEL[10] and FLEXCOMMCLKDIV[10], one word per LP_FLEXCOMM.
@@ -202,6 +203,7 @@ pub const WWDT0: Periph = Periph { set: 0, bit: 1 << 28 };
 pub const CRC: Periph = Periph { set: 0, bit: 1 << 27 };
 pub const DMA0: Periph = Periph { set: 0, bit: 1 << 26 };
 pub const FLEXSPI: Periph = Periph { set: 0, bit: 1 << 11 };
+pub const MAILBOX: Periph = Periph { set: 0, bit: 1 << 31 };
 pub const PORT2: Periph = Periph { set: 0, bit: 1 << 15 };
 pub const PORT3: Periph = Periph { set: 0, bit: 1 << 16 };
 pub const PORT4: Periph = Periph { set: 0, bit: 1 << 17 };
@@ -541,6 +543,19 @@ pub fn sram_gating_off() -> u32 {
     let before = reg(AUTOCLKGATEOVERRIDEC);
     set(AUTOCLKGATEOVERRIDEC, before | AUTOCLKGATEOVERRIDEC_RAMA | AUTOCLKGATEOVERRIDEC_RAMX);
     before
+}
+
+/// `AHBCLKCTRL0` bits 2 to 8 clock the main SRAM blocks RAMB to RAMH
+/// (NXP's `kCLOCK_Sram1` to `kCLOCK_Sram7`; RAMA has no gate). The ROM
+/// hands over with all seven on (MEASURED; they were the first suspect
+/// when RAMH bus-faulted, see the board README's RAMH trap, and they
+/// were innocent). Kept as a guard so a block is never found off by a
+/// later boot path; returns the gates that were off.
+pub fn sram_clocks_on() -> u32 {
+    const SRAM_GATES: u32 = 0x7F << 2;
+    let before = reg(AHBCLKCTRL0);
+    set(AHBCLKCTRLSET, SRAM_GATES);
+    !before & SRAM_GATES
 }
 
 /// `(AUTOCLKGATEOVERRIDEC, ECC_ENABLE_CTRL)` as they stand.
