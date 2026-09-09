@@ -4,7 +4,7 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::mcxn::{ctimer, freqme, gpio, gpioirq, port, rtc, syscon, wwdt};
+use thyra_drivers::mcxn::{ctimer, freqme, gpio, gpioirq, i3c, port, rtc, syscon, wwdt};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -324,13 +324,71 @@ thyra_cmd::command!("edgetest", "edgetest: count the PWM pad's edges through the
     kprintln!("edgetest: and a wait on the slot returned on the next edge");
 });
 
+// ---- the sensor bus and the temperature sensor on it ----------------------
+
+/// I3C1 as the sensor bus, in I2C mode, 400 kHz from FRO_HF over two.
+fn sensor_bus() -> i3c::I3c {
+    let index = (board::TEMP_I3C.base - 0x4002_1000) / 0x1000;
+    port::function_pull(board::TEMP_SCL.port, board::TEMP_SCL.pin, board::TEMP_SCL.af, port::Pull::Up);
+    port::function_pull(board::TEMP_SDA.port, board::TEMP_SDA.pin, board::TEMP_SDA.af, port::Pull::Up);
+    port::function(board::TEMP_PUR.port, board::TEMP_PUR.pin, board::TEMP_PUR.af);
+    i3c::I3c::new(index, 2, 400_000)
+}
+
+/// The P3T1755's I2C address on this board and its temperature
+/// register: 12 bits left-aligned in two bytes, 0.0625 C per count,
+/// two's complement (NXP's `fsl_p3t1755.c`).
+const P3T1755_ADDR: u8 = 0x48;
+const P3T1755_TEMP: u8 = 0x00;
+
+fn temp_status() {
+    let bus = sensor_bus();
+    let mut raw = [0u8; 2];
+    match bus.i2c_write_read(P3T1755_ADDR, &[P3T1755_TEMP], &mut raw) {
+        Ok(()) => {
+            let counts = ((((raw[0] as u16) << 8) | raw[1] as u16) as i16) >> 4;
+            let milli = counts as i32 * 625 / 10;
+            kprintln!(
+                "  P3T1755 at 0x{P3T1755_ADDR:02x}: {}.{:03} C (raw {:#04x} {:#04x})",
+                milli / 1000,
+                (milli % 1000).unsigned_abs(),
+                raw[0],
+                raw[1]
+            );
+        }
+        Err(e) => kprintln!("  P3T1755 at 0x{P3T1755_ADDR:02x}: no reading ({e:?})"),
+    }
+}
+
+static TEMP_DEVICE: dev::Device = dev::Device {
+    name: "temp",
+    class: dev::Class::Other("sensor"),
+    info: "P3T1755 temperature sensor on I3C1 (I2C mode, P1.17/P1.16)",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(temp_status),
+};
+
+thyra_cmd::command!("i3cscan", "i3cscan: probe every I2C address on the sensor bus", |_| {
+    let bus = sensor_bus();
+    let mut found = 0;
+    for addr in 0x08u8..0x78 {
+        if bus.i2c_probe(addr) {
+            kprintln!("  0x{addr:02x} answers");
+            found += 1;
+        }
+    }
+    kprintln!("i3cscan: {found} device(s) on I3C1 in I2C mode");
+});
+
 pub fn register() {
     // Latch why the part came up before anything else can reset it.
     let _ = wwdt::last_reset();
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE, &TEMP_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }

@@ -30,6 +30,11 @@ const AHBCLKDIV: usize = SYSCON + 0x380;
 const CTIMERCLKSEL: usize = SYSCON + 0x26C;
 const CTIMERCLKDIV: usize = SYSCON + 0x3D0;
 const WDT0CLKDIV: usize = SYSCON + 0x38C;
+/// `I3C0FCLKSEL` at 0x530 with `I3C0FCLKDIV` at 0x540, `I3C1FCLKSEL` at
+/// 0xB30 with `I3C1FCLKDIV` at 0xB40 (header). Selector 3 is FRO_HF.
+const I3C_FCLKSEL: [usize; 2] = [SYSCON + 0x530, SYSCON + 0xB30];
+const I3C_FCLKDIV: [usize; 2] = [SYSCON + 0x540, SYSCON + 0xB40];
+const I3C_FCLK_FRO_HF: u32 = 3;
 /// `CLOCK_CTRL`: which source clocks are routed to the frequency
 /// meter (and USB host, LPTMR): bit 1 `CLKIN_ENA_FM_USBH_LPT`, bit 3
 /// `FRO12MHZ_ENA`, bit 4 `FRO_HF_ENA`, bit 5 `CLKIN_ENA` (header).
@@ -184,6 +189,11 @@ pub const GPIO1: Periph = Periph { set: 0, bit: 1 << 20 };
 pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 12 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const WWDT0: Periph = Periph { set: 0, bit: 1 << 28 };
+
+/// I3C `index`'s gate and reset: `AHBCLKCTRL3` bits 0 and 1 (header).
+pub const fn i3c(index: usize) -> Periph {
+    Periph { set: 3, bit: 1 << index }
+}
 pub const RTC: Periph = Periph { set: 1, bit: 1 << 6 };
 
 /// LP_FLEXCOMM `index`'s gate and reset: `AHBCLKCTRL1` bits 11 to 20
@@ -554,4 +564,11 @@ pub fn wdt_clock_run() {
     set(CLOCK_CTRL, reg(CLOCK_CTRL) | CLOCK_CTRL_FRO1MHZ_CLK_ENA | CLOCK_CTRL_FRO1MHZ_ENA);
     set(WDT0CLKDIV, CLKDIV_RESET | CLKDIV_HALT);
     set(WDT0CLKDIV, 0);
+}
+
+/// Feed I3C `index` from FRO_HF through `div`.
+pub fn i3c_clock(index: usize, div: u32) {
+    set(I3C_FCLKDIV[index], CLKDIV_RESET | CLKDIV_HALT);
+    set(I3C_FCLKSEL[index], I3C_FCLK_FRO_HF);
+    set(I3C_FCLKDIV[index], div.max(1) - 1);
 }

@@ -97,6 +97,20 @@ an LPUART inside each LP_FLEXCOMM).
   again. **Recovery**: unplug the USB, hold ISP (SW3), plug in, wait
   two seconds, release; the ROM sits in ISP mode with an idle bus and
   probe-rs can flash over SWD again.
+- **The temperature sensor** (phase 5): the P3T1755 hangs on I3C1
+  (SCL P1.17, SDA P1.16, the block's pull-up line P1.11, all function
+  10) and answers I2C address 0x48 before any dynamic address is
+  handed out, so `/dev/temp` reads it through the I3C controller's
+  legacy I2C mode at 400 kHz, FRO_HF over two as the functional clock
+  and NXP's baud arithmetic repeated integer for integer: 26.5 C at
+  the bench, moving with a finger on the part (MEASURED). `i3cscan`
+  finds it alone on the bus. I3C SDR and dynamic addressing wait for
+  a second device.
+- **`probe-rs download` does not restart the core**: without
+  `--reset` the chip sits wherever the flash loader stopped, with the
+  peripherals in their ROM state and a HardFault marked active, which
+  looks exactly like an early boot crash. The harness passes
+  `--reset` and issues no separate reset on this board.
 - **Memory**: flash 0 to 0xC0000 for core 0 (NXP's split; core 1's
   image would follow at 0xC0000, and the second 1 MiB block is
   untouched), the first 312 KiB of the 416 KiB main SRAM, the rest
@@ -125,6 +139,5 @@ an LPUART inside each LP_FLEXCOMM).
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
-Next, per `ROADMAP.md`: the I3C temperature sensor, LPI2C and LPSPI
-on the headers, the small blocks, and on through the part, each
-proven here first.
+Next, per `ROADMAP.md`: LPI2C and LPSPI on the headers, the small
+blocks, DMA, and on through the part, each proven here first.

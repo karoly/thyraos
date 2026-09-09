@@ -61,3 +61,15 @@ pub fn gpio(port: u8, pin: u8, pull: Pull) {
     };
     unsafe { write_volatile(word(port, pin), pull | PCR_IBE) }
 }
+
+/// Alternate function `func` with a pull, which is what the I3C pins
+/// want (NXP's pin table for the sensor bus: function 10, pull-up).
+pub fn function_pull(port: u8, pin: u8, func: u8, pull: Pull) {
+    clock(port);
+    let pull = match pull {
+        Pull::None => 0,
+        Pull::Down => PCR_PE,
+        Pull::Up => PCR_PE | PCR_PS_UP,
+    };
+    unsafe { write_volatile(word(port, pin), ((func as u32 & 0xF) << PCR_MUX_SHIFT) | pull | PCR_IBE) }
+}

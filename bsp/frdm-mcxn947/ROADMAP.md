@@ -205,7 +205,12 @@ Trap to carry from the XMC: check whether any clock gate freezes the
 timer during WFI (the MCX N's `CMC0` at 0x4004_8000 owns
 the sleep modes, header).
 
-## Phase 5: I3C and the temperature sensor
+## Phase 5: I3C and the temperature sensor (done 2026-09-09, I2C mode)
+
+Done and verified: `/dev/temp` reads the P3T1755 at 0x48 through the
+I3C1 controller in legacy I2C mode (26.5 C, 0.0625 C per count),
+`i3cscan` walks the bus. I3C SDR, `SETDASA` and in-band interrupts are
+not done: nothing on the board needs them yet.
 
 **What**: the P3T1755 read over I3C1 in I2C mode first, then I3C SDR.
 

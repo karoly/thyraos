@@ -122,11 +122,16 @@ extern "C" fn kmain() -> ! {
     // RAMX lose byte writes while the ROM's clock gating and ECC are
     // both on (see `syscon::sram_gating_off`). The startup code's
     // .data and .bss loops are word stores and are safe before this.
-    let gating_before = syscon::sram_gating_off();
-    thyra_arch_armv7em::init_cpu(0x0000_0000);
+    // The console first of all, so that anything that faults in the
+    // steps below reports itself instead of parking in silence; it
+    // touches only word-sized state in RAM and the UART, which are
+    // safe before the SRAM gating is dealt with.
     console_init();
     thyra_kernel::console::register(putc);
     thyra_kernel::banner();
+    let gating_before = syscon::sram_gating_off();
+    thyra_kernel::kprintln!("boot: sram gating off, cpu init");
+    thyra_arch_armv7em::init_cpu(0x0000_0000);
     // The clock the ROM handed over on, decoded from its own selectors
     // rather than assumed, and then raised: the tick is armed from
     // what the selectors say afterwards.

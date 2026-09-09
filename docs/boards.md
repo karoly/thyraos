@@ -95,10 +95,12 @@ same host makes probe-rs's choice ambiguous.
 | reset | flashing resets the target; `reboot` works too |
 
 `cargo xtask run mcxn` flashes and tails. As on the LPC, the J-Link
-step prints "unavailable" and falls through to probe-rs. probe-rs's
-`reset` afterwards sometimes fails with an access-port FAULT while the
-kernel is running; the board restarts regardless, and a second
-`probe-rs reset --chip MCXN947` goes through. Unplug the LPCXpresso
+step prints "unavailable" and falls through to probe-rs, which is run
+at 500 kHz SWD with `--reset` (its download leaves the core wherever
+the flash loader stopped otherwise) and no separate reset: a probe-rs
+`reset` that errors on this board wedges the MCU-Link until a USB
+replug. By hand, `probe-rs download --reset --chip MCXN947 --speed 500
+<elf>` and `probe-rs reset --chip MCXN947 --speed 200`. Unplug the LPCXpresso
 before using this board: both present a CMSIS-DAP probe and a
 `cu.usbmodem` console, and the harness cannot tell them apart.
 

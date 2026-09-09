@@ -46,6 +46,21 @@
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
     };
 
+    /* I3C1 with the P3T1755 temperature sensor on it, SCL P1.17 and
+     * SDA P1.16 on function 10 with the on-chip pull-ups, and the
+     * block's pull-up control line P1.11 on the same function (NXP's
+     * i3c example for this board). The sensor answers I2C address
+     * 0x48 (the example's SENSOR_SLAVE_ADDR) before any dynamic
+     * address is assigned. Its NVIC line is I3C1_IRQn, 96. */
+    i3c@40022000 {
+        compatible = "nxp,i3c";
+        reg = <0x40022000 0x1000>;
+        clock-frequency = <24000000>;
+        pins = "P1.17.10", "P1.16.10", "P1.11.10";
+        thyra,export = "TEMP_I3C";
+        thyra,pin-exports = "TEMP_SCL", "TEMP_SDA", "TEMP_PUR";
+    };
+
     /* The RGB LED's three dies are separate lines, driven low to
      * light (board.h: LOGIC_LED_ON is 0; BOARD_LED_RED_GPIO_PIN 10 on
      * GPIO0, GREEN 27 on GPIO0, BLUE 2 on GPIO1). Labelled by colour,

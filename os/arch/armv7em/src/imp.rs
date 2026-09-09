@@ -267,18 +267,32 @@ unsafe extern "C" fn reset() -> ! {
         fn kmain() -> !;
     }
 
-    // Zero .bss.
+    // Word stores, byte stores only for an unaligned tail. A byte
+    // store into ECC RAM is a read-modify-write inside the memory
+    // controller, and the MCXN947's ECC block was seen losing such
+    // stores while its clock gating is still on, which nothing has
+    // switched off at this point; word stores are also four times
+    // fewer bus cycles. Every linker script aligns both sections to
+    // 4, so the tails are empty in practice.
     let mut b = addr_of_mut!(__bss_start);
     let bss_end = addr_of_mut!(__bss_end);
+    while (b as usize) + 4 <= bss_end as usize {
+        write_volatile(b as *mut u32, 0);
+        b = b.add(4);
+    }
     while b < bss_end {
         write_volatile(b, 0);
         b = b.add(1);
     }
 
-    // Copy .data from its flash load address.
     let mut d = addr_of_mut!(__data_start);
     let data_end = addr_of_mut!(__data_end);
     let mut l = addr_of!(__data_load);
+    while (d as usize) + 4 <= data_end as usize {
+        write_volatile(d as *mut u32, read_volatile(l as *const u32));
+        d = d.add(4);
+        l = l.add(4);
+    }
     while d < data_end {
         write_volatile(d, read_volatile(l));
         d = d.add(1);

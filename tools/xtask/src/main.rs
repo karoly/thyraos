@@ -615,13 +615,16 @@ fn try_flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, 
     }
 
     let mut c = probe_rs(p);
-    c.args(["download", "--chip", chip, &elf]);
+    // `--reset`: without it probe-rs leaves the core wherever its flash
+    // loader stopped, and the board looks dead until something resets
+    // it (a day lost to that on the MCXN947, 2026-09-09).
+    c.args(["download", "--reset", "--chip", chip, &elf]);
     match c.status() {
         Ok(s) if s.success() => {
-            // probe-rs's download already resets and runs the chip. On
-            // a board that names an SWD speed the extra reset is
-            // where the MCU-Link wedges (a failed reset there took the
-            // probe down twice, replug required), so it is skipped.
+            // The download's reset has run the image. On a board that
+            // names an SWD speed a separate reset is where the MCU-Link
+            // wedges (a failed reset there took the probe down twice,
+            // replug required), so none is issued.
             if matches!(p.run, Run::Probe { speed_khz, .. } if speed_khz != 0) {
                 return true;
             }
