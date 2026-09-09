@@ -135,7 +135,15 @@ tests move by the expected ratio; the LPUART stays on FRO12M and keeps
 its rate. Bet: the over-drive sequence works from the defaults without
 touching the DC-DC's `DCDC_VDD_DS` field; AN14185 settles it if not.
 
-## Phase 2: timebases, watchdogs and calendar
+## Phase 2: timebases, watchdogs and calendar (done 2026-09-09)
+
+Done and verified: CTIMER0 as `/dev/timer0` from FRO12M (1.0006 MHz
+against a wall clock), the windowed watchdog with `wdg bite` and the
+CMC reset cause, and the IRTC calendar on the 32 kHz crystal, kept
+across `reboot` and a watchdog reset. OSTIMER, MRT, UTICK, LPTMR, EWM
+and the code watchdogs wait for a need. Trap found: the VBAT B-twin
+registers (README); an image that skips them hangs the bus at boot
+and needs the ISP-button recovery.
 
 **What**: a microsecond timebase for the kernel's `micros`, the
 software timers' reference, the watchdog, and a calendar.

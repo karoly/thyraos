@@ -73,6 +73,30 @@ an LPUART inside each LP_FLEXCOMM).
   names this gating-plus-ECC combination for misaligned reads; the
   lost byte writes are not in it. Linking above RAMA was the
   experiment that isolated the block.
+- **Timebase, watchdog, calendar** (phase 2): CTIMER0 counts FRO12M
+  through a prescaler of 12 for `/dev/timer0`, 1.0006 MHz against a
+  wall clock over 34 s (the tick 100.02 Hz over the same window). The
+  windowed watchdog on the 1 MHz clock (`CLOCK_CTRL.FRO1MHZ_CLK_ENA`
+  and `WDT0CLKDIV` un-halted) resets the board from `wdg bite`, and
+  `/dev/wdt0` names the cause from the CMC's sticky `SSRS` (watchdog
+  0x2010, `reboot` 0x4010, MEASURED). The calendar is the Kinetis
+  IRTC in the VBAT domain: date fields, the year as an offset from
+  2112, unlocked by four byte writes to `STATUS`, clocked by the
+  board's 32.768 kHz crystal once `VBAT STATUSA.OSC_RDY` says it runs
+  (32707 Hz on the meter at scale 20). It keeps time across `reboot`
+  and across the watchdog's reset; the "set since power-on" mark
+  lives in the unused alarm's year register, whose middle bits do not
+  exist, so the signature avoids them.
+- **The VBAT twin-register trap**: every VBAT control register
+  (`FROCTLA`, `OSCCTLA`) has a B twin (`FROCTLB`, `OSCCTLB`) that must
+  hold its bitwise inverse before the setting takes. Skipping the twin
+  left the RTC without its 16 kHz clock, and the first RTC register
+  access **hung the AHB bus**, core and debug port both: the kernel
+  never came up and the MCU-Link answered every command with a USB
+  timeout, replug or not, because the board booted the same image
+  again. **Recovery**: unplug the USB, hold ISP (SW3), plug in, wait
+  two seconds, release; the ROM sits in ISP mode with an idle bus and
+  probe-rs can flash over SWD again.
 - **Memory**: flash 0 to 0xC0000 for core 0 (NXP's split; core 1's
   image would follow at 0xC0000, and the second 1 MiB block is
   untouched), the first 312 KiB of the 416 KiB main SRAM, the rest
@@ -89,6 +113,5 @@ an LPUART inside each LP_FLEXCOMM).
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
-Next, per `ROADMAP.md`: timebases and the watchdog, pin interrupts,
-PWM, the I3C temperature sensor, and on through the part, each proven
-here first.
+Next, per `ROADMAP.md`: pin interrupts, PWM, the I3C temperature
+sensor, and on through the part, each proven here first.

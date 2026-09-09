@@ -18,7 +18,7 @@ mod devices;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use board_current as board;
-use thyra_drivers::mcxn::{freqme, lpuart::Lpuart, port, syscon};
+use thyra_drivers::mcxn::{ctimer, freqme, lpuart::Lpuart, port, syscon};
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;
 
@@ -139,6 +139,11 @@ extern "C" fn kmain() -> ! {
         syscon::fro_hf_hz() / 1_000_000
     );
     clocks_up();
+    // The microsecond timebase, from FRO12M: exact by the divider.
+    let tick = ctimer::micros_init();
+    if tick != 1_000_000 {
+        thyra_kernel::kprintln!("timer0: tick is {tick} Hz, not 1 MHz");
+    }
     let (gating, ecc) = syscon::sram_config();
     thyra_kernel::kprintln!(
         "sram: ECC_ENABLE_CTRL {ecc:#x}, AUTOCLKGATEOVERRIDEC {gating_before:#010x} at hand-over, now {gating:#010x} (RAMA and RAMX gating off)"

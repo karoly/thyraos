@@ -25,6 +25,11 @@ const PRESETCTRLCLR: usize = SYSCON + 0x140;
 const FCCLKSEL: usize = SYSCON + 0x2B0;
 const FLEXCOMMCLKDIV: usize = SYSCON + 0x850;
 const AHBCLKDIV: usize = SYSCON + 0x380;
+/// `CTIMERCLKSEL[5]` at 0x26C and `CTIMERCLKDIV[5]` at 0x3D0, one word
+/// per CTIMER; `WDT0CLKDIV` at 0x38C (header).
+const CTIMERCLKSEL: usize = SYSCON + 0x26C;
+const CTIMERCLKDIV: usize = SYSCON + 0x3D0;
+const WDT0CLKDIV: usize = SYSCON + 0x38C;
 /// `CLOCK_CTRL`: which source clocks are routed to the frequency
 /// meter (and USB host, LPTMR): bit 1 `CLKIN_ENA_FM_USBH_LPT`, bit 3
 /// `FRO12MHZ_ENA`, bit 4 `FRO_HF_ENA`, bit 5 `CLKIN_ENA` (header).
@@ -33,6 +38,10 @@ const CLOCK_CTRL: usize = SYSCON + 0xA18;
 const CLOCK_CTRL_CLKIN_ENA_FM: u32 = 1 << 1;
 const CLOCK_CTRL_FRO12MHZ_ENA: u32 = 1 << 3;
 const CLOCK_CTRL_FRO_HF_ENA: u32 = 1 << 4;
+/// `CLOCK_CTRL.FRO1MHZ_CLK_ENA`: the 1 MHz clock to its users (the
+/// watchdog, the CTIMERs' selector 0), and `FRO1MHZ_ENA` for the meter.
+const CLOCK_CTRL_FRO1MHZ_ENA: u32 = 1 << 2;
+const CLOCK_CTRL_FRO1MHZ_CLK_ENA: u32 = 1 << 6;
 /// The SRAM controllers' automatic clock gating: RAMB to RAMH in
 /// `AUTOCLKGATEOVERRIDE`, RAMX and RAMA in `AUTOCLKGATEOVERRIDEC`
 /// (bits 30 and 31). A set bit disables the gating.
@@ -174,6 +183,8 @@ pub const GPIO1: Periph = Periph { set: 0, bit: 1 << 20 };
 /// `AHBCLKCTRL0.MUX`, the INPUTMUX.
 pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 12 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
+pub const WWDT0: Periph = Periph { set: 0, bit: 1 << 28 };
+pub const RTC: Periph = Periph { set: 1, bit: 1 << 6 };
 
 /// LP_FLEXCOMM `index`'s gate and reset: `AHBCLKCTRL1` bits 11 to 20
 /// for LP_FLEXCOMM 0 to 9 (`SYSCON_AHBCLKCTRL1_FC4_MASK` is 0x8000).
@@ -514,4 +525,33 @@ pub fn sram_config() -> (u32, u32) {
 /// the meter waits on a reference that never ticks.
 pub fn meter_enable() {
     set(CLOCK_CTRL, reg(CLOCK_CTRL) | CLOCK_CTRL_CLKIN_ENA_FM | CLOCK_CTRL_FRO12MHZ_ENA | CLOCK_CTRL_FRO_HF_ENA);
+}
+
+/// Which clock feeds a CTIMER (`CTIMERCLKSEL[n]`, NXP's
+/// `k*_to_CTIMERn`).
+#[derive(Clone, Copy)]
+pub enum CtimerClock {
+    Clk1M = 0,
+    Pll0 = 1,
+    FroHf = 3,
+    Fro12M = 4,
+}
+
+/// Feed CTIMER `n` from `clock` through an undivided, un-halted
+/// divider.
+pub fn ctimer_clock(n: usize, clock: CtimerClock) {
+    if matches!(clock, CtimerClock::Clk1M) {
+        set(CLOCK_CTRL, reg(CLOCK_CTRL) | CLOCK_CTRL_FRO1MHZ_CLK_ENA | CLOCK_CTRL_FRO1MHZ_ENA);
+    }
+    set(CTIMERCLKDIV + n * 4, CLKDIV_RESET | CLKDIV_HALT);
+    set(CTIMERCLKSEL + n * 4, clock as u32);
+    set(CTIMERCLKDIV + n * 4, 0);
+}
+
+/// Run the watchdog's clock: the 1 MHz clock on and its divider
+/// un-halted at one.
+pub fn wdt_clock_run() {
+    set(CLOCK_CTRL, reg(CLOCK_CTRL) | CLOCK_CTRL_FRO1MHZ_CLK_ENA | CLOCK_CTRL_FRO1MHZ_ENA);
+    set(WDT0CLKDIV, CLKDIV_RESET | CLKDIV_HALT);
+    set(WDT0CLKDIV, 0);
 }

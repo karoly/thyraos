@@ -102,6 +102,12 @@ kernel is running; the board restarts regardless, and a second
 before using this board: both present a CMSIS-DAP probe and a
 `cu.usbmodem` console, and the harness cannot tell them apart.
 
+If an image hangs the bus at boot (the console silent from the first
+line and probe-rs reporting USB timeouts even after a replug), boot
+the ROM's ISP mode instead: unplug the USB cable, hold the ISP button
+(SW3), plug in, wait two seconds, release. The bus is then idle and
+probe-rs flashes as usual.
+
 ### PICO-PI-IMX7
 
 | | |
