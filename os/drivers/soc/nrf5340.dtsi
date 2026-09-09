@@ -1,0 +1,95 @@
+/dts-v1/;
+
+/* Nordic nRF5340: what the silicon has, for every board that carries
+ * it. A board's tree includes this and adds the pins, the fitted
+ * parts and any external memory, and may narrow a default here by
+ * naming the same node again. Measured facts are the Thingy:53's
+ * (its README). */
+
+/ {
+    thyra,driver-family = "nrf53";
+
+    /* Both Cortex-M33 cores; each its own cluster so a task can name
+     * the peer as cluster(1). The network core owns the 2.4 GHz radio
+     * and boots only when the application core releases it. */
+    cpus {
+        cluster-0 {
+            label = "APP";
+            core-0 { label = "M33_APP"; arch = "armv8-m"; clock-mhz = <64>; };
+        };
+        cluster-1 {
+            label = "NET";
+            core-0 { label = "M33_NET"; arch = "armv8-m"; clock-mhz = <64>; };
+        };
+    };
+
+    /* The 2.4 GHz radio and the clock that feeds it, both on the
+     * network core (peripheral addresses in its 0x4100_0000 map).
+     * Used only by the net image; the app core never touches them. */
+    radio@41008000 {
+        compatible = "thyra,mmio";
+        reg = <0x41008000 0x1000>;
+        thyra,export = "RADIO";
+    };
+    clock@41005000 {
+        compatible = "thyra,mmio";
+        reg = <0x41005000 0x1000>;
+        thyra,export = "NET_CLOCK";
+    };
+
+    /* Network-core TIMER0: the link layer's microsecond clock. BLE
+     * connection timing (anchor points, the 150 us inter-frame space,
+     * supervision timeout) is far below the kernel tick, so the net
+     * image runs this timer at 1 MHz free-running and reads it raw. */
+    timer@4100c000 {
+        compatible = "thyra,mmio";
+        reg = <0x4100c000 0x1000>;
+        thyra,export = "NET_TIMER0";
+    };
+
+    /* SAADC on the application core (secure address). Which input it
+     * samples is the board's. */
+    adc@5000e000 {
+        compatible = "thyra,mmio";
+        reg = <0x5000e000 0x1000>;
+        thyra,export = "SAADC";
+    };
+
+    /* nRF5340 map: application core 1 MiB flash + 512 KiB RAM, network
+     * core 256 KiB flash (at 0x0100_0000) + 64 KiB RAM (0x2100_0000).
+     * The top 8 KiB of app RAM is carved out of the app linker for the
+     * cross-core log ring (the app kernel's RAM stops at SHARED_SRAM). */
+    memory-map {
+        m-flash    { label = "FLASH";    kind = "flash"; reg = <0x00000000 0x100000>; };
+        m-ram      { label = "RAM";      kind = "sram";  reg = <0x20000000 0x7e000>; speed = "system"; };
+        m-netflash { label = "NETFLASH"; kind = "flash"; reg = <0x01000000 0x40000>; };
+        m-netram   { label = "NETRAM";   kind = "sram";  reg = <0x21000000 0x10000>; speed = "system"; };
+    };
+
+    /* Cross-core log ring: top 8 KiB of app RAM. The app core owns it
+     * (resets it, drains it to the console); the network core reaches
+     * it as a secure external-domain master (SPU EXTDOMAIN grant). */
+    shared-ring {
+        compatible = "thyra,region";
+        reg = <0x2007e000 0x2000>;
+        thyra,export = "SHARED_SRAM";
+    };
+
+    constants-u32 {
+        /* HFCLK128M through the reset-default divider of two. */
+        CPU_HZ = <64000000>;
+    };
+
+    constants-usize {
+        /* Network core image base (its reset vector), for the app core
+         * to confirm before release; and the log ring offset in the
+         * shared region (0 = at the region base). */
+        NET_IMAGE_ADDR = <0x01000000>;
+        LOG_RING_OFF = <0x0000>;
+        /* Battery mailbox in the shared region, one u32 the app core
+         * writes and the net core reads (a single aligned word, so no
+         * locking): 0xB1 tag byte | percent | millivolts. Placed past
+         * the log ring, which occupies the first ~4 KiB. */
+        BATT_MAILBOX_OFF = <0x1800>;
+    };
+};

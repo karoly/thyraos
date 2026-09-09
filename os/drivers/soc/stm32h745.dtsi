@@ -1,0 +1,153 @@
+/dts-v1/;
+
+/* ST STM32H745XI: what the silicon has, for every board that carries
+ * it. A board's tree includes this and adds the pins, the fitted
+ * parts and any external memory, and may narrow a default here by
+ * naming the same node again. Clock rates state the post-clocks::init
+ * tree (400 MHz CPU, 200 MHz HCLK, 100 MHz APB, PLL1Q 100 MHz to
+ * SDMMC); facts were verified on the STM32H745I-DISCO. */
+
+/ {
+    thyra,driver-family = "stm32h7";
+
+    /* Both cores; each is its own cluster so tasks can name the AMP
+     * peer as cluster(cpu::M4). Ids follow declaration order and must
+     * match BootInfo::core_id. */
+    cpus {
+        cluster-0 {
+            label = "M7";
+            core-0 { label = "M7_0"; arch = "armv7e-m"; clock-mhz = <400>; };
+        };
+        cluster-1 {
+            label = "M4";
+            core-0 { label = "M4_0"; arch = "armv7e-m"; clock-mhz = <200>; };
+        };
+    };
+
+    /* USART3 on APB1. Pins and the console role are the board's. */
+    serial@40004800 {
+        compatible = "st,stm32-usart";
+        reg = <0x40004800 0x400>;
+        interrupts = <39>;
+        clock-frequency = <100000000>; /* APB1, keep equal to APB1_HZ */
+        reg-shift = <0>;
+    };
+
+    /* I2C4 on APB4. */
+    i2c@58001c00 {
+        compatible = "thyra,mmio";
+        reg = <0x58001c00 0x400>;
+        clock-frequency = <100000000>; /* APB4, keep equal to APB4_HZ */
+    };
+
+    /* ETH1, the EQOS MAC. The PHY, its interface and the pins are the
+     * board's. The DMA works out of the ETH_SRAM region below: it
+     * cannot reach the M7's DTCM. */
+    ethernet@40028000 {
+        compatible = "thyra,mmio";
+        reg = <0x40028000 0x2000>;
+        interrupts = <61>;
+    };
+    /* The top 64 KiB of AXI SRAM, reserved for networking: DMA rings
+     * and buffers at the bottom (driver layout), frame scratch and
+     * the netd stack above (platform layout). Kept out of every
+     * linker script; the region export is the single source of the
+     * base address. */
+    eth-sram {
+        compatible = "thyra,region";
+        reg = <0x24070000 0x10000>;
+        thyra,export = "ETH_SRAM";
+    };
+    /* AXI home for the GUI's ~50 KiB glyph cache: DTCM could not
+     * afford it once the kernel shell stack grew for the filesystem
+     * write paths. Below ETH_SRAM, above dmatest's transient scratch
+     * (first 128 KiB of AXI). */
+    gui-sram {
+        compatible = "thyra,region";
+        reg = <0x24020000 0x10000>;
+        thyra,export = "GUI_SRAM";
+    };
+
+    /* True random number generator. */
+    rng@48021800 {
+        compatible = "thyra,mmio";
+        reg = <0x48021800 0x400>;
+        clock-frequency = <48000000>;
+        thyra,export = "RNG";
+    };
+
+    /* STM32H745XI memory map for lsmem: 2 MB flash in two banks and
+     * ~1 MB of RAM across TCM, AXI and the D2/D3 SRAMs. Speeds are the
+     * domain each sits on; TCM is core-speed by construction. */
+    memory-map {
+        m-flash { label = "FLASH";    kind = "flash"; reg = <0x08000000 0x200000>; };
+        m-itcm  { label = "ITCM";     kind = "tcm";   reg = <0x00000000 0x10000>; speed = "core clock"; };
+        m-dtcm  { label = "DTCM";     kind = "tcm";   reg = <0x20000000 0x20000>; speed = "core clock"; };
+        m-axi   { label = "AXI SRAM"; kind = "sram";  reg = <0x24000000 0x80000>; speed = "200 MHz"; };
+        m-sram1 { label = "SRAM1";    kind = "sram";  reg = <0x30000000 0x20000>; speed = "200 MHz"; };
+        m-sram2 { label = "SRAM2";    kind = "sram";  reg = <0x30020000 0x20000>; speed = "200 MHz"; };
+        m-sram3 { label = "SRAM3";    kind = "sram";  reg = <0x30040000 0x8000>;  speed = "200 MHz"; };
+        m-sram4 { label = "SRAM4";    kind = "sram";  reg = <0x38000000 0x10000>; speed = "200 MHz"; };
+    };
+
+    /* FMC, the external memory controller: what hangs on it is the
+     * board's. Kernel clock rcc_hclk3 (200 MHz, the D1CCIPR reset
+     * mux). */
+    fmc@52004000 {
+        compatible = "thyra,mmio";
+        reg = <0x52004000 0x400>;
+        thyra,export = "FMC";
+    };
+
+    /* LTDC and DMA2D. The panel, its timings and its 28 lines are the
+     * board's. Pixel clock is PLL3R, programmed by the driver. */
+    ltdc@50001000 {
+        compatible = "thyra,mmio";
+        reg = <0x50001000 0x1000>;
+        thyra,export = "LTDC";
+    };
+    dma2d@52001000 {
+        compatible = "thyra,mmio";
+        reg = <0x52001000 0x1000>;
+        thyra,export = "DMA2D";
+    };
+
+    /* SRAM3, uncached on both cores: the cross-core communication
+     * area, and the same RAM through the M4's D2 alias. */
+    shared-sram {
+        compatible = "thyra,region";
+        reg = <0x30040000 0x8000>;
+        thyra,export = "SHARED_SRAM";
+    };
+    shared-sram-m4 {
+        compatible = "thyra,region";
+        reg = <0x10040000 0x8000>;
+        thyra,export = "SHARED_SRAM_M4";
+    };
+
+    constants-u32 {
+        APB1_HZ = <100000000>;
+        APB4_HZ = <100000000>;
+        /* "RUN!"; any other value holds the M4 in its boot gate. */
+        CORE_GATE_RUN = <0x52554E21>;
+    };
+
+    /* Layout within SHARED_SRAM (offsets shared by both images):
+     * the log ring, then the region handed to applications as
+     * BootInfo::shared_ipc. */
+    constants-usize {
+        /* Flash bank 2: the M4 image's home and vector base (bank 1
+         * holds the M7's; the two are flashed as one combined image). */
+        M4_IMAGE_ADDR = <0x08100000>;
+        LOG_RING_OFF = <0x0000>;
+        APP_IPC_OFF = <0x1800>;
+        /* Within the app IPC region: the M4 boot gate. The M4 image
+         * holds in its startup until the M7 writes CORE_GATE_RUN here,
+         * so the primary core owns when (and whether) the peer runs. */
+        CORE_GATE_OFF = <0x100C>;
+    };
+
+    constants-u8 {
+        DAC1_OUT1_ADC1_CH = <18>; /* ADC1 INP18 shares the PA4 pad */
+    };
+};

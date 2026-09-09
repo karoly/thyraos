@@ -1,46 +1,22 @@
 /dts-v1/;
 
 /* NXP FRDM-MCXN947 (MCXN947VDF): the board's wiring as data, compiled
- * by thyra-dtc into the consts the board crate exports. Core 0 only
- * for now; core 1 stays in reset. Pin syntax is the numeric-port
- * dialect, P<port>.<pin>[.<func>], five ports of 32. Every address
- * and pin here is from NXP's MCXN947_cm33_core0.h and the
+ * by thyra-dtc into the consts the board crate exports. The silicon
+ * is the chip fragment's; this file adds what the board soldered on
+ * and the pins it chose. Pin syntax is the numeric-port dialect,
+ * P<port>.<pin>[.<func>], five ports of 32. Pins are from the
  * FRDM-MCXN947 board files in the MCUXpresso SDK; nothing is
  * silicon-verified until the README says so. */
 
+/include/ "../../os/drivers/soc/mcxn947.dtsi"
+
 / {
     model = "NXP FRDM-MCXN947";
-    thyra,driver-family = "mcxn";
 
-    /* Two Cortex-M33 cores; only core 0 boots from ROM, and it is
-     * handed over on the 12 MHz FRO with the AHB divider at one
-     * (SCG CSR.SCS 2, AHBCLKDIV 0, read on silicon before the first
-     * image ran). The platform raises it to 150 MHz on PLL0 from
-     * FRO_HF through the SPC's over-drive voltages, NXP's own
-     * BOARD_BootClockPLL150M setting; FRO_HF's 48 MHz at the reset
-     * voltages is the fallback. Ids follow declaration order and
-     * match BootInfo::core_id. */
-    cpus {
-        cluster-0 {
-            label = "CPU0";
-            core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <150>; };
-        };
-        cluster-1 {
-            label = "CPU1";
-            core-0 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <150>; };
-        };
-    };
-
-    /* LP_FLEXCOMM 4 as an LPUART, wired to the on-board MCU-Link's
-     * virtual COM port, 115200 8N1: P1.8 (TX) and P1.9 (RX), both
-     * function 2 (BOARD_InitDEBUG_UARTPins). The block is clocked from
-     * the 12 MHz FRO (FCCLKSEL[4] = 2, NXP's kFRO12M_to_FLEXCOMM4),
-     * so the console is right whatever the core runs on. */
+    /* The console: LP_FLEXCOMM 4's LPUART, wired to the on-board
+     * MCU-Link's virtual COM port, 115200 8N1: P1.8 (TX) and P1.9
+     * (RX), both function 2 (BOARD_InitDEBUG_UARTPins). */
     serial@400b4000 {
-        compatible = "nxp,lp-flexcomm-lpuart";
-        reg = <0x400b4000 0x1000>;
-        clock-frequency = <12000000>;
-        reg-shift = <0>;
         pins = "P1.8.2", "P1.9.2";
         thyra,export = "CONSOLE";
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
@@ -51,11 +27,8 @@
      * block's pull-up control line P1.11 on the same function (NXP's
      * i3c example for this board). The sensor answers I2C address
      * 0x48 (the example's SENSOR_SLAVE_ADDR) before any dynamic
-     * address is assigned. Its NVIC line is I3C1_IRQn, 96. */
+     * address is assigned. */
     i3c@40022000 {
-        compatible = "nxp,i3c";
-        reg = <0x40022000 0x1000>;
-        clock-frequency = <24000000>;
         pins = "P1.17.10", "P1.16.10", "P1.11.10";
         thyra,export = "TEMP_I3C";
         thyra,pin-exports = "TEMP_SCL", "TEMP_SDA", "TEMP_PUR";
@@ -65,12 +38,8 @@
      * select SS0 P3.0, SCLK P3.7, DQS P3.6, DATA0 to DATA3 on P3.8 to
      * P3.11, all function 8 (NXP's flexspi example for this board;
      * the example also routes DATA4 to DATA7, which a quad part does
-     * not use). 8 MiB, 256-byte pages, 4 KiB sectors. Its NVIC line
-     * is FLEXSPI0_IRQn, 58. */
+     * not use). 8 MiB, 256-byte pages, 4 KiB sectors. */
     flash@400c8000 {
-        compatible = "nxp,flexspi";
-        reg = <0x400c8000 0x1000>;
-        clock-frequency = <48000000>;
         pins = "P3.0.8", "P3.7.8", "P3.6.8", "P3.8.8", "P3.9.8", "P3.10.8", "P3.11.8";
         thyra,export = "QSPI";
         thyra,pin-exports = "QSPI_SS0", "QSPI_SCLK", "QSPI_DQS", "QSPI_D0", "QSPI_D1", "QSPI_D2", "QSPI_D3";
@@ -94,71 +63,13 @@
         button-1 { label = "SW3"; gpios = "P0.6"; active-low; };
     };
 
-    /* 2 MiB of flash in two 1 MiB blocks. The main SRAM at
-     * 0x2000_0000 is 416 KiB (readable to 0x2006_8000 on silicon, a
-     * FAULT above it). Flash and RAM are split between the two
-     * kernels: core 0 owns the first flash block and the first 224 KiB
-     * of the main SRAM (its suite image needs 130, the shell 119),
-     * core 1 the second flash block and the 160 KiB above that, up to
-     * RAMH; NXP's own split (0x2004_E000, core 1 running from RAM)
-     * is too small for a kernel with the peer services, which is
-     * 520 KiB of flash unoptimised. RAMH, the last 32 KiB at
-     * 0x2006_0000, is left out: on this unit it bus-faults on both
-     * cores and on the debug port (MEASURED 2026-09-09; the same
-     * probe read it on 2026-09-08 before the ROM's ISP mode had been
-     * used, see the README), so no image may keep a stack there.
-     * RAMA, the first 32 KiB, is the ECC block: usable only
-     * once the platform has switched its automatic clock gating off
-     * (see the README; MEASURED, byte stores were lost before that).
-     * SRAMX at 0x0400_0000 is the 96 KiB code-bus block that both
-     * cores reach, with the same ECC and gating story; its first
-     * 32 KiB are the shared area for the cross-core rings. */
-    memory-map {
-        m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0x100000>; };
-        m-flash1 { label = "FLASH1"; kind = "flash"; reg = <0x00100000 0x100000>; };
-        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x38000>; speed = "system"; };
-        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20038000 0x28000>; speed = "system"; };
-        m-ramh   { label = "RAMH";   kind = "sram";  reg = <0x20060000 0x8000>; speed = "system"; };
-        m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x18000>; speed = "code"; };
-    };
-
-    /* SRAMX, the cross-core communication area: the log ring core 1
-     * writes its console into, then the region handed to applications
-     * as BootInfo::shared_ipc. Both cores see it at the same address. */
-    shared-sram {
-        compatible = "thyra,region";
-        reg = <0x04000000 0x8000>;
-        thyra,export = "SHARED_SRAM";
-    };
-
-    /* Layout within SHARED_SRAM (offsets shared by both images), and
-     * where core 1's image lives: the second flash block with the
-     * vector table first, the address CPBOOT is pointed at. */
-    constants-usize {
-        CORE1_IMAGE_ADDR = <0x00100000>;
-        LOG_RING_OFF = <0x0000>;
-        APP_IPC_OFF = <0x1800>;
-        /* Within the app IPC region: the boot gate. Core 1's image
-         * holds in its startup until core 0 writes CORE_GATE_RUN here,
-         * so the primary core owns when (and whether) the peer runs. */
-        CORE_GATE_OFF = <0x100C>;
-    };
-
     constants-u32 {
-        /* The core clock the platform runs at: PLL0 at 150 MHz (FRO_HF
-         * 48 MHz over 8, times 50, over 2) through an AHB divider of
-         * one. Only the fallback if the boot-time decode of the SCG's
-         * selectors fails; the core reads them itself, and measures
-         * the result against the crystal. */
-        CPU_HZ = <150000000>;
         /* The crystal on the board (BOARD_XTAL0_CLK_HZ in NXP's
          * clock_config.h): the frequency meter's reference. */
         XTAL_HZ = <24000000>;
         /* LP_FLEXCOMM 4's NVIC line, from the header's
          * LP_FLEXCOMM4_IRQn. */
         CONSOLE_IRQ = <39>;
-        /* "RUN!"; any other value holds core 1 in its boot gate. */
-        CORE_GATE_RUN = <0x52554E21>;
         /* The first LED's pad, P0.10, is CTIMER0's match output 0 on
          * pin function 4 (NXP's ctimer example for this board), which
          * is how the LED gets hardware PWM; the microsecond timebase

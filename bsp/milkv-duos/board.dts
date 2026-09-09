@@ -1,57 +1,24 @@
 /dts-v1/;
 
-/* Milk-V Duo S (SOPHGO SG2000, T-Head C906): the board as data. Facts
- * from the SG2000 device tree / TRM; anything not yet exercised on
- * hardware is marked VERIFY, per house rule. */
+/* Milk-V Duo S (SOPHGO SG2000): the board as data. The silicon is the
+ * chip fragment's; this file adds what the board soldered on, the DDR
+ * and its layout. */
+
+/include/ "../../os/drivers/soc/sg2000.dtsi"
 
 / {
     model = "Milk-V Duo S";
 
-    /* Only the big C906 runs ThyraOS; the little one runs SOPHGO's
-     * CVIRTOS and the 8051 is the low-power domain. */
-    cpus {
-        cluster-0 {
-            label = "C906";
-            core-0 { label = "C906_0"; arch = "riscv64"; clock-mhz = <1000>; };
-        };
-        solo {
-            core-0 { label = "C906L"; arch = "riscv64"; clock-mhz = <700>; };
-            core-1 { label = "MCS51"; arch = "mcs-51"; };
-        };
-    };
-
     /* UART0 -> 40-pin header: pin 8 TX, pin 10 RX, pin 6 GND, 3.3 V,
-     * 115200 8N1. Synopsys DW 16550, 32-bit spacing. The PLIC source
-     * number is VERIFY at bring-up. */
+     * 115200 8N1. */
     serial@4140000 {
-        compatible = "snps,dw-apb-uart";
-        reg = <0x04140000 0x100>;
-        interrupts = <44>;
-        clock-frequency = <25000000>;
-        reg-shift = <2>;
         thyra,export = "CONSOLE";
-    };
-
-    plic@70000000 {
-        compatible = "thyra,mmio";
-        reg = <0x70000000 0x4000000>;
-        thyra,export = "PLIC";
-    };
-    clint@74000000 {
-        compatible = "thyra,mmio";
-        reg = <0x74000000 0x10000>;
-        thyra,export = "CLINT";
     };
 
     /* Hardware-verified: the FSBL prints DDR3-4G-BGA (512 MB) and
      * Data rate=1866 on this very board. */
     memory-map {
         m-dram { label = "DRAM"; kind = "dram"; reg = <0x80000000 0x20000000>; speed = "DDR3-1866"; };
-    };
-
-    constants-u64 {
-        /* CLINT mtime rate; also the SBI timer's unit. */
-        TIMEBASE_HZ = <25000000>;
     };
 
     constants-usize {

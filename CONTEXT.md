@@ -74,8 +74,18 @@ _Avoid_: interface (that is the IP layer above it), NIC
 
 **Board tree**:
 The one description of a board's wiring, compiled into constants and a
-device tree blob. It says what hardware exists.
+device tree blob. It says what hardware exists. It includes its chip
+fragment and adds to it.
 _Avoid_: dts, board config, pin map
+
+**Chip fragment**:
+What one piece of silicon has, described once for every board that
+carries it: the cores, the internal memories with their traps, the
+peripheral blocks and their interrupt lines, the tree's defaults for
+splitting the chip between kernels. Lives with the drivers
+(`os/drivers/soc/<chip>.dtsi`); a board tree lays its own nodes over
+it.
+_Avoid_: SoC dts, chip config, base tree
 
 **SD host**:
 The bus controller under an eMMC, SD card or SDIO function: command and

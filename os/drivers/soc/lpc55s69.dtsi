@@ -1,0 +1,134 @@
+/dts-v1/;
+
+/* NXP LPC55S69: what the silicon has, for every board that carries
+ * it. A board's tree includes this and adds the pins, the fitted
+ * parts and any external memory, and may narrow a default here by
+ * naming the same node again. Addresses are from NXP's
+ * LPC55S69_cm33_core0.h; the traps were measured on the
+ * LPCXpresso55S69 (its README). */
+
+/ {
+    thyra,driver-family = "lpc55";
+
+    /* Two Cortex-M33 cores in one cluster; only core 0 boots from
+     * ROM. The ROM hands core 0 over on FRO_HF (96 MHz) through an
+     * AHB divider of two, so 48 MHz, MEASURED: the first image assumed
+     * the 12 MHz FRO that NXP's FRO12M board file names and its tick
+     * ran four times fast. The board decodes the selectors at boot and
+     * arms the tick from what it finds; this is the documented value
+     * for `lscore`. */
+    /* Both cores; each is its own cluster so tasks can name the AMP
+     * peer as cluster(cpu::CPU1). Core 1 runs its own kernel image
+     * from flash at CORE1_IMAGE_ADDR on the same 150 MHz main clock;
+     * it has no FPU, MPU or TrustZone (UM11126 1.7). Ids follow
+     * declaration order and match BootInfo::core_id. */
+    cpus {
+        cluster-0 {
+            label = "CPU0";
+            core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <150>; };
+        };
+        cluster-1 {
+            label = "CPU1";
+            core-0 { label = "M33_1"; arch = "armv8-m"; clock-mhz = <150>; };
+        };
+    };
+
+    /* Flexcomm 0 as a USART, clocked from the 12 MHz FRO (FCCLKSEL0
+     * = 2), which is what NXP's own board file selects. The
+     * non-secure alias is used throughout: the core boots Secure with
+     * the SAU off and reaches both aliases. Its NVIC line is
+     * FLEXCOMM0_IRQn, 14. Pins and the console role are the board's. */
+    serial@40086000 {
+        compatible = "nxp,flexcomm-usart";
+        reg = <0x40086000 0x1000>;
+        clock-frequency = <12000000>;
+        reg-shift = <0>;
+    };
+
+    /* Flexcomm 4 as an I2C master, clocked from the 12 MHz FRO. Its
+     * NVIC line is FLEXCOMM4_IRQn, 18. */
+    i2c@4008a000 {
+        compatible = "nxp,flexcomm-i2c";
+        reg = <0x4008a000 0x1000>;
+        clock-frequency = <12000000>;
+    };
+
+    /* The high-speed SPI, Flexcomm 8. Its NVIC line is HS_SPI_IRQn,
+     * 59. */
+    spi@4009f000 {
+        compatible = "nxp,hs-spi";
+        reg = <0x4009f000 0x1000>;
+        clock-frequency = <96000000>;
+    };
+
+    /* The SD/MMC host. Its NVIC line is SDIO_IRQn, 42. */
+    mmc@4009b000 {
+        compatible = "nxp,sdif";
+        reg = <0x4009b000 0x1000>;
+        clock-frequency = <96000000>;
+    };
+
+    /* 640 KiB of flash from zero. The SRAM at 0x2000_0000 is 272 KiB
+     * of which the SDK's core 0 image takes the first 204 KiB, leaving
+     * the top for core 1; the same split is kept here so a core 1
+     * image can land later without moving core 0. SRAMX at
+     * 0x0400_0000 is the 32 KiB code-bus block, not used yet. */
+    /* Flash and RAM are split between the two kernels: core 0 owns the
+     * flash up to CORE1_IMAGE_ADDR and the first 140 KiB of the main
+     * SRAM, core 1 the flash from there to the protected region and the
+     * remaining 132 KiB, and SRAMX, the 32 KiB on the code bus that
+     * both cores reach, is the shared area for the cross-core rings.
+     * NXP's own layout splits at 0x72000 with SRAM2 alone for core 1;
+     * a kernel with the peer services needs 200 KiB of flash and
+     * 126 KiB of RAM, and core 0's suite image 138 KiB of RAM, so the
+     * main SRAM is split by need rather than by block. Core 0's
+     * release shell image is 247 KiB of flash and 117 KiB of RAM. */
+    memory-map {
+        m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0xA0000>; };
+        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x23000>; speed = "system"; };
+        m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20023000 0x21000>; speed = "system"; };
+        m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x8000>; speed = "code"; };
+    };
+
+    /* SRAMX, the cross-core communication area: the log ring core 1
+     * writes its console into, then the region handed to applications
+     * as BootInfo::shared_ipc. Both cores see it at the same address.
+     * CASPER would use its first 8 KiB if it were ever enabled. */
+    shared-sram {
+        compatible = "thyra,region";
+        reg = <0x04000000 0x8000>;
+        thyra,export = "SHARED_SRAM";
+    };
+
+    /* Layout within SHARED_SRAM (offsets shared by both images), and
+     * where core 1's image lives: flash 0x50000 with vector table
+     * first, the address CPBOOT is pointed at. */
+    constants-usize {
+        CORE1_IMAGE_ADDR = <0x00050000>;
+        /* Flash the kernel may rewrite at run time through the ROM's
+         * flash API: the 32 KiB between core 0's image (linked to end
+         * at 0x48000) and core 1's. A littlefs volume lives here. */
+        FLASH_STORE_ADDR = <0x00048000>;
+        FLASH_STORE_LEN = <0x8000>;
+        LOG_RING_OFF = <0x0000>;
+        APP_IPC_OFF = <0x1800>;
+        /* Within the app IPC region: the boot gate. Core 1's image
+         * holds in its startup until core 0 writes CORE_GATE_RUN here,
+         * so the primary core owns when (and whether) the peer runs. */
+        CORE_GATE_OFF = <0x100C>;
+    };
+
+    constants-u32 {
+        /* The core clock the platform runs at on revision 1B silicon:
+         * PLL0 from the board's 16 MHz crystal, 16 * 150 / (8 * 2 * 1),
+         * NXP's own 150 MHz setting. Only the fallback if the
+         * boot-time decode of the selectors fails; the core reads them
+         * itself, and measures the result against the crystal. The
+         * boot ROM hands over at 48 MHz (FRO_HF 96 MHz through
+         * AHBCLKDIV 1, MEASURED), and revision 0A silicon stays on
+         * FRO_HF at 96 MHz, its ceiling being 100 MHz. */
+        CPU_HZ = <150000000>;
+        /* "RUN!"; any other value holds core 1 in its boot gate. */
+        CORE_GATE_RUN = <0x52554E21>;
+    };
+};

@@ -1,0 +1,62 @@
+/dts-v1/;
+
+/* Realtek RTD1619B (4x Cortex-A55): what the silicon has, for every
+ * board that carries it. A board's tree includes this and adds the
+ * console role, its parts, the DDR and its layout. Peripheral syscons
+ * sit on rbus at 0x9800_0000. Facts verified on the XpressReal T3. */
+
+/ {
+    thyra,driver-family = "rtd16xx";
+
+    cpus {
+        cluster-0 {
+            label = "A55";
+            core-0 { label = "A55_0"; arch = "armv8-a"; clock-mhz = <1500>; };
+            core-1 { label = "A55_1"; arch = "armv8-a"; clock-mhz = <1500>; };
+            core-2 { label = "A55_2"; arch = "armv8-a"; clock-mhz = <1500>; };
+            core-3 { label = "A55_3"; arch = "armv8-a"; clock-mhz = <1500>; };
+        };
+    };
+
+    /* UART0: Synopsys DW 16550, 32-bit spacing. Where it reaches, and
+     * whether it is the console, is the board's. */
+    serial@98007800 {
+        compatible = "snps,dw-apb-uart";
+        reg = <0x98007800 0x400>;
+        interrupts = <68>;
+        clock-frequency = <27000000>;
+        reg-shift = <2>;
+    };
+
+    /* GICv3: distributor, and one 128 KiB redistributor frame pair per
+     * core at GICR + N * 0x20000. */
+    gicd@ff100000 {
+        compatible = "thyra,mmio";
+        reg = <0xff100000 0x10000>;
+        thyra,export = "GICD";
+    };
+    gicr@ff140000 {
+        compatible = "thyra,mmio";
+        reg = <0xff140000 0x80000>;
+        thyra,export = "GICR";
+    };
+
+    /* SCPU wrapper syscon; the thermal sensor lives at +0xb00. */
+    syscon@9801d000 {
+        compatible = "thyra,mmio";
+        reg = <0x9801d000 0x1000>;
+        thyra,export = "SCPU_WRAPPER";
+    };
+    thermal@9801db00 {
+        compatible = "thyra,mmio";
+        reg = <0x9801db00 0x100>;
+        thyra,export = "THERMAL";
+    };
+
+    /* ISO GPIO: 82 pins in three banks of 32, at iso + 0x100. */
+    gpio@98007100 {
+        compatible = "thyra,mmio";
+        reg = <0x98007100 0x100>;
+        thyra,export = "GPIO";
+    };
+};

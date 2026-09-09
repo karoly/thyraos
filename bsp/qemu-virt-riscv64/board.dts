@@ -1,36 +1,16 @@
 /dts-v1/;
 
-/* QEMU virt, riscv64 flavor. clock-mhz 0 = emulated, lscore measures. */
+/* QEMU virt, riscv64 flavor, as launched by the harness. The machine
+ * is the chip fragment's; this file adds what the launch line
+ * decides. */
+
+/include/ "../../os/drivers/soc/qemu-virt-riscv64.dtsi"
 
 / {
     model = "QEMU virt (riscv64)";
 
-    cpus {
-        cluster-0 {
-            label = "HART";
-            core-0 { label = "HART_0"; arch = "riscv64"; };
-        };
-    };
-
-    /* ns16550a, divisor pre-programmed by OpenSBI. */
     serial@10000000 {
-        compatible = "ns16550a";
-        reg = <0x10000000 0x100>;
-        interrupts = <10>;
-        clock-frequency = <3686400>;
-        reg-shift = <0>;
         thyra,export = "CONSOLE";
-    };
-
-    plic@c000000 {
-        compatible = "thyra,mmio";
-        reg = <0x0c000000 0x600000>;
-        thyra,export = "PLIC";
-    };
-
-    /* time CSR rate (the DTB's timebase-frequency). */
-    constants-u64 {
-        TIMEBASE_HZ = <10000000>;
     };
 
     memory-map {

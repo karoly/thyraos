@@ -1,0 +1,167 @@
+/dts-v1/;
+
+/* NXP i.MX7D: what the silicon has, for every board that carries it.
+ * A board's tree includes this and adds the console role, the parts
+ * on the buses, the DDR and its layout, and may narrow a default here
+ * by naming the same node again. Facts verified on the Pico-Pi i.MX7D
+ * or against imx7s.dtsi / U-Boot sources, per that port's README. */
+
+/ {
+    /* Two A7s (one cluster; core 1 parks until SMP) and the M4 as a
+     * solo core outside the cluster topology. The A7 clock is measured
+     * by lscore (791.99 MHz vs the stated 792); the M4's 240 MHz is
+     * MEASURED via heartbeat cadence. */
+    cpus {
+        cluster-0 {
+            label = "A7";
+            core-0 { label = "A7_0"; arch = "armv7-a"; clock-mhz = <792>; };
+            core-1 { label = "A7_1"; arch = "armv7-a"; clock-mhz = <792>; };
+        };
+        solo {
+            core-0 { label = "M4"; arch = "armv7e-m"; clock-mhz = <240>; };
+        };
+    };
+
+    /* UART5 (Linux's /dev/ttymxc4). Which UART is a board's console
+     * is the board's; the bootloader leaves it configured and the
+     * driver only moves bytes. */
+    serial@30a70000 {
+        compatible = "fsl,imx7d-uart";
+        reg = <0x30a70000 0x10000>;
+        interrupts = <48>;
+        clock-frequency = <24000000>;
+        reg-shift = <0>;
+    };
+
+    /* GIC-400. */
+    gicd@31001000 {
+        compatible = "thyra,mmio";
+        reg = <0x31001000 0x1000>;
+        thyra,export = "GICD";
+    };
+    gicc@31002000 {
+        compatible = "thyra,mmio";
+        reg = <0x31002000 0x2000>;
+        thyra,export = "GICC";
+    };
+
+    /* Messaging Unit: the doorbell between the A7 and the M4. It has
+     * two sides and each core holds one, but both are visible from the
+     * A7's address map, which is what lets the A7 check the block, its
+     * clock and its bit positions by itself before the M4 is involved.
+     * Side A is the A7's, side B the M4's; both cores see the block at
+     * the same addresses, checked by reading side B from each of them.
+     *
+     * The two interrupt numbers are in different numbering schemes,
+     * because the two cores count interrupts differently. The SoC calls
+     * them shared peripheral interrupts 88 and 97; the A7's GIC counts
+     * from 32, so side A is INTID 120 there, while the M4's NVIC uses
+     * the peripheral number directly and side B is line 97 on it. Both
+     * were confirmed on silicon: ringing side A while side B's enable
+     * was set left bit 1 of the M4's NVIC ISPR3 set, which is line 97.
+     * Addresses from Linux's imx7s.dtsi. */
+    mu@30aa0000 {
+        compatible = "thyra,mmio";
+        reg = <0x30aa0000 0x10000>;
+        interrupts = <120>;
+        thyra,export = "MU_A";
+    };
+    mu@30ab0000 {
+        compatible = "thyra,mmio";
+        reg = <0x30ab0000 0x10000>;
+        interrupts = <97>;
+        thyra,export = "MU_B";
+    };
+
+    /* WDOG1: the reboot path (no architectural reset on this SoC). */
+    wdog@30280000 {
+        compatible = "thyra,mmio";
+        reg = <0x30280000 0x10000>;
+        interrupts = <78>;
+        thyra,export = "WDOG1";
+    };
+
+    /* uSDHC3 (fsl,imx7d-usdhc, GIC SPI 24). What hangs on it is the
+     * board's. */
+    usdhc@30b60000 {
+        compatible = "thyra,mmio";
+        reg = <0x30b60000 0x10000>;
+        interrupts = <24>;
+    };
+
+    /* The analog block. PLL_ARM lives here; the root slice that
+     * selects and divides it for the A7 is in the CCM, declared
+     * further down for the WiFi clock root and shared with this. */
+    anatop@30360000 {
+        compatible = "thyra,mmio";
+        reg = <0x30360000 0x10000>;
+        thyra,export = "ANATOP";
+    };
+
+    /* I2C4 (fsl,imx7d-i2c, GIC SPI 38). What hangs on it is the
+     * board's. */
+    i2c@30a50000 {
+        compatible = "thyra,mmio";
+        reg = <0x30a50000 0x10000>;
+        interrupts = <38>;
+    };
+
+    /* uSDHC2 (fsl,imx7d-usdhc, GIC SPI 23). */
+    usdhc@30b50000 {
+        compatible = "thyra,mmio";
+        reg = <0x30b50000 0x10000>;
+        interrupts = <23>;
+    };
+
+    /* GPIO4 and GPIO2. */
+    gpio@30230000 {
+        compatible = "thyra,mmio";
+        reg = <0x30230000 0x10000>;
+        thyra,export = "GPIO4";
+    };
+
+    /* ENET1: the Ethernet controller. The interrupt is the SoC's
+     * peripheral interrupt 120, which the A7's interrupt controller
+     * counts from 32, hence 152. The PHY, its interface and its reset
+     * line are the board's. */
+    ethernet@30be0000 {
+        compatible = "thyra,mmio";
+        reg = <0x30be0000 0x10000>;
+        interrupts = <152>;
+        thyra,export = "ENET1";
+    };
+
+    gpio@30210000 {
+        compatible = "thyra,mmio";
+        reg = <0x30210000 0x10000>;
+        thyra,export = "GPIO2";
+    };
+
+    /* IOMUXC and CCM, for the pad routing and clock root a bring-up
+     * must program itself (U-Boot only touches them for the
+     * peripherals it uses). */
+    iomuxc@30330000 {
+        compatible = "thyra,mmio";
+        reg = <0x30330000 0x10000>;
+        thyra,export = "IOMUXC";
+    };
+    ccm@30380000 {
+        compatible = "thyra,mmio";
+        reg = <0x30380000 0x10000>;
+        thyra,export = "CCM";
+    };
+
+    /* CAAM: its TRNG is the hardware entropy source (WiFi SNonce). */
+    caam@30900000 {
+        compatible = "thyra,mmio";
+        reg = <0x30900000 0x40000>;
+        thyra,export = "CAAM";
+    };
+
+    /* Only verified RAMs are listed; OCRAM_S/EPDC/PXP and the M4 TCMs
+     * join as they get checked against the reference manual. The DDR
+     * is the board's. */
+    memory-map {
+        m-ocram { label = "OCRAM"; kind = "sram"; reg = <0x00900000 0x20000>; };
+    };
+};

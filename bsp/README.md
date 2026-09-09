@@ -6,8 +6,10 @@ description, its bootable images, and its bring-up notes.
 ```
 bsp/<target>/
 ├── README.md      bring-up notes: flashing, console, verified pin facts, quirks
-├── board.dts      the hardware, as data: every fact the software may rely on
+├── board.dts      what the board adds to its chip: pins, fitted parts, external memory
 └── m7/ m4/ a7/ c906/ a55/   one image crate per core class (`cpu/` on the QEMU virts)
+
+os/drivers/soc/<chip>.dtsi   what the silicon has, included by every board that carries it
 ```
 
 ## The board is data, not code
@@ -17,6 +19,18 @@ A board contributes exactly one source file that a human writes,
 format, and it is the single place where a hardware fact is allowed to
 live: which pin the LED is on, where the console's registers are, how
 fast the crystal runs, which memory region the second core owns.
+
+The facts split in two layers. What the silicon has, the cores, the
+internal memories and their traps, the peripheral blocks with their
+addresses and interrupt lines, and the tree's default split of the
+chip between kernels, is written once as a chip fragment next to the
+drivers that speak to it, `os/drivers/soc/<chip>.dtsi`. The board's
+tree includes that fragment and adds what the board did: the pins it
+chose, the parts it soldered on (the console role, a sensor, a flash),
+the external memory, and the layout of that memory. A board may name
+a chip node again to add to it or to narrow a default; a board never
+invents silicon. So a second board on a chip already in the tree is a
+short file of pins and parts.
 
 `thyra-dtc` compiles that file at build time into two things: a set of
 Rust constants that code can use without parsing anything at runtime,

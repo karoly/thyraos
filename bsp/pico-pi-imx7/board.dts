@@ -1,139 +1,55 @@
 /dts-v1/;
 
 /* TechNexion Pico-Pi i.MX7D: the board's wiring as data, compiled by
- * thyra-dtc into the consts the board crate exports. Facts verified on
- * hardware or against imx7s.dtsi / U-Boot sources, per the port
- * README. */
+ * thyra-dtc into the consts the board crate exports. The silicon is
+ * the chip fragment's; this file adds what the board soldered on,
+ * the DDR and its layout. Facts verified on hardware or against
+ * imx7s.dtsi / U-Boot sources, per the port README. */
+
+/include/ "../../os/drivers/soc/imx7d.dtsi"
 
 / {
     model = "PICO-PI-IMX7";
 
-    /* Two A7s (one cluster; core 1 parks until SMP) and the M4 as a
-     * solo core outside the cluster topology. The A7 clock is measured
-     * by lscore (791.99 MHz vs the stated 792); the M4's 240 MHz is
-     * MEASURED via heartbeat cadence. */
-    cpus {
-        cluster-0 {
-            label = "A7";
-            core-0 { label = "A7_0"; arch = "armv7-a"; clock-mhz = <792>; };
-            core-1 { label = "A7_1"; arch = "armv7-a"; clock-mhz = <792>; };
-        };
-        solo {
-            core-0 { label = "M4"; arch = "armv7e-m"; clock-mhz = <240>; };
-        };
-    };
-
     /* UART5 -> the on-board FT232R debug port, 115200 8N1 (U-Boot and
-     * Linux's /dev/ttymxc4). The bootloader leaves it configured; the
-     * driver only moves bytes. */
+     * Linux's /dev/ttymxc4). */
     serial@30a70000 {
-        compatible = "fsl,imx7d-uart";
-        reg = <0x30a70000 0x10000>;
-        interrupts = <48>;
-        clock-frequency = <24000000>;
-        reg-shift = <0>;
         thyra,export = "CONSOLE";
     };
 
-    /* GIC-400. */
-    gicd@31001000 {
-        compatible = "thyra,mmio";
-        reg = <0x31001000 0x1000>;
-        thyra,export = "GICD";
-    };
-    gicc@31002000 {
-        compatible = "thyra,mmio";
-        reg = <0x31002000 0x2000>;
-        thyra,export = "GICC";
-    };
-
-    /* Messaging Unit: the doorbell between the A7 and the M4. It has
-     * two sides and each core holds one, but both are visible from the
-     * A7's address map, which is what lets the A7 check the block, its
-     * clock and its bit positions by itself before the M4 is involved.
-     * Side A is the A7's, side B the M4's; both cores see the block at
-     * the same addresses, checked by reading side B from each of them.
-     *
-     * The two interrupt numbers are in different numbering schemes,
-     * because the two cores count interrupts differently. The SoC calls
-     * them shared peripheral interrupts 88 and 97; the A7's GIC counts
-     * from 32, so side A is INTID 120 there, while the M4's NVIC uses
-     * the peripheral number directly and side B is line 97 on it. Both
-     * were confirmed on silicon: ringing side A while side B's enable
-     * was set left bit 1 of the M4's NVIC ISPR3 set, which is line 97.
-     * Addresses from Linux's imx7s.dtsi. */
-    mu@30aa0000 {
-        compatible = "thyra,mmio";
-        reg = <0x30aa0000 0x10000>;
-        interrupts = <120>;
-        thyra,export = "MU_A";
-    };
-    mu@30ab0000 {
-        compatible = "thyra,mmio";
-        reg = <0x30ab0000 0x10000>;
-        interrupts = <97>;
-        thyra,export = "MU_B";
-    };
-
-    /* WDOG1: the reboot path (no architectural reset on this SoC). */
-    wdog@30280000 {
-        compatible = "thyra,mmio";
-        reg = <0x30280000 0x10000>;
-        interrupts = <78>;
-        thyra,export = "WDOG1";
-    };
-
-    /* uSDHC3: the on-module eMMC (fsl,imx7d-usdhc, GIC SPI 24), the
-     * board's only storage; uSDHC1 is wired for a microSD slot this
-     * baseboard does not populate. Its first 8192 sectors hold the
-     * bootloader in raw sectors, which the device registration
-     * declares reserved so a format cannot reach them. */
+    /* uSDHC3: the on-module eMMC, the board's only storage; uSDHC1 is
+     * wired for a microSD slot this baseboard does not populate. Its
+     * first 8192 sectors hold the bootloader in raw sectors, which the
+     * device registration declares reserved so a format cannot reach
+     * them. */
     usdhc@30b60000 {
-        compatible = "thyra,mmio";
-        reg = <0x30b60000 0x10000>;
-        interrupts = <24>;
         thyra,export = "EMMC_SDHC";
-    };
-
-    /* The analog block. PLL_ARM lives here; the root slice that
-     * selects and divides it for the A7 is in the CCM, declared
-     * further down for the WiFi clock root and shared with this. */
-    anatop@30360000 {
-        compatible = "thyra,mmio";
-        reg = <0x30360000 0x10000>;
-        thyra,export = "ANATOP";
     };
 
     /* I2C4: the PFUZE3000 PMIC at 7-bit address 0x08, which is the
      * A7's supply among other rails. The bootloader brings this bus
      * up to identify the PMIC, so the pads, the clock root and the
      * divider are already set at hand-off and the driver only moves
-     * bytes. Facts from the vendor device tree (fsl,imx7d-i2c,
-     * GIC SPI 38) and the board's own bootloader support. */
+     * bytes. Facts from the vendor device tree and the board's own
+     * bootloader support. */
     i2c@30a50000 {
-        compatible = "thyra,mmio";
-        reg = <0x30a50000 0x10000>;
-        interrupts = <38>;
         thyra,export = "PMIC_I2C";
     };
 
     /* uSDHC2: the AP6335 (BCM4339) WiFi module's SDIO bus, 4-bit,
      * 3.3 V only. Facts from the vendor device tree read off the
-     * board (fsl,imx7d-usdhc, GIC SPI 23, non-removable). */
+     * board (non-removable). */
     usdhc@30b50000 {
-        compatible = "thyra,mmio";
-        reg = <0x30b50000 0x10000>;
-        interrupts = <23>;
         thyra,export = "WIFI_SDHC";
     };
 
-    /* GPIO4: bank carrying WL_REG_ON (IO16, the WiFi power rail
-     * switch, active high) per the vendor tree's wlreg_on regulator. */
-    gpio@30230000 {
-        compatible = "thyra,mmio";
-        reg = <0x30230000 0x10000>;
-        thyra,export = "GPIO4";
-    };
+    /* GPIO4 carries WL_REG_ON (IO16, the WiFi power rail switch,
+     * active high) per the vendor tree's wlreg_on regulator. GPIO2
+     * carries the board's one user LED on IO6, active high: read out
+     * of the board's own device tree at the U-Boot prompt (`fdt print
+     * /leds/led` gives gpio2 pin 6) and matching Linux's
+     * imx7d-pico-pi.dts, which routes pad EPDC_DATA06 to GPIO2_IO6 in
+     * mux mode 5. The M4 owns this LED. */
 
     /* The Ethernet controller's descriptor rings and frame buffers.
      * Inside SHARED_ADDR's window, so it inherits the non-cacheable
@@ -158,52 +74,12 @@
         thyra,export = "CAAM_DMA";
     };
 
-    /* ENET1: the Ethernet controller behind the RJ45. Read out of the
-     * board's own device tree at the U-Boot prompt: RGMII with the
-     * physical layer chip at management address 1, whose reset line is
-     * GPIO6_IO11 active low. The interrupt is the SoC's peripheral
-     * interrupt 120, which the A7's interrupt controller counts from
-     * 32, hence 152. U-Boot brings this block up far enough to fetch an
-     * address by the dynamic host configuration protocol, so the board
-     * is known good independently of this driver. */
-    ethernet@30be0000 {
-        compatible = "thyra,mmio";
-        reg = <0x30be0000 0x10000>;
-        interrupts = <152>;
-        thyra,export = "ENET1";
-    };
-
-    /* GPIO2: the bank carrying the board's one user LED on IO6, active
-     * high. Read out of the board's own device tree at the U-Boot
-     * prompt (`fdt print /leds/led` gives gpio2 pin 6) and matching
-     * Linux's imx7d-pico-pi.dts, which routes pad EPDC_DATA06 to
-     * GPIO2_IO6 in mux mode 5. The M4 owns this LED. */
-    gpio@30210000 {
-        compatible = "thyra,mmio";
-        reg = <0x30210000 0x10000>;
-        thyra,export = "GPIO2";
-    };
-
-    /* IOMUXC and CCM, for the pad routing and clock root the WiFi
-     * bring-up must program itself (U-Boot only touches them for the
-     * peripherals it uses). */
-    iomuxc@30330000 {
-        compatible = "thyra,mmio";
-        reg = <0x30330000 0x10000>;
-        thyra,export = "IOMUXC";
-    };
-    ccm@30380000 {
-        compatible = "thyra,mmio";
-        reg = <0x30380000 0x10000>;
-        thyra,export = "CCM";
-    };
-
-    /* CAAM: its TRNG is the hardware entropy source (WiFi SNonce). */
-    caam@30900000 {
-        compatible = "thyra,mmio";
-        reg = <0x30900000 0x40000>;
-        thyra,export = "CAAM";
-    };
+    /* ENET1 behind the RJ45. Read out of the board's own device tree
+     * at the U-Boot prompt: RGMII with the physical layer chip at
+     * management address 1, whose reset line is GPIO6_IO11 active
+     * low. U-Boot brings this block up far enough to fetch an address
+     * by the dynamic host configuration protocol, so the board is
+     * known good independently of this driver. */
 
     /* DDR3L as U-Boot's bdinfo reports it. */
     dram {
@@ -212,11 +88,8 @@
         thyra,export = "DRAM";
     };
 
-    /* Only verified RAMs are listed; OCRAM_S/EPDC/PXP and the M4 TCMs
-     * join as they get checked against the reference manual. */
     memory-map {
         m-dram  { label = "DRAM";  kind = "dram"; reg = <0x80000000 0x20000000>; speed = "DDR3L"; };
-        m-ocram { label = "OCRAM"; kind = "sram"; reg = <0x00900000 0x20000>; };
     };
 
     /* DDR layout. U-Boot enters the A7 image at LOAD_ADDR; the A7 copies

@@ -1,0 +1,82 @@
+/dts-v1/;
+
+/* Kendryte K210: what the silicon has, for every board that carries
+ * it. A board's tree includes this and adds the console role and its
+ * parts. Peripheral facts are from Linux's
+ * arch/riscv/boot/dts/canaan/k210.dtsi, which is the closest thing to
+ * an authoritative K210 memory map; anything not yet exercised on
+ * hardware is marked VERIFY, per house rule.
+ *
+ * The K210 implements MACHINE and USER modes only. There is no
+ * supervisor mode and no usable MMU, so this chip runs the M-mode
+ * variant of arch/riscv64 and there is no SBI beneath it. */
+
+/ {
+    /* Two identical RV64IMAFDC harts. ThyraOS boots on hart 0; hart 1
+     * is parked at reset until SMP bring-up is written for this part
+     * (there is no PSCI and no SBI HSM here, so it needs the K210's
+     * own CLINT IPI). The clock is the value the SoC reports at boot,
+     * not a datasheet constant: `lscore` measures it. */
+    cpus {
+        cluster-0 {
+            label = "K210";
+            core-0 { label = "K210_0"; arch = "riscv64"; clock-mhz = <400>; };
+            core-1 { label = "K210_1"; arch = "riscv64"; clock-mhz = <400>; };
+        };
+    };
+
+    /* UARTHS, the SiFive-style high-speed UART. It is NOT a 16550: its
+     * registers are txdata/rxdata/txctrl/rxctrl/ie/ip/div and it has
+     * no FIFO status register, only full/empty flags in the data
+     * registers themselves. Where it reaches is the board's. */
+    serial@38000000 {
+        compatible = "sifive,uart0";
+        reg = <0x38000000 0x1000>;
+        interrupts = <33>;
+        clock-frequency = <390000000>;
+        reg-shift = <0>;
+    };
+
+    plic@c000000 {
+        compatible = "thyra,mmio";
+        reg = <0x0c000000 0x400000>;
+        thyra,export = "PLIC";
+    };
+    clint@2000000 {
+        compatible = "thyra,mmio";
+        reg = <0x02000000 0x10000>;
+        thyra,export = "CLINT";
+    };
+
+    /* System controller. The soft-reset register is at +0x30, bit 0
+     * (Linux includes it as K210_SYSCTL_SOFT_RESET in
+     * soc/canaan/k210-sysctl.h); `reboot` writes it and lands back in
+     * the stock flash firmware, since ThyraOS lives only in SRAM. */
+    sysctl@50440000 {
+        compatible = "thyra,mmio";
+        reg = <0x50440000 0x1000>;
+        thyra,export = "SYSCTL";
+    };
+
+    /* 6 MiB of on-chip SRAM, contiguous: 4 MiB SRAM0 and 2 MiB SRAM1.
+     * There is no DRAM on this part. The further 2 MiB of AI SRAM at
+     * 0x80600000 is addressable only while the KPU's PLL1 clock runs,
+     * which nothing here enables yet: keep it out of the pool until
+     * that is written and VERIFYed, or the allocator hands out memory
+     * that bus-faults. */
+    memory-map {
+        m-sram { label = "SRAM"; kind = "sram"; reg = <0x80000000 0x00600000>; };
+    };
+
+    constants-u64 {
+        /* CLINT mtime rate. Fixed at 7.8 MHz, independent of the CPU
+         * clock, which is what makes it usable as a time reference. */
+        TIMEBASE_HZ = <7800000>;
+    };
+
+    constants-usize {
+        /* The boot ROM copies the image here and enters it in M-mode.
+         * kflash --sram loads to the same address. */
+        LOAD_ADDR = <0x80000000>;
+    };
+};

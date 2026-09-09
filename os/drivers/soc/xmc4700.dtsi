@@ -1,0 +1,81 @@
+/dts-v1/;
+
+/* Infineon XMC4700 (F144K2048): what the silicon has, for every board
+ * that carries it. A board's tree includes this and adds the pins,
+ * the fitted parts and any external memory, and may narrow a default
+ * here by naming the same node again. Every fact here is
+ * silicon-verified on the Relax Kit (its README for the war stories). */
+
+/ {
+    thyra,driver-family = "xmc4";
+
+    cpus {
+        cluster-0 {
+            label = "M4";
+            core-0 { label = "M4_0"; arch = "armv7e-m"; clock-mhz = <144>; };
+        };
+    };
+
+    /* USIC0_CH0 as a UART. clock-frequency mirrors PERIPH_HZ below:
+     * the ROM's boot clock, MEASURED at 36.6 MHz (not the documented
+     * 24), used only as the fallback when the PLL bring-up fails. The
+     * pins, the input-mux source and the console role are the
+     * board's. */
+    serial@40030000 {
+        compatible = "infineon,usic-uart";
+        reg = <0x40030000 0x200>;
+        clock-frequency = <36600000>;
+        reg-shift = <0>;
+    };
+
+    /* ETH0, the on-chip MAC. The PHY, its interface and the pins are
+     * the board's. */
+    ethernet@5000C000 {
+        compatible = "thyra,mmio";
+        reg = <0x5000C000 0x2000>;
+    };
+    /* DSRAM2, the block the manual sets aside for communication
+     * masters: DMA rings and buffers at the bottom (driver layout),
+     * frame scratch and the netd stack above (platform layout). Kept
+     * out of the linker script; this export is the single source of
+     * the base address. */
+    eth-sram {
+        compatible = "thyra,region";
+        reg = <0x20020000 0x20000>;
+        thyra,export = "ETH_SRAM";
+    };
+
+    /* USIC2_CH1, the channel a board may hang a serial NOR on. */
+    spi-flash@48024200 {
+        compatible = "thyra,mmio";
+        reg = <0x48024200 0x200>;
+    };
+
+    /* The SDMMC (a standard SDHCI layout, unlike the STM32H7's own
+     * IP). Whether a slot is wired, and its write policy, are the
+     * board's. */
+    sdmmc@4801C000 {
+        compatible = "thyra,mmio";
+        reg = <0x4801C000 0x1000>;
+        thyra,export = "SDMMC";
+    };
+
+    /* XMC4700-F144K2048: 2 MiB flash, 352 KiB SRAM in three blocks.
+     * PSRAM sits at the TOP of the code region (0x1FFE8000, ending at
+     * 0x20000000 where DSRAM1 begins), not at 0x10000000: that whole
+     * range is reserved and bus-faults (probed the hard way; RM
+     * memory map agrees). */
+    memory-map {
+        m-flash  { label = "FLASH";  kind = "flash"; reg = <0x08000000 0x200000>; };
+        m-psram  { label = "PSRAM1"; kind = "sram";  reg = <0x1FFE8000 0x18000>; speed = "code"; };
+        m-dsram1 { label = "DSRAM1"; kind = "sram";  reg = <0x20000000 0x20000>; speed = "system"; };
+        m-dsram2 { label = "DSRAM2"; kind = "sram";  reg = <0x20020000 0x20000>; speed = "comm"; };
+    };
+
+    constants-u32 {
+        /* Boot-ROM clock, MEASURED on silicon (tick counting + baud
+         * scanning agreed on 36.6 MHz); the PLL path replaces it with
+         * 144 MHz at runtime. */
+        PERIPH_HZ = <36600000>;
+    };
+};

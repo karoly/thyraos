@@ -1,58 +1,36 @@
 /dts-v1/;
 
 /* Infineon XMC4700 Relax Kit: the board's wiring as data, compiled by
- * thyra-dtc into the consts the board crate exports. Every fact here
- * is silicon-verified (see the board README for the war stories).
- * Pin syntax: numeric-port dialect, P<port>.<pin>[.<alt>]. */
+ * thyra-dtc into the consts the board crate exports. The silicon is
+ * the chip fragment's; this file adds what the board soldered on and
+ * the pins it chose. Every fact here is silicon-verified (see the
+ * board README for the war stories). Pin syntax: numeric-port
+ * dialect, P<port>.<pin>[.<alt>]. */
+
+/include/ "../../os/drivers/soc/xmc4700.dtsi"
 
 / {
     model = "XMC4700 Relax Kit";
-    thyra,driver-family = "xmc4";
 
-    cpus {
-        cluster-0 {
-            label = "M4";
-            core-0 { label = "M4_0"; arch = "armv7e-m"; clock-mhz = <144>; };
-        };
-    };
-
-    /* USIC0_CH0 -> the on-board J-Link virtual COM, 115200 8N1.
-     * clock-frequency mirrors PERIPH_HZ below: the ROM's boot clock,
-     * MEASURED at 36.6 MHz (not the documented 24), used only as the
-     * fallback when the PLL bring-up fails. TX is P1.5 ALT2; RX P1.4
-     * feeds input mux DX0B (CONSOLE_DX0_SOURCE). */
+    /* The console: USIC0_CH0 -> the on-board J-Link virtual COM,
+     * 115200 8N1. TX is P1.5 ALT2; RX P1.4 feeds input mux DX0B
+     * (CONSOLE_DX0_SOURCE). */
     serial@40030000 {
-        compatible = "infineon,usic-uart";
-        reg = <0x40030000 0x200>;
-        clock-frequency = <36600000>;
-        reg-shift = <0>;
         pins = "P1.5.2", "P1.4";
         thyra,export = "CONSOLE";
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
     };
 
-    /* ETH0, the on-chip MAC, wired to the board's PHY over RMII
-     * (KSZ8081-class part at address 0; wiring cross-checked against
-     * the vendor pin map and the board's upstream device trees).
-     * Station management: MDC is a plain ALT1 output, but MDIO is
-     * bidirectional and P2.0 hands it to the MAC via hardware
-     * control (HWSEL = HW0), so its pin carries no alt digit. */
+    /* ETH0 wired to the board's PHY over RMII (KSZ8081-class part at
+     * address 0; wiring cross-checked against the vendor pin map and
+     * the board's upstream device trees). Station management: MDC is
+     * a plain ALT1 output, but MDIO is bidirectional and P2.0 hands it
+     * to the MAC via hardware control (HWSEL = HW0), so its pin
+     * carries no alt digit. */
     ethernet@5000C000 {
-        compatible = "thyra,mmio";
-        reg = <0x5000C000 0x2000>;
         pins = "P2.0", "P2.7.1"; /* MDIO ("MDO" in the datasheet), MDC */
         thyra,export = "ETH";
         thyra,pin-exports = "ETH_MDIO", "ETH_MDC";
-    };
-    /* DSRAM2, the block the manual sets aside for communication
-     * masters: DMA rings and buffers at the bottom (driver layout),
-     * frame scratch and the netd stack above (platform layout). Kept
-     * out of the linker script; this export is the single source of
-     * the base address. */
-    eth-sram {
-        compatible = "thyra,region";
-        reg = <0x20020000 0x20000>;
-        thyra,export = "ETH_SRAM";
     };
 
     /* 32-Mbit Micron N25Q032A serial NOR on USIC2_CH1, plain-SPI wiring
@@ -62,23 +40,15 @@
      * pins QSPI_NCS / QSPI_WP / QSPI_HOLD; the last two idle high or
      * the chip holds/write-protects itself. */
     spi-flash@48024200 {
-        compatible = "thyra,mmio";
-        reg = <0x48024200 0x200>;
         pins = "P4.2.4", "P4.7.1", "P4.6", "P4.3", "P4.5", "P4.4";
         thyra,export = "QSPI";
         thyra,pin-exports = "QSPI_CLK", "QSPI_MOSI", "QSPI_MISO",
                             "QSPI_NCS", "QSPI_WP", "QSPI_HOLD";
     };
 
-    /* microSD slot on the SDMMC (a standard SDHCI layout, unlike the
-     * STM32H7's own IP). Write policy is this board's, not a hardware
+    /* The microSD slot's write policy is this board's, not a hardware
      * fact: the slot holds a scratch card now, so it is writable; add
      * thyra,read-only back if a card someone cares about goes in. */
-    sdmmc@4801C000 {
-        compatible = "thyra,mmio";
-        reg = <0x4801C000 0x1000>;
-        thyra,export = "SDMMC";
-    };
 
     /* The microSD pins (board manual Table 9) are HARDWARE-controlled
      * (HWSEL = HW0), not ALT-muxed: the alt digit is deliberately
@@ -107,24 +77,7 @@
         button-1 { label = "BUTTON2"; gpios = "P15.12"; active-low; };
     };
 
-    /* XMC4700-F144K2048: 2 MiB flash, 352 KiB SRAM in three blocks.
-     * PSRAM sits at the TOP of the code region (0x1FFE8000, ending at
-     * 0x20000000 where DSRAM1 begins), not at 0x10000000: that whole
-     * range is reserved and bus-faults (probed the hard way; RM
-     * memory map agrees). */
-    memory-map {
-        m-flash  { label = "FLASH";  kind = "flash"; reg = <0x08000000 0x200000>; };
-        m-psram  { label = "PSRAM1"; kind = "sram";  reg = <0x1FFE8000 0x18000>; speed = "code"; };
-        m-dsram1 { label = "DSRAM1"; kind = "sram";  reg = <0x20000000 0x20000>; speed = "system"; };
-        m-dsram2 { label = "DSRAM2"; kind = "sram";  reg = <0x20020000 0x20000>; speed = "comm"; };
-    };
-
     constants-u32 {
-        /* Boot-ROM clock, MEASURED on silicon (tick counting + baud
-         * scanning agreed on 36.6 MHz); the PLL path replaces it with
-         * 144 MHz at runtime. */
-        PERIPH_HZ = <36600000>;
-
         /* LED1 (P5.9) can be driven by the timer instead of the CPU:
          * the RM's port table gives it CCU80.OUT20 on ALT3, which is
          * slice 2's first output. Which slice reaches which pin is

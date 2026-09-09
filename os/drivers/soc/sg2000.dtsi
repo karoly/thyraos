@@ -1,0 +1,48 @@
+/dts-v1/;
+
+/* SOPHGO SG2000 (T-Head C906): what the silicon has, for every board
+ * that carries it. A board's tree includes this and adds the console
+ * role, its parts, the DDR and its layout. Facts from the SG2000
+ * device tree / TRM; anything not yet exercised on hardware is marked
+ * VERIFY, per house rule. */
+
+/ {
+    /* Only the big C906 runs ThyraOS; the little one runs SOPHGO's
+     * CVIRTOS and the 8051 is the low-power domain. */
+    cpus {
+        cluster-0 {
+            label = "C906";
+            core-0 { label = "C906_0"; arch = "riscv64"; clock-mhz = <1000>; };
+        };
+        solo {
+            core-0 { label = "C906L"; arch = "riscv64"; clock-mhz = <700>; };
+            core-1 { label = "MCS51"; arch = "mcs-51"; };
+        };
+    };
+
+    /* UART0: Synopsys DW 16550, 32-bit spacing. The PLIC source
+     * number is VERIFY at bring-up. Where it reaches is the board's. */
+    serial@4140000 {
+        compatible = "snps,dw-apb-uart";
+        reg = <0x04140000 0x100>;
+        interrupts = <44>;
+        clock-frequency = <25000000>;
+        reg-shift = <2>;
+    };
+
+    plic@70000000 {
+        compatible = "thyra,mmio";
+        reg = <0x70000000 0x4000000>;
+        thyra,export = "PLIC";
+    };
+    clint@74000000 {
+        compatible = "thyra,mmio";
+        reg = <0x74000000 0x10000>;
+        thyra,export = "CLINT";
+    };
+
+    constants-u64 {
+        /* CLINT mtime rate; also the SBI timer's unit. */
+        TIMEBASE_HZ = <25000000>;
+    };
+};
