@@ -19,8 +19,16 @@
 
 #![no_std]
 
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use thyra_hal::dt::PinRef;
 use thyra_hal::{InputFromPin, InputPin, OutputFromPin, OutputPin, Pull, WaitEdge};
+use thyra_kernel::dev;
+
+/// What an LED's `state` file reads: the level the holder last drove.
+pub const LED_STATE_UNKNOWN: u8 = 0;
+pub const LED_STATE_OFF: u8 = 1;
+pub const LED_STATE_ON: u8 = 2;
 
 /// An LED node from the board tree: its pin and which level lights it.
 #[derive(Clone, Copy)]
@@ -43,27 +51,44 @@ pub struct ButtonNode {
 pub struct Led<O: OutputPin> {
     out: O,
     active_high: bool,
+    lit: bool,
+    /// The registry entry this handle holds, released when it drops.
+    dev: Option<&'static dev::Device>,
+    /// Where the entry's `state` file reads from.
+    state: Option<&'static AtomicU8>,
 }
 
 impl<O: OutputPin> Led<O> {
     /// Wrap an already-configured output; drives it off at once, so a
     /// freshly claimed LED starts dark whatever its polarity.
     pub fn new(out: O, active_high: bool) -> Self {
-        let mut led = Led { out, active_high };
+        let mut led = Led { out, active_high, lit: false, dev: None, state: None };
         led.off();
         led
     }
 
+    fn record(&self) {
+        if let Some(s) = self.state {
+            s.store(if self.lit { LED_STATE_ON } else { LED_STATE_OFF }, Ordering::Relaxed);
+        }
+    }
+
     pub fn on(&mut self) {
         self.out.set_state(self.active_high);
+        self.lit = true;
+        self.record();
     }
 
     pub fn off(&mut self) {
         self.out.set_state(!self.active_high);
+        self.lit = false;
+        self.record();
     }
 
     pub fn toggle(&mut self) {
         self.out.toggle();
+        self.lit = !self.lit;
+        self.record();
     }
 }
 
@@ -72,18 +97,39 @@ impl<O: OutputFromPin> Led<O> {
     pub fn bind(node: LedNode) -> Self {
         Self::new(O::output_from(node.pin), node.active_high)
     }
+
+    /// As [`bind`](Self::bind), for a handle the registry hands out:
+    /// the entry is released when the handle drops, and its `state`
+    /// file follows what the handle drives.
+    pub fn bind_registered(node: LedNode, dev: &'static dev::Device, state: &'static AtomicU8) -> Self {
+        let mut led = Self::bind(node);
+        led.dev = Some(dev);
+        led.state = Some(state);
+        led.record();
+        led
+    }
+}
+
+impl<O: OutputPin> Drop for Led<O> {
+    fn drop(&mut self) {
+        if let Some(d) = self.dev {
+            dev::release(d);
+        }
+    }
 }
 
 /// A button that owns its input and knows which level means pressed.
 pub struct Button<I: InputPin> {
     input: I,
     active_high: bool,
+    /// The registry entry this handle holds, released when it drops.
+    dev: Option<&'static dev::Device>,
 }
 
 impl<I: InputPin> Button<I> {
     /// Wrap an already-configured input.
     pub fn new(input: I, active_high: bool) -> Self {
-        Button { input, active_high }
+        Button { input, active_high, dev: None }
     }
 
     pub fn is_pressed(&self) -> bool {
@@ -98,6 +144,22 @@ impl<I: InputFromPin> Button<I> {
     pub fn bind(node: ButtonNode) -> Self {
         let pull = if node.active_high { Pull::Down } else { Pull::Up };
         Self::new(I::input_from(node.pin, pull), node.active_high)
+    }
+
+    /// As [`bind`](Self::bind), for a handle the registry hands out:
+    /// the entry is released when the handle drops.
+    pub fn bind_registered(node: ButtonNode, dev: &'static dev::Device) -> Self {
+        let mut b = Self::bind(node);
+        b.dev = Some(dev);
+        b
+    }
+}
+
+impl<I: InputPin> Drop for Button<I> {
+    fn drop(&mut self) {
+        if let Some(d) = self.dev {
+            dev::release(d);
+        }
     }
 }
 

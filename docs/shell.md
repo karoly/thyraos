@@ -56,8 +56,18 @@ across volumes). `mkfs <dev> yes [littlefs|fat16|fat32|exfat]` is a
 pure formatter: littlefs on a flash device, else the FAT family sized to
 the device; a fresh volume starts empty and is populated with `cp`.
 
-- `/dev`: registered devices (block, console, rng) with one-line info.
-- `/dt`: the firmware-passed device tree; `cat` prints properties.
+- `/dev`: the index of registered devices: name, class, the tree node
+  the driver bound, one-line info. `cat /dev/<name>` prints the node,
+  who holds the device, and its live state.
+- `/dt`: the device tree, one directory per node, one file per
+  property; `cat` prints them. A node whose driver came up also
+  carries the driver's files, one fact each and present only while
+  the fact holds: `driver`, `state` (the live reading), `owner` (the
+  holding thread's name, or the mount path of a mounted volume),
+  `thread` (the holder's id, beside a thread owner), `blocks` and
+  `erase-block` for storage. `owner` and `thread` show when the hold
+  began, as time since boot (ADR 0004). LEDs and buttons are devices
+  here too (`led0`, `button0`), generated from the tree.
 - `/mnt/<vol>`: mounted volumes: FAT16, FAT32 or exFAT on a block
   device, littlefs on a flash device (the on-board NOR parts).
 - `/rom`: files built into the image (the demo apps), the seed corn

@@ -16,6 +16,7 @@
 
 use thyra_hal::{BlockDevice, BlockError, BusError};
 
+use crate::sched::{self, ThreadId};
 use crate::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,6 +180,11 @@ pub struct Device {
     pub class: Class,
     /// One human sentence for `cat /dev/<name>` ("4 GB eMMC on SDMMC1").
     pub info: &'static str,
+    /// The device-tree node this driver bound, as its path under
+    /// `/dt` ("/flash@400c8000", "/leds/led-0"), so the tree view can
+    /// hang the driver's files (its state, its owner) under the node's
+    /// wiring facts. `None` for a driver with no node yet.
+    pub node: Option<&'static str>,
     pub block: Option<&'static dyn Block>,
     /// The same device in its erase-block geometry, when it has one;
     /// `mount` prefers a flash filesystem here and `mkfs` defaults to it.
@@ -245,4 +251,86 @@ pub fn first(class: Class) -> Option<&'static Device> {
 pub fn all() -> impl Iterator<Item = &'static Device> {
     let snapshot: [Option<&'static Device>; SLOTS] = *DEVICES.lock();
     snapshot.into_iter().flatten()
+}
+
+/// The device bound to the tree node at `path` (`/leds/led-0`).
+pub fn by_node(path: &str) -> Option<&'static Device> {
+    DEVICES.lock().iter().flatten().find(|d| d.node == Some(path)).copied()
+}
+
+// ---- ownership ------------------------------------------------------------
+//
+// Who holds a device that can be held: an LED, a button, a serial port
+// a task has taken. One holder at a time, recorded as the thread that
+// claimed it and the tick it did so; released explicitly, when the
+// handle is dropped, or when the holding thread exits or is killed, so
+// a device is never left taken by a thread that is gone. Kept in a
+// critical section rather than behind the blocking mutex, because the
+// exit paths that release run where blocking is not allowed.
+
+/// Who holds a device, and since when (a kernel tick).
+#[derive(Clone, Copy)]
+pub struct Owner {
+    pub thread: ThreadId,
+    pub name: &'static str,
+    pub since: u32,
+}
+
+struct Holding {
+    dev: *const Device,
+    owner: Owner,
+}
+
+static mut OWNERS: [Option<Holding>; SLOTS] = [const { None }; SLOTS];
+
+fn with_owners<R>(f: impl FnOnce(&mut [Option<Holding>; SLOTS]) -> R) -> R {
+    // SAFETY: the table is only ever touched inside the kernel's
+    // critical section, one core at a time.
+    sched::with_irqs_off(|_| f(unsafe { &mut *core::ptr::addr_of_mut!(OWNERS) }))
+}
+
+/// Take `dev` for the calling thread. False when someone already holds
+/// it (or the table is full, which is a diagnostic, not a panic).
+pub fn claim(dev: &'static Device) -> bool {
+    let owner = Owner { thread: sched::current(), name: sched::current_name(), since: crate::timer::ticks() };
+    with_owners(|t| {
+        if t.iter().flatten().any(|h| core::ptr::eq(h.dev, dev)) {
+            return false;
+        }
+        match t.iter_mut().find(|s| s.is_none()) {
+            Some(slot) => {
+                *slot = Some(Holding { dev, owner });
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+/// Give `dev` back, whoever holds it.
+pub fn release(dev: &'static Device) {
+    with_owners(|t| {
+        for slot in t.iter_mut() {
+            if slot.as_ref().is_some_and(|h| core::ptr::eq(h.dev, dev)) {
+                *slot = None;
+            }
+        }
+    })
+}
+
+/// Give back everything thread `id` holds: the scheduler calls this
+/// when a thread exits or is killed.
+pub fn release_thread(id: ThreadId) {
+    with_owners(|t| {
+        for slot in t.iter_mut() {
+            if slot.as_ref().is_some_and(|h| h.owner.thread == id) {
+                *slot = None;
+            }
+        }
+    })
+}
+
+/// Who holds `dev`, if anyone.
+pub fn owner(dev: &Device) -> Option<Owner> {
+    with_owners(|t| t.iter().flatten().find(|h| core::ptr::eq(h.dev, dev)).map(|h| h.owner))
 }

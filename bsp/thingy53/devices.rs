@@ -160,6 +160,7 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     name: "flash0",
     class: dev::Class::Block,
     info: "8 MiB MX25R6435F NOR, bit-banged SPI (mode 0)",
+    node: None,
     block: Some(&FLASH),
     flash: Some(&FLASH),
     reserved: 0,

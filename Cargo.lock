@@ -272,6 +272,7 @@ name = "thyra-board-devices"
 version = "0.1.0"
 dependencies = [
  "thyra-hal",
+ "thyra-kernel",
 ]
 
 [[package]]

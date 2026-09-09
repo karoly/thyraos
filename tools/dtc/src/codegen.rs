@@ -162,7 +162,21 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
         if has_leds || has_buttons {
             gen_ownership(family, has_leds, has_buttons, &mut out);
         }
+    } else if has_buttons {
+        out.push_str("\nfn __thyra_button_state(_i: usize) {\n    thyra_kernel::kprintln!(\"  no driver family to read the pad\");\n}\n");
     }
+    // Everything the board contributes to the registry: its own
+    // `devices.rs`, then the tree's LEDs and buttons. The chip image
+    // calls this once, after registering the chip's own devices.
+    let family = root.str_prop("thyra,driver-family").is_some();
+    out.push_str("\n/// Register the board's devices: its `devices.rs`, then the tree's LEDs and buttons.\npub fn register_devices() {\n    crate::devices::register();\n");
+    if family && has_leds {
+        out.push_str("    for d in LED_DEVICES.iter() {\n        let _ = thyra_kernel::dev::register(d);\n    }\n");
+    }
+    if family && has_buttons {
+        out.push_str("    for d in BUTTON_DEVICES.iter() {\n        let _ = thyra_kernel::dev::register(d);\n    }\n");
+    }
+    out.push_str("}\n");
     Ok(out)
 }
 
@@ -178,18 +192,19 @@ fn gen_ownership(family: &str, leds: bool, buttons: bool, out: &mut String) {
             "\n/// This board's button: the generic board device over the family's input pin.\npub type Button = thyra_board_devices::Button<{gpio}::Input>;\n"
         ));
     }
-    out.push_str(
-        "\nfn __thyra_claim(taken: &core::sync::atomic::AtomicU32, i: usize, count: usize) -> bool {\n    i < count && taken.fetch_or(1 << i, core::sync::atomic::Ordering::AcqRel) & (1 << i) == 0\n}\n",
-    );
+    // Ownership is the registry's: `claim` records the calling thread
+    // against the device and refuses a second taker; the handle gives
+    // the device back when it drops, and the scheduler gives back
+    // whatever a thread held when it exits.
     if leds {
-        out.push_str(&format!(
-            "\nstatic __THYRA_LEDS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);\n/// Claim the LED at silkscreen index `i` ([`LED_NAMES`]); `None` if it\n/// does not exist or is already owned.\npub fn take_led(i: usize) -> Option<Led> {{\n    __thyra_claim(&__THYRA_LEDS_TAKEN, i, LED_NAMES.len()).then(|| Led::bind(LED_NODES[i]))\n}}\n"
-        ));
+        out.push_str(
+            "\n/// Claim the LED at silkscreen index `i` ([`LED_NAMES`]); `None` if it\n/// does not exist or is already owned.\npub fn take_led(i: usize) -> Option<Led> {\n    (i < LED_NAMES.len() && thyra_kernel::dev::claim(&LED_DEVICES[i]))\n        .then(|| Led::bind_registered(LED_NODES[i], &LED_DEVICES[i], &__THYRA_LED_STATE[i]))\n}\n",
+        );
     }
     if buttons {
-        out.push_str(&format!(
-            "\nstatic __THYRA_BUTTONS_TAKEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);\n/// Claim the button at silkscreen index `i` ([`BUTTON_NAMES`]).\npub fn take_button(i: usize) -> Option<Button> {{\n    __thyra_claim(&__THYRA_BUTTONS_TAKEN, i, BUTTON_NAMES.len()).then(|| Button::bind(BUTTON_NODES[i]))\n}}\n"
-        ));
+        out.push_str(
+            "\n/// Claim the button at silkscreen index `i` ([`BUTTON_NAMES`]).\npub fn take_button(i: usize) -> Option<Button> {\n    (i < BUTTON_NAMES.len() && thyra_kernel::dev::claim(&BUTTON_DEVICES[i]))\n        .then(|| Button::bind_registered(BUTTON_NODES[i], &BUTTON_DEVICES[i]))\n}\n\n/// A button's `state` file: the pad now, read through a handle of its own.\nfn __thyra_button_state(i: usize) {\n    let b = Button::bind(BUTTON_NODES[i]);\n    thyra_kernel::kprintln!(\"  {}\", if b.is_pressed() { \"pressed\" } else { \"released\" });\n}\n",
+        );
     }
 }
 
@@ -231,6 +246,9 @@ fn gen_device(node: &Node, out: &mut String) -> Result<(), CodegenError> {
         "pub const {export}_READ_ONLY: bool = {};\n",
         node.flag("thyra,read-only")
     ));
+    // The node's path under `/dt`, for the driver's registry entry to
+    // name the node it bound.
+    out.push_str(&format!("pub const {export}_PATH: &str = \"/{}\";\n", node.name));
     // Exported pins ride along, paired positionally with `pins`.
     let exports = node.strings("thyra,pin-exports").unwrap_or(&[]);
     let pins = node.strings("pins").unwrap_or(&[]);
@@ -327,6 +345,44 @@ fn gen_led_set(
         "pub const {prefix}_NODES: [thyra_board_devices::{ty}; {}] = [\n    {},\n];\n",
         nodes.len(),
         nodes.join(",\n    ")
+    ));
+    // The registry entries: one device per node, named by index
+    // (`led0`, `button1`), bound to its tree node, with a `state`
+    // file (an LED's last driven level, a button's level now).
+    let kind = prefix.to_lowercase();
+    let mut devices = Vec::new();
+    let mut status_fns = String::new();
+    for (i, child) in node.children.iter().enumerate() {
+        let label = child.str_prop("label").unwrap_or("?");
+        let gpio = child.str_prop("gpios").unwrap_or("?");
+        let polarity = if child.flag("active-low") { "low" } else { "high" };
+        let status_fn = format!("__thyra_{kind}_status_{i}");
+        if prefix == "LED" {
+            status_fns.push_str(&format!(
+                "fn {status_fn}() {{\n    thyra_kernel::kprintln!(\"  {{}}\", match __THYRA_LED_STATE[{i}].load(core::sync::atomic::Ordering::Relaxed) {{\n        thyra_board_devices::LED_STATE_ON => \"on\",\n        thyra_board_devices::LED_STATE_OFF => \"off\",\n        _ => \"never driven\",\n    }});\n}}\n"
+            ));
+        } else {
+            status_fns.push_str(&format!(
+                "fn {status_fn}() {{\n    __thyra_button_state({i});\n}}\n"
+            ));
+        }
+        devices.push(format!(
+            "thyra_kernel::dev::Device {{ name: \"{kind}{i}\", class: thyra_kernel::dev::Class::Other(\"{kind}\"), info: \"{label} on {gpio}, active {polarity}\", node: Some(\"/{}/{}\"), block: None, flash: None, reserved: 0, status: Some({status_fn}) }}",
+            node.name, child.name
+        ));
+    }
+    if prefix == "LED" {
+        out.push_str(&format!(
+            "static __THYRA_LED_STATE: [core::sync::atomic::AtomicU8; {}] = [const {{ core::sync::atomic::AtomicU8::new(0) }}; {}];\n",
+            nodes.len(),
+            nodes.len()
+        ));
+    }
+    out.push_str(&status_fns);
+    out.push_str(&format!(
+        "/// The registry entries for the tree's {kind}s, `{kind}0` up, each bound to its node.\npub static {prefix}_DEVICES: [thyra_kernel::dev::Device; {}] = [\n    {},\n];\n",
+        devices.len(),
+        devices.join(",\n    ")
     ));
     Ok(())
 }

@@ -193,6 +193,10 @@ struct Entry {
     name: [u8; NAME_MAX],
     len: usize,
     vol: Vol,
+    /// The device under the volume, and the tick it was mounted: the
+    /// device's owner is its mount path from then on.
+    dev: &'static dev::Device,
+    since: u32,
 }
 
 impl Entry {
@@ -273,7 +277,7 @@ impl Mounts {
         let mut name = [0u8; NAME_MAX];
         name[..dev.name.len()].copy_from_slice(dev.name.as_bytes());
         let slot = &mut self.slots[i];
-        *slot = Some(Entry { name, len: dev.name.len(), vol });
+        *slot = Some(Entry { name, len: dev.name.len(), vol, dev, since: thyra_kernel::timer::ticks() });
         Ok(&mut slot.as_mut().expect("just filled").vol)
     }
 
@@ -292,6 +296,11 @@ impl Mounts {
     /// read the old world).
     pub fn unmount_all(&mut self) {
         self.slots = [None, None];
+    }
+
+    /// Where `dev` is mounted, and since which tick, if it is.
+    pub fn mount_of(&self, dev: &dev::Device) -> Option<(&str, u32)> {
+        self.slots.iter().flatten().find(|e| core::ptr::eq(e.dev, dev)).map(|e| (e.name(), e.since))
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {

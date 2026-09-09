@@ -74,7 +74,9 @@ uses it. (This section exists because the XMC tree once exported
 `ETH_MDO` while the DISCO said `ETH_MDIO`, and `_SRC` grew next to an
 older `_SOURCE`.)
 
-**Devices** (`thyra,export` on a device node):
+**Devices** (`thyra,export` on a device node; every export also
+yields `<NAME>_PATH`, the node's path under `/dt`, for the driver's
+registry entry to name the node it bound):
 
 | name | meaning |
 | --- | --- |

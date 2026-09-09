@@ -835,6 +835,16 @@ pub fn stack_usage(id: ThreadId) -> Option<(usize, usize)> {
 /// are NOT released; like any forced kill, use for runaway compute, not
 /// for threads deep in kernel objects.
 pub fn kill(id: ThreadId) -> Result<(), &'static str> {
+    let r = kill_locked(id);
+    if r.is_ok() {
+        // Its devices go back with it, or an LED stays taken by a
+        // thread that no longer exists.
+        crate::dev::release_thread(id);
+    }
+    r
+}
+
+fn kill_locked(id: ThreadId) -> Result<(), &'static str> {
     with_irqs_off(|cs| {
         let i = id.0;
         if i < core_count() {
@@ -932,6 +942,8 @@ pub fn threads(mut f: impl FnMut(ThreadId, &'static str, thyra_api::ThreadState,
 /// when a task's entry function returns. Exiting while holding a mutex is
 /// a bug (the boost chain would dangle); debug builds assert against it.
 pub fn exit() -> ! {
+    // Whatever this thread held (an LED, a button) goes back first.
+    crate::dev::release_thread(current());
     with_irqs_off(|cs| unsafe {
         let cur = current_idx();
         debug_assert!(cur >= core_count(), "an idle thread cannot exit");
@@ -953,6 +965,7 @@ pub fn exit() -> ! {
 /// its registers are abandoned with it, joiners wake, and the slot is
 /// reapable. Never returns.
 pub fn fault_exit_current() -> ! {
+    crate::dev::release_thread(current());
     with_irqs_off(|cs| unsafe {
         let cur = current_idx();
         // A faulted thread may well have died holding a lock; the

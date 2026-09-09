@@ -40,6 +40,7 @@ static SD_DEVICE: dev::Device = dev::Device {
     } else {
         "microSD slot on SDMMC (1-bit, 24 MHz)"
     },
+    node: Some(board::SDMMC_PATH),
     block: Some(&SD),
     flash: None,
     reserved: 0,
@@ -123,6 +124,7 @@ static QFLASH_DEVICE: dev::Device = dev::Device {
     name: "flash0",
     class: dev::Class::Block,
     info: "4 MiB N25Q032A NOR on USIC2_CH1 (SPI mode 3, 12 MHz)",
+    node: Some(board::QSPI_PATH),
     block: Some(&FLASH),
     flash: Some(&FLASH),
     reserved: 0,
@@ -231,6 +233,7 @@ static PWM_DEVICE: dev::Device = dev::Device {
     name: "pwm0",
     class: dev::Class::Other("pwm"),
     info: "CCU80 slice 2 on P5.9 (LED1); `pwm <percent>` sets the brightness",
+    node: None,
     block: None,
     flash: None,
     reserved: 0,

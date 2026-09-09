@@ -45,7 +45,7 @@ fn input_pump() {
 const PLIC_CONTEXT_M_MODE: usize = 0;
 
 fn platform_tasks() {
-    board::devices::register();
+    board::register_devices();
     if let (Some(irq), true) = (
         board::CONSOLE.mmio.irq,
         thyra_arch_riscv64::init_plic(board::PLIC.base, PLIC_CONTEXT_M_MODE),

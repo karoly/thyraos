@@ -104,7 +104,7 @@ fn smp_bring_up() {
 }
 
 fn platform_tasks() {
-    board::devices::register();
+    board::register_devices();
     SMP_UP.spawn("smp-up", 1, smp_bring_up).unwrap();
     INPUT_PUMP.spawn("input-pump", 3, input_pump).unwrap();
 }

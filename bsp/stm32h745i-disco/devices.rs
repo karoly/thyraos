@@ -39,6 +39,7 @@ static EMMC_DEVICE: dev::Device = dev::Device {
     name: "emmc0",
     class: dev::Class::Block,
     info: "4 GB eMMC on SDMMC1 (1-bit, 25 MHz)",
+    node: None,
     block: Some(&EMMC),
     flash: None,
     reserved: 0,

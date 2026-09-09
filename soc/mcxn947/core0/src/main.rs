@@ -58,7 +58,7 @@ fn lpuart_rx_irq() {
 
 fn platform_tasks() {
     devices::register();
-    board::devices::register();
+    board::register_devices();
     // The shared area first, so the pump never reads whatever the ring's
     // RAM held before; then the pump; then core 1 is released into it.
     peer::shared_init(CPU_HZ.load(Ordering::Relaxed));

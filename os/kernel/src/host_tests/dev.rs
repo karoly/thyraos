@@ -149,6 +149,7 @@ fn the_registry_refuses_a_duplicate_name() {
         name: "host-fake0",
         class: dev::Class::Block,
         info: "a scripted block device",
+        node: None,
         block: Some(&DISK),
         flash: None,
         reserved: 0,

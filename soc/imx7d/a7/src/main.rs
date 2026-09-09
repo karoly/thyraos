@@ -81,7 +81,7 @@ fn platform_tasks() {
     // /dev` lists them and `cat /dev/<name>` reads one; `devices.rs`
     // says what each is. See ADR 0003.
     devices::register();
-    board::devices::register();
+    board::register_devices();
 }
 
 // What the core is really translating through. `kmain` builds the

@@ -103,9 +103,19 @@ _Avoid_: SD controller (ambiguous with the card), SDIO driver
 
 **Device registry**:
 The list of devices that actually came up in a running image, by class
-and name. It says what is running, and subsystems ask it for a class,
-never for a driver.
+and name, each naming the tree node its driver bound. It says what is
+running, and subsystems ask it for a class, never for a driver. It
+also records who holds a device that can be held (a pin, a serial
+port): the claiming thread and the tick, released on drop or when the
+thread dies.
 _Avoid_: driver table, /dev list
+
+**Driver files**:
+The files a bound driver hangs under its tree node beside the tree's
+properties: `driver`, `state`, `owner`, `thread`, `blocks`,
+`erase-block`. One fact per file, present only while the fact holds,
+stamped with when it began where it has a beginning (ADR 0004).
+_Avoid_: sysfs, device attributes, status files
 
 **Flash device**:
 A registered storage device seen in its erase-block geometry: blocks

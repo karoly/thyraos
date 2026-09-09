@@ -133,7 +133,7 @@ fn platform_tasks() {
     // The chip's devices, then the board's own (its eMMC), so `/dev`,
     // `mount` and disk-loaded programs work in every image.
     devices::register();
-    board::devices::register();
+    board::register_devices();
 }
 
 // Which application provides the tasks (see [features] in Cargo.toml).

@@ -96,7 +96,7 @@ fn platform_tasks() {
     // battery gauge) so `/dev`, `mount` and disk-loaded programs work
     // in every image, as on other boards.
     devices::register();
-    board::devices::register();
+    board::register_devices();
 }
 
 fn irq_init() {

@@ -82,7 +82,7 @@ fn platform_tasks() {
     // devices so `/dev`, `mount` and disk-loaded programs work in
     // every image, application or examples.
     devices::register();
-    board::devices::register();
+    board::register_devices();
 }
 
 fn irq_init() {

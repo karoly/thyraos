@@ -166,7 +166,141 @@ fn dt_ls(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
     while let Some(p) = props.next()? {
         kprintln!("  {} ({} bytes)", p.name, p.data.len());
     }
+    // The driver's files, when one bound this node: what it is doing
+    // and who holds it, beside the tree's facts about what it is.
+    if let Some(d) = thyra_kernel::dev::by_node(path) {
+        for f in DriverFile::of(d) {
+            match f.since() {
+                Some(t) => kprintln!("  {} (since {})", f.name(), Since(t)),
+                None => kprintln!("  {}", f.name()),
+            }
+        }
+    }
     Ok(())
+}
+
+/// A kernel tick as a time since boot, the stamp on a file whose fact
+/// began then: `+12.3s`.
+struct Since(u32);
+
+impl core::fmt::Display for Since {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let hz = thyra_kernel::timer::TICK_HZ as u32;
+        let secs = self.0 / hz;
+        let tenths = (self.0 % hz) * 10 / hz;
+        if secs >= 3600 {
+            write!(f, "+{}h{:02}m{:02}s", secs / 3600, (secs / 60) % 60, secs % 60)
+        } else if secs >= 60 {
+            write!(f, "+{}m{:02}.{tenths}s", secs / 60, secs % 60)
+        } else {
+            write!(f, "+{secs}.{tenths}s")
+        }
+    }
+}
+
+/// One file a bound driver contributes under its tree node. Each is
+/// one fact; a file exists only while its fact does (no owner, no
+/// `owner` file), and a fact with a beginning carries its tick.
+#[derive(Clone, Copy)]
+enum DriverFile {
+    /// The registry name of the driver that bound the node.
+    Driver,
+    /// The live reading, the driver's status hook.
+    State,
+    /// Who holds the device: the thread's name, or the mount path.
+    Owner(u32),
+    /// The holding thread's id, beside `owner` when the holder is one.
+    Thread(u32),
+    /// Capacity in 512-byte blocks, for a block device.
+    Blocks,
+    /// The erase block size, for a flash device.
+    EraseBlock,
+}
+
+impl DriverFile {
+    fn name(self) -> &'static str {
+        match self {
+            DriverFile::Driver => "driver",
+            DriverFile::State => "state",
+            DriverFile::Owner(_) => "owner",
+            DriverFile::Thread(_) => "thread",
+            DriverFile::Blocks => "blocks",
+            DriverFile::EraseBlock => "erase-block",
+        }
+    }
+
+    fn since(self) -> Option<u32> {
+        match self {
+            DriverFile::Owner(t) | DriverFile::Thread(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The files `d` has right now, in listing order.
+    fn of(d: &'static thyra_kernel::dev::Device) -> impl Iterator<Item = DriverFile> {
+        let mut files = [None; 6];
+        let mut n = 0;
+        let mut push = |f| {
+            files[n] = Some(f);
+            n += 1;
+        };
+        push(DriverFile::Driver);
+        if d.status.is_some() {
+            push(DriverFile::State);
+        }
+        if let Some(o) = thyra_kernel::dev::owner(d) {
+            push(DriverFile::Owner(o.since));
+            push(DriverFile::Thread(o.since));
+        } else if let Some((_, since)) = mounts().mount_of(d) {
+            push(DriverFile::Owner(since));
+        }
+        if d.block.is_some() {
+            push(DriverFile::Blocks);
+        }
+        if d.flash.is_some() {
+            push(DriverFile::EraseBlock);
+        }
+        files.into_iter().flatten()
+    }
+
+    fn by_name(d: &'static thyra_kernel::dev::Device, name: &str) -> Option<DriverFile> {
+        DriverFile::of(d).find(|f| f.name() == name)
+    }
+
+    /// Print the file's content.
+    fn cat(self, d: &'static thyra_kernel::dev::Device) {
+        match self {
+            DriverFile::Driver => kprintln!("{}", d.name),
+            DriverFile::State => {
+                if let Some(status) = d.status {
+                    status();
+                }
+            }
+            DriverFile::Owner(_) => match thyra_kernel::dev::owner(d) {
+                Some(o) => kprintln!("{}", o.name),
+                None => {
+                    if let Some((name, _)) = mounts().mount_of(d) {
+                        kprintln!("/mnt/{name}");
+                    }
+                }
+            },
+            DriverFile::Thread(_) => {
+                if let Some(o) = thyra_kernel::dev::owner(d) {
+                    kprintln!("{}", o.thread.index());
+                }
+            }
+            DriverFile::Blocks => {
+                if let Some(b) = d.block {
+                    kprintln!("{}", b.blocks());
+                }
+            }
+            DriverFile::EraseBlock => {
+                if let Some(f) = d.flash {
+                    kprintln!("{}", f.block_size());
+                }
+            }
+        }
+    }
 }
 
 fn dt_cat(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
@@ -177,11 +311,27 @@ fn dt_cat(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
             print_prop(p.data);
             kprintln!("");
         }
+        // The driver's files after the wiring, each as `name = value`,
+        // the state's lines under their own heading.
+        if let Some(d) = thyra_kernel::dev::by_node(path) {
+            for f in DriverFile::of(d) {
+                match f {
+                    DriverFile::State => {
+                        kprintln!("  state:");
+                        f.cat(d);
+                    }
+                    _ => {
+                        kprint!("  {} = ", f.name());
+                        f.cat(d);
+                    }
+                }
+            }
+        }
         return Ok(());
     }
-    // Not a node; `ls` lists properties as entries, so catting one
-    // must work too: try the last component as a property of the
-    // parent node.
+    // Not a node; `ls` lists properties and a driver's files as
+    // entries, so catting one must work too: try the last component
+    // against the parent node.
     if let Some((parent, name)) = path.rsplit_once('/') {
         let parent = if parent.is_empty() { "/" } else { parent };
         if let Some(node) = fdt.find(parent)? {
@@ -191,9 +341,13 @@ fn dt_cat(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
                 kprintln!("");
                 return Ok(());
             }
+            if let Some((d, f)) = thyra_kernel::dev::by_node(parent).and_then(|d| DriverFile::by_name(d, name).map(|f| (d, f))) {
+                f.cat(d);
+                return Ok(());
+            }
         }
     }
-    Ok(kprintln!("dt: no node or property '{path}'"))
+    Ok(kprintln!("dt: no node, property or driver file '{path}'"))
 }
 
 /// Render a property the way dtc would: empty, string list, u32 cells,
@@ -595,10 +749,16 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
                 push(c.name(), true);
             }
             if cmd == "cat" {
-                // Properties are cattable, so they complete there too.
+                // Properties and a driver's files are cattable, so they
+                // complete there too.
                 let mut props = node.properties();
                 while let Ok(Some(pr)) = props.next() {
                     push(pr.name, false);
+                }
+                if let Some(d) = thyra_kernel::dev::by_node(node_path) {
+                    for f in DriverFile::of(d) {
+                        push(f.name(), false);
+                    }
                 }
             }
         }
@@ -1137,7 +1297,7 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
         "/dev" => {
             let mut n = 0;
             thyra_kernel::dev::for_each(|d| {
-                kprintln!("  {:<10} {:<8} {}", d.name, d.class.as_str(), d.info);
+                kprintln!("  {:<10} {:<8} {:<18} {}", d.name, d.class.as_str(), d.node.map(|p| &p[1..]).unwrap_or("-"), d.info);
                 n += 1;
             });
             if n == 0 {
@@ -1190,6 +1350,14 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
         return match thyra_kernel::dev::by_name(name.trim_end_matches('/')) {
             Some(d) => {
                 kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info);
+                if let Some(node) = d.node {
+                    kprintln!("  node /dt{node}");
+                }
+                if let Some(o) = thyra_kernel::dev::owner(d) {
+                    kprintln!("  held by {} (thread {}) since {}", o.name, o.thread.index(), Since(o.since));
+                } else if let Some((m, since)) = mounts().mount_of(d) {
+                    kprintln!("  mounted at /mnt/{m} since {}", Since(since));
+                }
                 // What it is, then what it is doing.
                 if let Some(status) = d.status {
                     status();

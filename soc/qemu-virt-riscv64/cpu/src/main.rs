@@ -83,7 +83,7 @@ fn input_pump() {
 }
 
 fn platform_tasks() {
-    board::devices::register();
+    board::register_devices();
     // Interrupt-driven receive if the PLIC will have us, polling if
     // not. The fallback matters: a board whose firmware left the
     // controller undelegated would otherwise boot with a console that

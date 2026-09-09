@@ -9,6 +9,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
     class: dev::Class::Console,
     info: "RTT over the debug probe",
+    node: None,
     block: None,
     flash: None,
     reserved: 0,

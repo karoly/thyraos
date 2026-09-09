@@ -48,6 +48,7 @@ static EMMC_DEVICE: dev::Device = dev::Device {
     name: "emmc0",
     class: dev::Class::Block,
     info: "on-module eMMC on uSDHC3 (U-Boot lives in the first 4 MiB)",
+    node: Some(board::EMMC_SDHC_PATH),
     block: Some(&EMMC),
     flash: None,
     // U-Boot's image sits at LBA 2 and the vendor layout keeps
@@ -63,6 +64,7 @@ static PMIC_DEVICE: dev::Device = dev::Device {
     name: "pmic0",
     class: dev::Class::Other("pmic"),
     info: "PFUZE3000 at 0x08 on I2C4 (SW1A is VDD_ARM, SW1B is VDD_SOC)",
+    node: Some(board::PMIC_I2C_PATH),
     block: None,
     flash: None,
     reserved: 0,

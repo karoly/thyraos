@@ -58,6 +58,51 @@
         clock-frequency = <48000000>;
     };
 
+    /* The blocks the chip image drives on every board, named so the
+     * tree view can hang each driver's files under its node: the SCG
+     * with the SPC beside it (`/dev/clk`), CTIMER1 as the microsecond
+     * timebase, the windowed watchdog, the IRTC in the VBAT domain,
+     * the CRC engine, DMA0 and ADC0. Addresses from the header. */
+    clock@40044000 {
+        compatible = "nxp,scg";
+        reg = <0x40044000 0x1000>;
+        thyra,export = "CLK";
+    };
+    timer@4000d000 {
+        compatible = "nxp,ctimer";
+        reg = <0x4000d000 0x1000>;
+        interrupts = <32>;
+        thyra,export = "TIMER0";
+    };
+    watchdog@40016000 {
+        compatible = "nxp,wwdt";
+        reg = <0x40016000 0x1000>;
+        interrupts = <152>;
+        thyra,export = "WDT0";
+    };
+    rtc@4004c000 {
+        compatible = "nxp,irtc";
+        reg = <0x4004c000 0x1000>;
+        interrupts = <52>;
+        thyra,export = "RTC0";
+    };
+    crc@400cb000 {
+        compatible = "nxp,kinetis-crc";
+        reg = <0x400cb000 0x1000>;
+        thyra,export = "CRC0";
+    };
+    dma@40080000 {
+        compatible = "nxp,edma4";
+        reg = <0x40080000 0x11000>;
+        thyra,export = "DMA0";
+    };
+    adc@4010d000 {
+        compatible = "nxp,lpadc";
+        reg = <0x4010d000 0x1000>;
+        interrupts = <45>;
+        thyra,export = "ADC0";
+    };
+
     /* 2 MiB of flash in two 1 MiB blocks. The main SRAM at
      * 0x2000_0000 is 416 KiB (readable to 0x2006_8000 on silicon, a
      * FAULT above it). Flash and RAM are split between the two
