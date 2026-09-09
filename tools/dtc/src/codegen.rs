@@ -232,6 +232,11 @@ fn gen_device(node: &Node, out: &mut String) -> Result<(), CodegenError> {
             mmio_text(node)?,
             node.cell("reg-shift").unwrap_or(0)
         ));
+    } else if node.prop("reg").is_none() {
+        // A block with no registers anyone has published: the tree can
+        // say it exists, what it is called and which interrupt it
+        // raises, and nothing more, so only the path const follows.
+        // The MCXN947's NPU is why this case exists.
     } else {
         out.push_str(&format!(
             "pub const {export}: thyra_hal::dt::MmioNode = {};\n",

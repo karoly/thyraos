@@ -21,6 +21,8 @@ const SYSCON: usize = 0x4000_0000;
 /// AHBCLKCTRLSET[n] and PRESETCTRLCLR[n]: 4 bytes apart per set.
 const AHBCLKCTRL0: usize = SYSCON + 0x200;
 const AHBCLKCTRLSET: usize = SYSCON + 0x220;
+const PRESETCTRL0: usize = SYSCON + 0x100;
+const PRESETCTRLSET: usize = SYSCON + 0x120;
 const PRESETCTRLCLR: usize = SYSCON + 0x140;
 /// FCCLKSEL[10] and FLEXCOMMCLKDIV[10], one word per LP_FLEXCOMM.
 const FCCLKSEL: usize = SYSCON + 0x2B0;
@@ -204,6 +206,9 @@ pub const CRC: Periph = Periph { set: 0, bit: 1 << 27 };
 pub const DMA0: Periph = Periph { set: 0, bit: 1 << 26 };
 pub const FLEXSPI: Periph = Periph { set: 0, bit: 1 << 11 };
 pub const MAILBOX: Periph = Periph { set: 0, bit: 1 << 31 };
+/// The eIQ Neutron NPU: `AHBCLKCTRL3` and `PRESETCTRL3` bit 21, NXP's
+/// `kCLOCK_Neutron` and `kNEUTRON_RST_SHIFT_RSTn`.
+pub const NEUTRON: Periph = Periph { set: 3, bit: 1 << 21 };
 pub const PORT2: Periph = Periph { set: 0, bit: 1 << 15 };
 pub const PORT3: Periph = Periph { set: 0, bit: 1 << 16 };
 pub const PORT4: Periph = Periph { set: 0, bit: 1 << 17 };
@@ -247,6 +252,20 @@ pub const fn flexcomm_index(base: usize) -> usize {
 pub fn enable(p: Periph) {
     set(AHBCLKCTRLSET + p.set * 4, p.bit);
     set(PRESETCTRLCLR + p.set * 4, p.bit);
+}
+
+/// Hold the peripheral in reset again, clock still running: for a
+/// block a driver brings up and puts back.
+pub fn hold_in_reset(p: Periph) {
+    set(PRESETCTRLSET + p.set * 4, p.bit);
+}
+
+/// `(clocked, in reset)` as the two registers stand.
+pub fn state(p: Periph) -> (bool, bool) {
+    (
+        reg(AHBCLKCTRL0 + p.set * 4) & p.bit != 0,
+        reg(PRESETCTRL0 + p.set * 4) & p.bit != 0,
+    )
 }
 
 /// Which clock feeds an LP_FLEXCOMM's fractional rate divider.

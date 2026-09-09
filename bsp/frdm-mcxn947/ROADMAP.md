@@ -464,9 +464,23 @@ suite's byte-frequency check; `sha256` matches the host; secure boot
 only after a documented recovery path (ISP over the MCU-Link) has been
 exercised.
 
-## Phase 18: the rest of the part
+## Phase 18: the rest of the part (the NPU registered 2026-09-09)
 
-Everything the datasheet lists that no phase above needs, with where
+The eIQ Neutron N1-16 is in `/dev` as `npu0` on `/sys/npu`: its clock
+gate (`AHBCLKCTRL3` bit 21), its reset (`PRESETCTRL3` bit 21) and its
+interrupt (97), with `npu [on|off]` moving the pair and `cat` reading
+it back. The ROM hands the block over clock gated and out of reset
+(MEASURED). That is the whole of what public knowledge allows: NXP's
+header defines a register block for every other peripheral on this
+part and none for this one, and the datasheet says only that the bus
+initiators "have registers". Running a graph means either NXP's
+closed Neutron library inside TensorFlow Lite for Microcontrollers
+(with models rewritten by their converter, INT8 per-channel only) or
+reverse-engineering the register map, which is a research project
+rather than a phase. The honest first step toward either is an INT8
+convolution on the M33, so there is a number to beat.
+
+Everything else the datasheet lists that no phase above needs, with where
 its pins reach this board: FlexIO (P4.22/P4.23 on the header, function
 6, AN14470), the two SAIs and the PDM interface (P0.16/P0.17, AN14151;
 no codec or microphone on the board), the two EMV smart-card

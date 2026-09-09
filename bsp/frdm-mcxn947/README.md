@@ -208,6 +208,17 @@ an LPUART inside each LP_FLEXCOMM).
   2026-09-08 it was 36 us, 6 us, 4 us and 0 us; at 48 MHz on FRO_HF
   context switch 92 us (4452 cycles), IRQ latency 15 us, critical
   section 12 us.
+- **The NPU** (phase 18, registered): the eIQ Neutron N1-16, four
+  compute pipes of four INT8 multiply-accumulate blocks, which NXP
+  rates at 4.8 billion operations per second at 150 MHz. `/dev/npu0`
+  reports the only two things public knowledge allows, its clock gate
+  and its reset (`AHBCLKCTRL3` and `PRESETCTRL3` bit 21), and `npu
+  [on|off]` moves them; the ROM hands the block over clock gated and
+  out of reset (MEASURED). Its node carries no `reg` because there is
+  no register map to name: NXP's header defines a block for every
+  other peripheral on this part and none for this one. Running a
+  graph needs their closed Neutron library inside TensorFlow Lite for
+  Microcontrollers, or the register map reverse-engineered.
 - **NVIC**: 160 lines (ICTR 4), the arch table covers 150; the console
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.

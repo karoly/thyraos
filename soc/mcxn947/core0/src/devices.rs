@@ -351,13 +351,49 @@ thyra_cmd::command!("dmatest", "dmatest: copy 4 KiB of flash into RAM through DM
     }
 });
 
+// ---- the neural accelerator -------------------------------------------------
+
+/// `cat /sys/npu`: the block as the two registers that reach it say,
+/// which is everything public knowledge allows. `npu on` and `npu off`
+/// gate and reset it, so the pair can be seen to move.
+fn npu_status() {
+    let (clocked, in_reset) = syscon::state(syscon::NEUTRON);
+    kprintln!(
+        "  {}, {}",
+        if clocked { "clocked" } else { "clock gated" },
+        if in_reset { "held in reset" } else { "out of reset" }
+    );
+    kprintln!("  no register map is published for this block; `npu on` gates and releases it");
+}
+
+static NPU_DEVICE: dev::Device = dev::Device {
+    name: "npu0",
+    class: dev::Class::Other("npu"),
+    info: "16 INT8 MACs, 4.8 GOPS at 150 MHz; no public register map, so nothing runs on it yet",
+    node: Some(board::NPU_PATH),
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(npu_status),
+};
+
+thyra_cmd::command!("npu", "npu [on|off]: gate and release the neural accelerator", |args| {
+    match args.trim() {
+        "on" => syscon::enable(syscon::NEUTRON),
+        "off" => syscon::hold_in_reset(syscon::NEUTRON),
+        "" => {}
+        _ => return kprintln!("usage: npu [on|off]   (state: cat /dev/npu0)"),
+    }
+    npu_status();
+});
+
 pub fn register() {
     // Latch why the part came up before anything else can reset it.
     let _ = wwdt::last_reset();
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE, &NPU_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }
