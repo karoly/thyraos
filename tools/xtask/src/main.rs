@@ -45,6 +45,12 @@ enum Run {
         /// J-Link device, load address). The nRF5340 network core
         /// lives behind its own debug AP at its own flash base.
         peer: Option<(&'static str, &'static str, &'static str)>,
+        /// The on-board probe's USB vendor and product id, so probe-rs
+        /// is told which probe when two boards are plugged in, and the
+        /// console is picked by that probe's serial (the CDC port
+        /// carries it in its name). Empty when a board's probe is not
+        /// used through probe-rs.
+        usb: &'static str,
     },
     Qemu {
         qemu: &'static str,
@@ -210,6 +216,7 @@ const PLATFORMS: &[Platform] = &[
             load_addr: "0x0",
             speed_khz: 0,
             peer: Some(("nrf5340-net", "NRF5340_XXAA_NET", "0x01000000")),
+            usb: "",
         },
         console_baud: 0, // console is RTT, not a UART
         soft_reboot: true,
@@ -228,6 +235,7 @@ const PLATFORMS: &[Platform] = &[
             load_addr: "0x0C000000",
             speed_khz: 0,
             peer: None,
+            usb: "",
         },
         console_baud: 115200,
         soft_reboot: true,
@@ -245,6 +253,7 @@ const PLATFORMS: &[Platform] = &[
             load_addr: "0x00000000",
             speed_khz: 0,
             peer: Some(("lpc55s69-core1", "LPC55S69_M33_1", "0x00050000")),
+            usb: "1fc9:0090",
         },
         console_baud: 115200,
         soft_reboot: true,
@@ -262,6 +271,7 @@ const PLATFORMS: &[Platform] = &[
             load_addr: "0x00000000",
             speed_khz: 500,
             peer: Some(("mcxn947-core1", "MCXN947_M33_1", "0x00100000")),
+            usb: "1fc9:0143",
         },
         console_baud: 115200,
         soft_reboot: true,
@@ -590,12 +600,45 @@ fn jlink_ensure_running(jlink_device: &str) -> bool {
 /// (`PROBE_RS_SPEED` is probe-rs's own environment knob).
 fn probe_rs(p: &Platform) -> Command {
     let mut c = Command::new("probe-rs");
-    if let Run::Probe { speed_khz, .. } = p.run {
+    if let Run::Probe { speed_khz, usb, .. } = p.run {
         if speed_khz != 0 {
             c.env("PROBE_RS_SPEED", speed_khz.to_string());
         }
+        if !usb.is_empty() {
+            c.env("PROBE_RS_PROBE", usb);
+        }
     }
     c
+}
+
+/// The serial of this board's probe, from `probe-rs list`, so its
+/// console can be told from another board's: a line such as
+/// `[1]: LPC-LINK2 CMSIS-DAP V5.224 -- 1fc9:0090-0:JQARCQEQ (CMSIS-DAP)`
+/// names the port `/dev/cu.usbmodemJQARCQEQ2`.
+fn probe_serial(p: &Platform) -> Option<String> {
+    let Run::Probe { usb, .. } = p.run else { return None };
+    if usb.is_empty() {
+        return None;
+    }
+    let out = Command::new("probe-rs").arg("list").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains(usb))?;
+    let after = line.split(usb).nth(1)?;
+    let serial = after.trim_start_matches(['-', '0', ':']).split_whitespace().next()?;
+    (!serial.is_empty()).then(|| serial.to_string())
+}
+
+/// Put the tty of this board's probe first among `candidates`, when the
+/// probe is known and its serial shows in a port name.
+fn prefer_probe_tty(p: &Platform, candidates: &mut Vec<String>) {
+    if let Some(serial) = probe_serial(p) {
+        candidates.sort_by_key(|t| !t.contains(&serial));
+        if let Some(first) = candidates.first() {
+            if first.contains(&serial) {
+                candidates.truncate(1);
+            }
+        }
+    }
 }
 
 fn try_flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, load_addr: &str) -> bool {
@@ -1269,7 +1312,7 @@ fn flash_disco(p: &Platform, release: bool) {
         println!("+ image consumed: flash confirmed");
     }
 
-    match disco_console_port() {
+    match disco_console_port(p) {
         Some(tty) => tail_console(&tty, 460800, 8, 10),
         None => println!("no console port found (set THYRA_DISCO_TTY); board is flashed"),
     }
@@ -1308,7 +1351,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             build(p, release, &example, false);
             flash_disco(p, release);
             // The DISCO's onboard ST-LINK VCP drops bytes; merge runs.
-            serial_suite(p.console_baud, 8)
+            serial_suite(p, p.console_baud, 8)
         }
         Run::Probe { chip, jlink_device, load_addr, .. } => {
             build(p, release, &example, false);
@@ -1322,7 +1365,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             std::thread::sleep(std::time::Duration::from_secs(12));
             // Merge rounds generously: even "clean" debug probes have
             // turned lossy after a replug (seen on the XMC's J-Link).
-            serial_suite(p.console_baud, 8)
+            serial_suite(p, p.console_baud, 8)
         }
         Run::UBoot { load_addr, .. } => {
             let Some(tty) = console_port() else {
@@ -1352,7 +1395,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
                 return format!("SKIP (U-Boot load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(4));
-            serial_suite(p.console_baud, 3)
+            serial_suite(p, p.console_baud, 3)
         }
         Run::Kflash => {
             if maix_ports().is_none() {
@@ -1363,7 +1406,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
                 return format!("SKIP (kflash load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
-            serial_suite(p.console_baud, 3)
+            serial_suite(p, p.console_baud, 3)
         }
     }
 }
@@ -1412,9 +1455,9 @@ fn qemu_suite(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool)
 
 /// Drive `suite` over a serial console, merging several runs because
 /// some debug probes (the DISCO's ST-LINK V3E) drop bytes.
-fn serial_suite(baud: u32, rounds: u32) -> String {
+fn serial_suite(p: &Platform, baud: u32, rounds: u32) -> String {
     use std::io::{Read, Write};
-    let Some(tty) = probe_console(baud) else {
+    let Some(tty) = probe_console(p, baud) else {
         return "SKIP (no answering console found)".into();
     };
     println!("+ console {tty} @ {baud}");
@@ -1536,10 +1579,11 @@ fn stty(tty: &str, baud: u32) {
     let _ = c.status();
 }
 
-/// Find the tty where a ThyraOS shell answers a newline with its prompt.
-fn probe_console(baud: u32) -> Option<String> {
+/// Find the tty where a ThyraOS shell answers a newline with its prompt;
+/// a board with a known probe is only looked for on that probe's port.
+fn probe_console(p: &Platform, baud: u32) -> Option<String> {
     use std::io::{Read, Write};
-    let candidates: Vec<String> = if cfg!(target_os = "macos") {
+    let mut candidates: Vec<String> = if cfg!(target_os = "macos") {
         std::fs::read_dir("/dev")
             .ok()?
             .flatten()
@@ -1552,6 +1596,7 @@ fn probe_console(baud: u32) -> Option<String> {
         v.extend((0..4).map(|n| format!("/dev/ttyUSB{n}")));
         v
     };
+    prefer_probe_tty(p, &mut candidates);
     for tty in candidates {
         let Ok(mut port) = std::fs::OpenOptions::new().read(true).write(true).open(&tty) else {
             continue;
@@ -1586,7 +1631,7 @@ fn parse_suite(text: &str) -> Option<String> {
 }
 
 
-fn disco_console_port() -> Option<String> {
+fn disco_console_port(p: &Platform) -> Option<String> {
     if let Ok(t) = std::env::var("THYRA_DISCO_TTY") {
         return Some(t);
     }
@@ -1599,6 +1644,7 @@ fn disco_console_port() -> Option<String> {
             .map(|n| format!("/dev/{n}"))
             .collect();
         candidates.sort();
+        prefer_probe_tty(p, &mut candidates);
         return candidates.into_iter().next();
     }
     (0..4).map(|n| format!("/dev/ttyACM{n}")).find(|p| std::path::Path::new(p).exists())

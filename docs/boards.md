@@ -102,9 +102,10 @@ at 500 kHz SWD with `--reset` (its download leaves the core wherever
 the flash loader stopped otherwise) and no separate reset: a probe-rs
 `reset` that errors on this board wedges the MCU-Link until a USB
 replug. By hand, `probe-rs download --reset --chip MCXN947 --speed 500
-<elf>` and `probe-rs reset --chip MCXN947 --speed 200`. Unplug the LPCXpresso
-before using this board: both present a CMSIS-DAP probe and a
-`cu.usbmodem` console, and the harness cannot tell them apart.
+<elf>` and `probe-rs reset --chip MCXN947 --speed 200`. The LPCXpresso
+may stay plugged in: the harness names each board's probe to probe-rs
+by its USB id and picks the console port carrying that probe's serial
+(`PROBE_RS_PROBE=1fc9:0143` by hand).
 
 If an image hangs the bus at boot (the console silent from the first
 line and probe-rs reporting USB timeouts even after a replug), boot

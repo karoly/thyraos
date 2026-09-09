@@ -251,14 +251,14 @@ impl<'a> LsEntry<'a> {
 }
 
 fn ls_line(e: LsEntry) {
-    // Sizes right-aligned in nine, stamps left in ten: wide enough for
-    // a gigabyte card and an hour of uptime without the columns moving.
+    // Sizes right-aligned in twelve (a 16 GB card is eleven digits),
+    // stamps left in ten (an hour of uptime), so the columns hold.
     struct Size(Option<u64>);
     impl core::fmt::Display for Size {
         fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
             match self.0 {
-                Some(n) => write!(f, "{n:>9}"),
-                None => write!(f, "{:>9}", "-"),
+                Some(n) => write!(f, "{n:>12}"),
+                None => write!(f, "{:>12}", "-"),
             }
         }
     }
@@ -1454,7 +1454,9 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
             for d in devs.into_iter().flatten() {
                 n += 1;
                 let (kind, mode) = if d.block.is_some() || d.flash.is_some() { ('b', "rw-") } else { ('c', "rw-") };
-                let size = d.block.map(|b| b.blocks() as u64 * 512);
+                // A block device that cannot say its size (nothing on the
+                // header, no card) shows none rather than zero.
+                let size = d.block.map(|b| b.blocks()).filter(|&n| n != 0).map(|n| n as u64 * 512);
                 let since = thyra_kernel::dev::owner(d).map(|o| o.since).or_else(|| mounts().mount_of(d).map(|(_, t)| t));
                 // The line ends with the node and what the tree calls
                 // it: the board's `label` on the node, else its
