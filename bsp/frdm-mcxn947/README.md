@@ -127,6 +127,23 @@ an LPUART inside each LP_FLEXCOMM).
   0x20002000, inside RAMA, so the ECC block takes DMA writes once its gating is off.
   Peripheral requests through `CH_MUX` wait for a peripheral that
   wants them.
+- **The QSPI flash** (phase 9): the W25Q64 on FlexSPI0 port A1 (SS0
+  P3.0, SCLK P3.7, DQS P3.6, D0 to D3 P3.8 to P3.11, all function 8)
+  through the controller's IP command path, never the memory-mapped
+  one, so the cache stays out of the picture: a lookup table with
+  quad I/O read, single-line read, status reads, write enable, sector
+  erase and page program, clocked from FRO_HF over two, sampling on
+  the looped-back clock (`RXCLKSRC` 1, as NXP's example). The part
+  reports JEDEC ef 40 17 with quad enable already set in its
+  non-volatile status (MEASURED). `/dev/flash0` offers both views: 4 KiB
+  erase sectors for littlefs and 512-byte blocks for FAT, the block
+  writes taking the SPI NOR layer's three speeds (identical data, bits
+  that only clear, and the full sector read-erase-program through a
+  static scratch sector). littlefs formatted, mounted, populated with
+  both demo apps, `hello` run from it, and mounted again after `reboot`
+  with the same checksum; FAT16 formatted and rewritten in place
+  (MEASURED). A sector erase is 56 ms, a page program 1 ms.
+  `qspitest` exercises the last sector without a filesystem.
 - **`probe-rs download` does not restart the core**: without
   `--reset` the chip sits wherever the flash loader stopped, with the
   peripherals in their ROM state and a HardFault marked active, which
@@ -160,5 +177,5 @@ an LPUART inside each LP_FLEXCOMM).
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
-Next, per `ROADMAP.md`: the QSPI flash over FlexSPI, LPI2C and LPSPI
-on the headers, and on through the part, each proven here first.
+Next, per `ROADMAP.md`: LPI2C and LPSPI on the headers, the analogue
+blocks behind a wire, and on through the part, each proven here first.

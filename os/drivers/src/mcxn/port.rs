@@ -35,13 +35,14 @@ fn word(port: u8, pin: u8) -> *mut u32 {
 }
 
 fn clock(port: u8) {
-    // Only the two ports the board's contract uses have gates named
-    // here; the others follow in `AHBCLKCTRL0` when a pin on them is
-    // first wanted.
+    // `AHBCLKCTRL0` bits 13 to 17, PORT0 to PORT4 (header).
     syscon::enable(match port {
         0 => syscon::PORT0,
         1 => syscon::PORT1,
-        _ => panic!("port {port}: clock gate not wired"),
+        2 => syscon::PORT2,
+        3 => syscon::PORT3,
+        4 => syscon::PORT4,
+        _ => panic!("port {port}: no such port"),
     });
 }
 

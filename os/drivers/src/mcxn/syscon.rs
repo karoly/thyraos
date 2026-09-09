@@ -35,6 +35,11 @@ const WDT0CLKDIV: usize = SYSCON + 0x38C;
 const ADC0CLKSEL: usize = SYSCON + 0x2A4;
 const ADC0CLKDIV: usize = SYSCON + 0x394;
 const ADC0CLK_FRO_HF: u32 = 2;
+/// `FLEXSPICLKSEL` at 0x4A8 (3 is FRO_HF, NXP's `kFRO_HF_to_FLEXSPI`)
+/// and `FLEXSPICLKDIV` at 0x4AC (header).
+const FLEXSPICLKSEL: usize = SYSCON + 0x4A8;
+const FLEXSPICLKDIV: usize = SYSCON + 0x4AC;
+const FLEXSPICLK_FRO_HF: u32 = 3;
 /// `I3C0FCLKSEL` at 0x530 with `I3C0FCLKDIV` at 0x540, `I3C1FCLKSEL` at
 /// 0xB30 with `I3C1FCLKDIV` at 0xB40 (header). Selector 3 is FRO_HF.
 const I3C_FCLKSEL: [usize; 2] = [SYSCON + 0x530, SYSCON + 0xB30];
@@ -196,6 +201,10 @@ pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const WWDT0: Periph = Periph { set: 0, bit: 1 << 28 };
 pub const CRC: Periph = Periph { set: 0, bit: 1 << 27 };
 pub const DMA0: Periph = Periph { set: 0, bit: 1 << 26 };
+pub const FLEXSPI: Periph = Periph { set: 0, bit: 1 << 11 };
+pub const PORT2: Periph = Periph { set: 0, bit: 1 << 15 };
+pub const PORT3: Periph = Periph { set: 0, bit: 1 << 16 };
+pub const PORT4: Periph = Periph { set: 0, bit: 1 << 17 };
 pub const ADC0: Periph = Periph { set: 1, bit: 1 << 3 };
 pub const VREF: Periph = Periph { set: 3, bit: 1 << 19 };
 
@@ -587,4 +596,11 @@ pub fn adc_clock(div: u32) {
     set(ADC0CLKDIV, CLKDIV_RESET | CLKDIV_HALT);
     set(ADC0CLKSEL, ADC0CLK_FRO_HF);
     set(ADC0CLKDIV, div.max(1) - 1);
+}
+
+/// Feed FlexSPI from FRO_HF through `div`.
+pub fn flexspi_clock(div: u32) {
+    set(FLEXSPICLKDIV, CLKDIV_RESET | CLKDIV_HALT);
+    set(FLEXSPICLKSEL, FLEXSPICLK_FRO_HF);
+    set(FLEXSPICLKDIV, div.max(1) - 1);
 }

@@ -42,7 +42,14 @@ impl<F: Flash> Volume<F> {
             cache_off: 0,
             dev,
         };
-        let root = v.fetch([0, 1])?;
+        // A root pair with no valid commit in either block is not a
+        // corrupt littlefs, it is no littlefs at all (a FAT-formatted
+        // NOR, an erased one), and the caller may then try the block
+        // view; corruption deeper in the tree stays Corrupt.
+        let root = v.fetch([0, 1]).map_err(|e| match e {
+            FsError::Corrupt => FsError::NoFilesystem,
+            e => e,
+        })?;
         // The superblock entry: name "littlefs" at id 0, then its struct.
         let mut name = [0u8; 8];
         let (_, off) = v

@@ -61,6 +61,21 @@
         thyra,pin-exports = "TEMP_SCL", "TEMP_SDA", "TEMP_PUR";
     };
 
+    /* The W25Q64JVSSIQ quad SPI flash on FlexSPI0's port A: chip
+     * select SS0 P3.0, SCLK P3.7, DQS P3.6, DATA0 to DATA3 on P3.8 to
+     * P3.11, all function 8 (NXP's flexspi example for this board;
+     * the example also routes DATA4 to DATA7, which a quad part does
+     * not use). 8 MiB, 256-byte pages, 4 KiB sectors. Its NVIC line
+     * is FLEXSPI0_IRQn, 58. */
+    flash@400c8000 {
+        compatible = "nxp,flexspi";
+        reg = <0x400c8000 0x1000>;
+        clock-frequency = <48000000>;
+        pins = "P3.0.8", "P3.7.8", "P3.6.8", "P3.8.8", "P3.9.8", "P3.10.8", "P3.11.8";
+        thyra,export = "QSPI";
+        thyra,pin-exports = "QSPI_SS0", "QSPI_SCLK", "QSPI_DQS", "QSPI_D0", "QSPI_D1", "QSPI_D2", "QSPI_D3";
+    };
+
     /* The RGB LED's three dies are separate lines, driven low to
      * light (board.h: LOGIC_LED_ON is 0; BOARD_LED_RED_GPIO_PIN 10 on
      * GPIO0, GREEN 27 on GPIO0, BLUE 2 on GPIO1). Labelled by colour,

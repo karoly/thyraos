@@ -297,7 +297,22 @@ co-processor and is out of scope until a camera or keypad wants it.
 console's receive path runs through a DMA ring with the CPU idle;
 a buffer in RAMA under DMA traffic, to settle the ECC-block question.
 
-## Phase 9: FlexSPI and the QSPI flash
+## Phase 9: FlexSPI and the QSPI flash (done 2026-09-09)
+
+Done and verified: `/dev/flash0` is the W25Q64 through FlexSPI0's IP
+command path (quad I/O reads, page programs, sector erases; JEDEC id
+ef 40 17, quad enable already set in the part's non-volatile status).
+littlefs on the erase-sector view: `mkfs`, `mount`, `cp` of both demo
+apps, the checksum matching `/rom`, `hello` running from the flash,
+and the volume mounting again with the same checksum after `reboot`.
+FAT16 on the 512-byte view, including a `rm` and a `cp` over the same
+clusters (the read-erase-program rewrite path). One trap on the
+filesystem side: a root pair with no valid commit reported Corrupt,
+which stopped the mount table from falling back to the block view, so
+a FAT-formatted flash device would not mount until the littlefs mount
+learned to call that "no filesystem". Erase 56 ms per sector, a page
+program 1 ms (MEASURED). XIP through the AHB port and the cache are
+not touched, on purpose.
 
 **What**: the W25Q64 as a block device, then as the run-time store.
 

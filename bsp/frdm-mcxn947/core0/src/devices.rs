@@ -4,8 +4,10 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::mcxn::{adc, crc, ctimer, dma, freqme, gpio, gpioirq, i3c, port, rtc, syscon, wwdt};
+use thyra_drivers::mcxn::{adc, crc, ctimer, dma, flexspi, freqme, gpio, gpioirq, i3c, port, rtc, syscon, wwdt};
+use thyra_hal::NoDevice;
 use thyra_kernel::dev;
+use thyra_kernel::dev::LazyBlock;
 use thyra_kernel::kprintln;
 
 static CONSOLE_DEVICE: dev::Device = dev::Device {
@@ -298,11 +300,11 @@ thyra_cmd::command!("pwm", "pwm <0-100>: light the red LED from CTIMER0 at 20 kH
     kprintln!("pwm: {} lit {percent} % from CTIMER{timer} match {channel}, {period} counts at 20 kHz", board::LED_NAMES[0]);
 });
 
-/// `edgetest`: the port interrupt proven without a finger on a button.
-/// The red LED's pad carries the PWM's carrier; an interrupt slot on
-/// that pad counts its edges for a second, which should be the carrier
-/// frequency, give or take the rate an interrupt per edge can be
-/// taken at.
+// `edgetest`: the port interrupt proven without a finger on a button.
+// The red LED's pad carries the PWM's carrier; an interrupt slot on
+// that pad counts its edges for a second, which should be the carrier
+// frequency, give or take the rate an interrupt per edge can be
+// taken at.
 thyra_cmd::command!("edgetest", "edgetest: count the PWM pad's edges through the port interrupt for a second", |_| {
     let (timer, channel) = (board::PWM_LED_CTIMER as usize, board::PWM_LED_MATCH as usize);
     let period = ctimer::pwm_up(timer, channel, 500);
@@ -488,13 +490,128 @@ thyra_cmd::command!("dmatest", "dmatest: copy 4 KiB of flash into RAM through DM
     }
 });
 
+// ---- the QSPI flash --------------------------------------------------------
+
+/// Route the seven pins (no pull, the input buffer on, as NXP's pin
+/// table has them) and bring the controller up, once.
+fn qspi_up() -> Result<(), flexspi::Error> {
+    static UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if UP.load(core::sync::atomic::Ordering::Acquire) {
+        return Ok(());
+    }
+    for p in [board::QSPI_SS0, board::QSPI_SCLK, board::QSPI_DQS, board::QSPI_D0, board::QSPI_D1, board::QSPI_D2, board::QSPI_D3] {
+        port::function(p.port, p.pin, p.af);
+    }
+    flexspi::init()?;
+    UP.store(true, core::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+fn qspi_status() {
+    if let Err(e) = qspi_up() {
+        return kprintln!("  controller did not come up ({e:?})");
+    }
+    match flexspi::jedec_id() {
+        Ok(id) => kprintln!(
+            "  JEDEC id {:02x} {:02x} {:02x} ({})",
+            id[0],
+            id[1],
+            id[2],
+            if id == [0xEF, 0x40, 0x17] { "Winbond W25Q64, as fitted" } else { "not the W25Q64 expected" }
+        ),
+        Err(e) => kprintln!("  no JEDEC id ({e:?})"),
+    }
+    match (flexspi::status(), flexspi::status2()) {
+        (Ok(s1), Ok(s2)) => kprintln!(
+            "  status {s1:#04x} {s2:#04x}: {}busy, quad {}",
+            if s1 & 1 != 0 { "" } else { "not " },
+            if s2 & 2 != 0 { "enabled" } else { "NOT enabled (quad reads will fail)" }
+        ),
+        (a, b) => kprintln!("  status unreadable ({a:?}, {b:?})"),
+    }
+}
+
+static QSPI_SCRATCH: flexspi::Scratch = flexspi::Scratch::new();
+
+/// The chip as a device: the controller up and the fitted part
+/// answering its JEDEC id, or nothing.
+fn flash_up() -> Result<flexspi::QspiNor, NoDevice> {
+    qspi_up().map_err(|_| NoDevice)?;
+    match flexspi::jedec_id() {
+        Ok([0xEF, 0x40, 0x17]) => Ok(flexspi::QspiNor::new(&QSPI_SCRATCH)),
+        _ => Err(NoDevice),
+    }
+}
+
+static FLASH: LazyBlock<flexspi::QspiNor, NoDevice> = LazyBlock::new(flash_up);
+
+static QSPI_DEVICE: dev::Device = dev::Device {
+    name: "flash0",
+    class: dev::Class::Block,
+    info: "W25Q64 8 MiB QSPI flash on FlexSPI0, 512-byte blocks and 4 KiB erase sectors; `qspitest` exercises the last sector",
+    block: Some(&FLASH),
+    flash: Some(&FLASH),
+    reserved: 0,
+    status: Some(qspi_status),
+};
+
+static mut QSPI_BUF: [u8; 256] = [0; 256];
+
+thyra_cmd::command!("qspitest", "qspitest: erase, program and read back the flash's last sector", |_| {
+    if let Err(e) = qspi_up() {
+        return kprintln!("qspitest: controller did not come up ({e:?})");
+    }
+    let sector = (flexspi::FLASH_KIB as u32 * 1024) - flexspi::SECTOR as u32;
+    // SAFETY: the one caller of this buffer, the shell thread.
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(QSPI_BUF) };
+    let t0 = ctimer::micros();
+    if let Err(e) = flexspi::erase_sector(sector) {
+        return kprintln!("qspitest: erase failed ({e:?})");
+    }
+    let t_erase = ctimer::micros().wrapping_sub(t0);
+    if let Err(e) = flexspi::read_single(sector, buf) {
+        return kprintln!("qspitest: read after erase failed ({e:?})");
+    }
+    if let Some(i) = buf.iter().position(|&b| b != 0xFF) {
+        return kprintln!("qspitest: byte {i} is {:#04x} after the erase, not 0xff: FAIL", buf[i]);
+    }
+    let mut pattern = [0u8; 256];
+    for (i, b) in pattern.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(7).wrapping_add(0x5A);
+    }
+    let t1 = ctimer::micros();
+    if let Err(e) = flexspi::program_page(sector, &pattern) {
+        return kprintln!("qspitest: program failed ({e:?})");
+    }
+    let t_prog = ctimer::micros().wrapping_sub(t1);
+    buf.fill(0);
+    if let Err(e) = flexspi::read_single(sector, buf) {
+        return kprintln!("qspitest: single-line read failed ({e:?})");
+    }
+    if let Some(i) = buf.iter().zip(pattern.iter()).position(|(a, b)| a != b) {
+        return kprintln!("qspitest: single-line read: byte {i} is {:#04x}, wanted {:#04x}: FAIL", buf[i], pattern[i]);
+    }
+    buf.fill(0);
+    let t2 = ctimer::micros();
+    if let Err(e) = flexspi::read_quad(sector, buf) {
+        return kprintln!("qspitest: quad read failed ({e:?})");
+    }
+    let t_read = ctimer::micros().wrapping_sub(t2);
+    match buf.iter().zip(pattern.iter()).position(|(a, b)| a != b) {
+        Some(i) => kprintln!("qspitest: quad read: byte {i} is {:#04x}, wanted {:#04x}: FAIL", buf[i], pattern[i]),
+        None => kprintln!(
+            "qspitest: sector {sector:#x} erased in {t_erase} us, a page programmed in {t_prog} us, read back on one line and on four ({t_read} us): PASS"
+        ),
+    }
+});
+
 pub fn register() {
     // Latch why the part came up before anything else can reset it.
     let _ = wwdt::last_reset();
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE, &TEMP_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE, &TEMP_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE, &QSPI_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }
