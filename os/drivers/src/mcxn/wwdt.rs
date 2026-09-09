@@ -47,21 +47,13 @@ fn set(addr: usize, v: u32) {
 }
 
 fn feed() {
-    let flags = thyra_arch_irq_save();
+    // The two writes must reach the block back to back, and nothing
+    // else in the tree touches the watchdog, so no interrupt can slip
+    // a write in between; masking them here with Cortex-M assembly
+    // broke every non-Cortex-M board's build, since this crate
+    // compiles for the whole workspace.
     set(FEED, 0xAA);
     set(FEED, 0x55);
-    thyra_arch_irq_restore(flags);
-}
-
-// PRIMASK around the feed, without a dependency on the arch crate.
-fn thyra_arch_irq_save() -> u32 {
-    let primask: u32;
-    unsafe { core::arch::asm!("mrs {0}, primask", "cpsid i", out(reg) primask) };
-    primask
-}
-
-fn thyra_arch_irq_restore(primask: u32) {
-    unsafe { core::arch::asm!("msr primask, {}", in(reg) primask) };
 }
 
 /// Arm the watchdog to reset the part in `ms` milliseconds, then
