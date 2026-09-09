@@ -82,7 +82,7 @@ the tree, the second ARMv8-M part after the Thingy:53.
   LEDs are active-low as board.h's `LOGIC_LED_ON 0` says), all three
   buttons through their on-chip pull-ups (SW3 reads pressed while
   held, SW1 and SW2 released), the platform shell (`ls /dev`,
-  `/dt`) in the `--example shell` image, the validation suite,
+  `/sys`) in the `--example shell` image, the validation suite,
   72 of 72 at 150 MHz (`cargo xtask test lpc`; in release with core 1
   alive the context switch measures 10.2 us, interrupt latency 1.1 us
   worst and the critical section 0.9 us), and the first `/dev`

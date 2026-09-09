@@ -1,7 +1,7 @@
 //! ThyraOS platform services: the file/device namespace and userland.
 //!
 //! One namespace over three layers plus a RAM-backed one: `/dev` is the
-//! device registry (what came up), `/dt` the firmware-passed device
+//! device registry (what came up), `/sys` the device model: the tree
 //! tree (what exists), `/mnt` the mounted FAT volumes, and `/rom` the
 //! image's built-in programs. On top sit the Unix file commands
 //! (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `mount`, `umount`,
@@ -677,10 +677,10 @@ fn run_image(
     }
 }
 
-// ---- the path tree: /dev, /dt, /mnt ----------------------------------------
+// ---- the path tree: /dev, /sys, /mnt ---------------------------------------
 //
 // One namespace over the three layers: /dev is the device registry
-// (what came up), /dt the device tree (what exists, firmware-passed
+// (what came up), /sys the device model (the tree, firmware-passed
 // or embedded, same view), /mnt the mounted volumes. `ls`, `cat` and
 // `fsum` dispatch on the first path component; boards contribute by
 // registering devices, nothing here names a driver.
@@ -756,12 +756,12 @@ pub fn resolve(arg: &str) -> Option<Cwd> {
 /// node, a mounted volume's directory.)
 fn check_dir(path: &str) -> Result<(), &'static str> {
     match path {
-        "/" | "/dev" | "/dt" | "/mnt" | "/rom" => Ok(()),
+        "/" | "/dev" | "/sys" | "/mnt" | "/rom" => Ok(()),
         p if p.starts_with("/rom/") => Err("not a directory"),
         p if p.starts_with("/dev/") => Err("not a directory"),
-        p if p.starts_with("/dt/") => {
+        p if p.starts_with("/sys/") => {
             let fdt = fdt().ok_or("no device tree on this kernel")?;
-            match fdt.find(&p["/dt".len()..]) {
+            match fdt.find(&p["/sys".len()..]) {
                 Ok(Some(_)) => Ok(()),
                 Ok(None) => Err("no such node"),
                 Err(_) => Err("malformed tree"),
@@ -866,7 +866,7 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
     match dir_abs.as_str().trim_end_matches('/') {
         "" => {
             push("dev", true);
-            push("dt", true);
+            push("sys", true);
             push("mnt", true);
             push("rom", true);
         }
@@ -881,9 +881,9 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
                 push(name, true);
             }
         }
-        p if p == "/dt" || p.starts_with("/dt/") => {
+        p if p == "/sys" || p.starts_with("/sys/") => {
             let Some(fdt) = fdt() else { return };
-            let node_path = &p["/dt".len()..];
+            let node_path = &p["/sys".len()..];
             let node_path = if node_path.is_empty() { "/" } else { node_path };
             let Ok(Some(node)) = fdt.find(node_path) else { return };
             let mut children = node.children();
@@ -1419,14 +1419,14 @@ thyra_cmd::command!("rmdir", "rmdir <dir>: remove an empty directory", |args| {
     }
 });
 
-thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
+thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
     let Some(resolved) = resolve(args.trim()) else {
         return kprintln!("ls: path too long");
     };
     let path = resolved.as_str();
     match path.trim_end_matches('/') {
         "" => {
-            for name in ["dev", "dt", "mnt", "rom"] {
+            for name in ["dev", "sys", "mnt", "rom"] {
                 ls_line(LsEntry::dir(name));
             }
         }
@@ -1487,11 +1487,11 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
                 kprintln!("  (nothing mounted; try `mount`)");
             }
         }
-        p if p == "/dt" || p.starts_with("/dt/") => {
+        p if p == "/sys" || p.starts_with("/sys/") => {
             let Some(fdt) = fdt() else {
                 return kprintln!("no device tree on this kernel");
             };
-            let node = p.strip_prefix("/dt").unwrap_or("/");
+            let node = p.strip_prefix("/sys").unwrap_or("/");
             if let Err(e) = dt_ls(&fdt, if node.is_empty() { "/" } else { node }) {
                 kprintln!("ls: malformed tree ({e:?})");
             }
@@ -1511,13 +1511,13 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
                 Ok(Ok(())) => {}
             }
         }
-        _ => kprintln!("ls: no such path (try /, /dev, /dt, /mnt, /rom)"),
+        _ => kprintln!("ls: no such path (try /, /dev, /sys, /mnt, /rom)"),
     }
 });
 
 thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
     if args.trim().is_empty() {
-        return kprintln!("usage: cat </dev/x | /dt/node | /mnt/vol/file>");
+        return kprintln!("usage: cat </dev/x | /sys/node | /mnt/vol/file>");
     }
     let Some(resolved) = resolve(args.trim()) else {
         return kprintln!("cat: path too long");
@@ -1529,8 +1529,8 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
                 kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info);
                 if let Some(node) = d.node {
                     match node_label(node) {
-                        Some(l) => kprintln!("  node /dt{node} ({l})"),
-                        None => kprintln!("  node /dt{node}"),
+                        Some(l) => kprintln!("  node /sys{node} ({l})"),
+                        None => kprintln!("  node /sys{node}"),
                     }
                 }
                 if let Some(o) = thyra_kernel::dev::owner(d) {
@@ -1555,7 +1555,7 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
             None => kprintln!("cat: no such built-in (see `ls /rom`)"),
         };
     }
-    if let Some(node) = path.strip_prefix("/dt") {
+    if let Some(node) = path.strip_prefix("/sys") {
         let Some(fdt) = fdt() else {
             return kprintln!("no device tree on this kernel");
         };

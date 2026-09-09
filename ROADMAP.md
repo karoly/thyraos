@@ -80,7 +80,7 @@ Principles, learned the hard way on the H745:
   (name, class, block ops as plain fns; no alloc). Subsystems ask for
   a class, not a driver: `mount` takes the first block device. The
   shell's `ls`/`cat`/`fsum` walk one path tree over the three layers:
-  `/dev` (registry), `/dt` (device tree; the DISCO embeds an FDT
+  `/dev` (registry), `/sys` (the device model over the tree; the DISCO embeds an FDT
   compiled from its board.dts, so the view matches firmware-passed
   trees), `/mnt` (mounted volumes, `mount`/`umount`).
 

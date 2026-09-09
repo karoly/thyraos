@@ -37,7 +37,7 @@ short file of pins and parts.
 `thyra-dtc` compiles that file at build time into two things: a set of
 Rust constants that code can use without parsing anything at runtime,
 and a flattened device tree blob (a DTB) that ships inside the image so
-the shell can walk `/dt` and show the same tree the constants came from.
+the shell can walk `/sys` and show the same tree the constants came from.
 Both come from the one file, so they cannot disagree.
 
 The reason for this shape is that hardware facts written as Rust tend to
@@ -75,7 +75,7 @@ uses it. (This section exists because the XMC tree once exported
 older `_SOURCE`.)
 
 **Devices** (`thyra,export` on a device node; every export also
-yields `<NAME>_PATH`, the node's path under `/dt`, for the driver's
+yields `<NAME>_PATH`, the node's path under `/sys`, for the driver's
 registry entry to name the node it bound). A device node carries a
 `label`: the chip fragment names the block ("FlexSPI0"), the board
 names the part on it ("W25Q64 8 MiB QSPI flash"), and `ls /dev`

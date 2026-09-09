@@ -81,7 +81,7 @@ The API underneath, all in the prelude:
   builtins (`help`, `ps`, `stacks`, `kill [cN]`, `uptime`, `heartbeat`,
   `echo`); line editing with history and tab completion (command
   names natively; arguments through a pluggable completer, which the
-  examples wire to the /dev-/dt-/mnt path tree). Register your own
+  examples wire to the /dev, /sys and /mnt path tree). Register your own
   commands from any crate with
   `thyra_kernel::command!("name", "help", |args| { ... })`.
 

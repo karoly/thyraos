@@ -51,7 +51,7 @@ _Avoid_: test log, console output (that is everything else on the wire)
 ### Namespace
 
 **Namespace**:
-The one path tree a shell walks: `/dev` for the device registry, `/dt`
+The one path tree a shell walks: `/dev` for the device registry, `/sys`
 for the board tree, `/mnt` for mounted volumes, `/rom` for the image's
 built-in programs.
 _Avoid_: VFS, filesystem root, path tree

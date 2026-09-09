@@ -66,7 +66,8 @@ the device; a fresh volume starts empty and is populated with `cp`.
   `label`, a board's name for the part, else its `compatible`). A
   driver without a node shows its own short sentence instead. `cat /dev/<name>` prints the node,
   who holds the device, and its live state.
-- `/dt`: the device tree, one directory per node, one file per
+- `/sys`: the device model, the tree with each node's driver on it:
+  one directory per node, one file per
   property; `cat` prints them. A node whose driver came up also
   carries the driver's files, one fact each and present only while
   the fact holds: `driver`, `state` (the live reading), `owner` (the

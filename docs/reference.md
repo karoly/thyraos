@@ -170,7 +170,7 @@ gives the supply rails. The commands that used to do those four things
 on the Pico-Pi (`phy`, `wifi status`, `caam`, `pmic`) are gone. This is
 ADR 0003.
 
-`ls /dev` is therefore the list of what came up, and `ls /dt` stays the
+`ls /dev` is therefore the list of what came up, and `ls /sys` stays the
 list of what the hardware description says exists. The two differ
 exactly where a driver failed, which is the useful reading.
 

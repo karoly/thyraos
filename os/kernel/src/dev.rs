@@ -181,7 +181,7 @@ pub struct Device {
     /// One human sentence for `cat /dev/<name>` ("4 GB eMMC on SDMMC1").
     pub info: &'static str,
     /// The device-tree node this driver bound, as its path under
-    /// `/dt` ("/flash@400c8000", "/leds/led-0"), so the tree view can
+    /// `/sys` ("/flash@400c8000", "/leds/led-0"), so the tree view can
     /// hang the driver's files (its state, its owner) under the node's
     /// wiring facts. `None` for a driver with no node yet.
     pub node: Option<&'static str>,
