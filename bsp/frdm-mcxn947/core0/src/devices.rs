@@ -4,7 +4,7 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::mcxn::{ctimer, freqme, rtc, syscon, wwdt};
+use thyra_drivers::mcxn::{ctimer, freqme, gpio, gpioirq, port, rtc, syscon, wwdt};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -81,7 +81,7 @@ static CLK_DEVICE: dev::Device = dev::Device {
 /// these microseconds.
 fn timer_status() {
     if !ctimer::running() {
-        return kprintln!("  CTIMER0 is not running");
+        return kprintln!("  CTIMER1 is not running");
     }
     kprintln!("  {} us since boot", ctimer::micros());
     // From a tick edge, or the first tick is anywhere in its period
@@ -103,7 +103,7 @@ fn timer_status() {
 static TIMER_DEVICE: dev::Device = dev::Device {
     name: "timer0",
     class: dev::Class::Other("timer"),
-    info: "microsecond timebase on CTIMER0 from FRO12M, 32-bit and wrapping",
+    info: "microsecond timebase on CTIMER1 from FRO12M, 32-bit and wrapping",
     block: None,
     flash: None,
     reserved: 0,
@@ -235,13 +235,102 @@ thyra_cmd::command!(
     }
 );
 
+// ---- PWM on the red LED ------------------------------------------------------------
+
+/// `cat /dev/pwm0`: the period and duty as CTIMER0 has them, and the
+/// pad sampled for a tenth of a second to say what actually comes out.
+fn pwm_status() {
+    let (timer, channel) = (board::PWM_LED_CTIMER as usize, board::PWM_LED_MATCH as usize);
+    let (period, on, counting) = ctimer::pwm_state(timer, channel);
+    if !counting {
+        return kprintln!("  not running (`pwm <percent>` starts it on {})", board::LED_NAMES[0]);
+    }
+    kprintln!(
+        "  CTIMER{timer} match {channel}: {on} of {period} counts on ({} %), {} Hz from FRO_HF",
+        on * 100 / period.max(1),
+        syscon::FRO_HF_48M_HZ / period.max(1)
+    );
+    let pin = gpio::Pin::from_ref(board::LED_NODES[0].pin);
+    let (mut low, mut edges, mut samples) = (0u32, 0u32, 0u32);
+    let mut last = pin.level();
+    let start = thyra_kernel::timer::ticks();
+    while thyra_kernel::timer::ticks().wrapping_sub(start) < 10 {
+        let now = pin.level();
+        if now != last {
+            edges += 1;
+            last = now;
+        }
+        if !now {
+            low += 1;
+        }
+        samples += 1;
+    }
+    if samples > 0 {
+        kprintln!("  pad measures {} % lit (low) at about {} Hz", low * 100 / samples, edges * 10 / 2);
+    }
+}
+
+static PWM_DEVICE: dev::Device = dev::Device {
+    name: "pwm0",
+    class: dev::Class::Other("pwm"),
+    info: "CTIMER0 match 0 on P0.10 (the red LED); `pwm <percent>` sets the brightness",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(pwm_status),
+};
+
+thyra_cmd::command!("pwm", "pwm <0-100>: light the red LED from CTIMER0 at 20 kHz", |args| {
+    let Ok(percent) = args.trim().parse::<u32>() else {
+        return kprintln!("usage: pwm <0-100>   (state: cat /dev/pwm0)");
+    };
+    if percent > 100 {
+        return kprintln!("usage: pwm <0-100>");
+    }
+    let (timer, channel) = (board::PWM_LED_CTIMER as usize, board::PWM_LED_MATCH as usize);
+    let period = ctimer::pwm_up(timer, channel, 20_000);
+    if period == 0 {
+        return kprintln!("pwm: cannot make 20 kHz from FRO_HF");
+    }
+    ctimer::pwm_duty(timer, channel, period * percent / 100);
+    let pin = board::LED_NODES[0].pin;
+    port::function(pin.port, pin.pin, board::PWM_LED_AF as u8);
+    kprintln!("pwm: {} lit {percent} % from CTIMER{timer} match {channel}, {period} counts at 20 kHz", board::LED_NAMES[0]);
+});
+
+/// `edgetest`: the port interrupt proven without a finger on a button.
+/// The red LED's pad carries the PWM's carrier; an interrupt slot on
+/// that pad counts its edges for a second, which should be the carrier
+/// frequency, give or take the rate an interrupt per edge can be
+/// taken at.
+thyra_cmd::command!("edgetest", "edgetest: count the PWM pad's edges through the port interrupt for a second", |_| {
+    let (timer, channel) = (board::PWM_LED_CTIMER as usize, board::PWM_LED_MATCH as usize);
+    let period = ctimer::pwm_up(timer, channel, 500);
+    if period == 0 {
+        return kprintln!("edgetest: no PWM");
+    }
+    ctimer::pwm_duty(timer, channel, period / 2);
+    let pin = board::LED_NODES[0].pin;
+    port::function(pin.port, pin.pin, board::PWM_LED_AF as u8);
+    let Some(slot) = gpioirq::claim() else {
+        return kprintln!("edgetest: no interrupt slot left");
+    };
+    gpioirq::attach(slot, pin.port, pin.pin, gpioirq::Edge::Rising);
+    let before = gpioirq::edges(slot);
+    thyra_kernel::sched::sleep_ms(1000);
+    let seen = gpioirq::edges(slot) - before;
+    kprintln!("edgetest: {seen} rising edges in 1 s on {} through GPIO{} interrupt 0 (expected about 500)", board::LED_NAMES[0], pin.port);
+    gpioirq::wait(slot);
+    kprintln!("edgetest: and a wait on the slot returned on the next edge");
+});
+
 pub fn register() {
     // Latch why the part came up before anything else can reset it.
     let _ = wwdt::last_reset();
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }

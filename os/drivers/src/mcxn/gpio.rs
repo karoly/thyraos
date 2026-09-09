@@ -5,14 +5,16 @@
 //! so an output never read-modify-writes. The pin's mux and pull live
 //! in PORT, which this programs on the way in.
 //!
-//! No pin-interrupt driver yet, so a button's edge wait polls through
-//! the crate's fallback; the contract is the same either way.
+//! A button's edge wait parks on the port interrupt ([`super::gpioirq`])
+//! so the core sleeps between presses; with all eight slots taken the
+//! pad polls, which is the same answer a little later.
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use thyra_hal::{InputPin, OutputPin};
 
-use super::{port, syscon};
+use super::{gpioirq, port, syscon};
 
 const GPIO0: usize = 0x4009_6000;
 const PSOR: usize = 0x44;
@@ -73,7 +75,7 @@ impl Pin {
             let dir = read_volatile(self.reg(PDDR));
             write_volatile(self.reg(PDDR), dir & !(1 << self.n));
         }
-        Input { pin: self }
+        Input { pin: self, slot: AtomicU8::new(0) }
     }
 }
 
@@ -95,6 +97,9 @@ impl OutputPin for Output {
 
 pub struct Input {
     pin: Pin,
+    /// The interrupt slot plus one once [`thyra_hal::WaitEdge`] has
+    /// claimed one for this pad; zero until then.
+    slot: AtomicU8,
 }
 
 impl InputPin for Input {
@@ -123,6 +128,19 @@ impl thyra_hal::InputFromPin for Input {
 
 impl thyra_hal::WaitEdge for Input {
     fn wait_edge(&self, rising: bool) {
-        crate::poll_edge(self, rising)
+        let mut slot = self.slot.load(Ordering::Acquire);
+        if slot == 0 {
+            match gpioirq::claim() {
+                Some(c) => {
+                    let (port, n) = self.pin.id();
+                    let edge = if rising { gpioirq::Edge::Rising } else { gpioirq::Edge::Falling };
+                    gpioirq::attach(c, port, n, edge);
+                    self.slot.store(c as u8 + 1, Ordering::Release);
+                    slot = c as u8 + 1;
+                }
+                None => return crate::poll_edge(self, rising),
+            }
+        }
+        gpioirq::wait(slot as usize - 1);
     }
 }

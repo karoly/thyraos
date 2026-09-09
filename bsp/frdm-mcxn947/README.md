@@ -104,8 +104,20 @@ an LPUART inside each LP_FLEXCOMM).
   kernel boards.
 - **Board devices**: the RGB LED's three dies (RED P0.10, GREEN P0.27,
   BLUE P1.2, active low) through `led`, the two user buttons (SW2
-  P0.23, SW3 P0.6, active low, on-chip pull-ups) through `button`; a
-  button's edge wait polls, there being no pin-interrupt driver yet.
+  P0.23, SW3 P0.6, active low, on-chip pull-ups) through `button`.
+- **Button interrupts** (phase 3): a button's edge wait parks on the
+  GPIO port interrupt (`ICR[pin]` with the Kinetis IRQC codes, output
+  0 on NVIC line 17 + 2 times the port), eight slots with a semaphore
+  and an edge counter each; `edgetest` proves the path without a
+  finger, counting the PWM pad's edges through the interrupt: 499 in a
+  second at a 500 Hz carrier, and a wait that returns on the next
+  edge (MEASURED).
+- **PWM** (phase 4): CTIMER0's match 0 is the red LED's pad on
+  function 4, driven from FRO_HF at 20 kHz by `pwm <percent>` (the
+  pad samples 30 % lit at 30 %) and at 2.5 kHz by the HAL demo's
+  breathing task; the microsecond timebase therefore lives on
+  CTIMER1. `cargo xtask run mcxn --example hal-demo` breathes the red
+  LED and toggles the green one on each press of SW2.
 - **Suite**: 72/72 (`cargo xtask test mcxn`), unoptimised at 150 MHz:
   context switch 36 us (5560 cycles), IRQ latency 6 us (worst 965 cycles), critical section 4 us, loaded jitter 0 us, tick deviation 0 permille, measured 2026-09-08. At 48 MHz on FRO_HF it was context switch 92 us
   (4452 cycles), IRQ latency 15 us, critical section 12 us.
@@ -113,5 +125,6 @@ an LPUART inside each LP_FLEXCOMM).
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
-Next, per `ROADMAP.md`: pin interrupts, PWM, the I3C temperature
-sensor, and on through the part, each proven here first.
+Next, per `ROADMAP.md`: the I3C temperature sensor, LPI2C and LPSPI
+on the headers, the small blocks, and on through the part, each
+proven here first.

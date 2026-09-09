@@ -251,7 +251,7 @@ const PLATFORMS: &[Platform] = &[
         console_baud: 115200,
         soft_reboot: true,
         always_release: false,
-        example_features: &["board-devices"],
+        example_features: &["mcxn-bench", "board-devices"],
     },
 ];
 
@@ -618,10 +618,16 @@ fn try_flash_probe(p: &Platform, release: bool, chip: &str, jlink_device: &str, 
     c.args(["download", "--chip", chip, &elf]);
     match c.status() {
         Ok(s) if s.success() => {
-            // A reset that errors can leave the board booting silent
-            // (the MCXN947 at over-drive), and the next attempt goes
-            // through, so a failed reset is retried rather than
-            // reported.
+            // probe-rs's download already resets and runs the chip. On
+            // a board that names an SWD speed the extra reset is
+            // where the MCU-Link wedges (a failed reset there took the
+            // probe down twice, replug required), so it is skipped.
+            if matches!(p.run, Run::Probe { speed_khz, .. } if speed_khz != 0) {
+                return true;
+            }
+            // A reset that errors can leave the board booting silent,
+            // and the next attempt goes through, so a failed reset is
+            // retried rather than reported.
             for attempt in 1..=3 {
                 let mut r = probe_rs(p);
                 // Resets are the fragile step on a board that names a

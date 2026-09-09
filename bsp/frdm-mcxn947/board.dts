@@ -95,5 +95,12 @@
         /* LP_FLEXCOMM 4's NVIC line, from the header's
          * LP_FLEXCOMM4_IRQn. */
         CONSOLE_IRQ = <39>;
+        /* The first LED's pad, P0.10, is CTIMER0's match output 0 on
+         * pin function 4 (NXP's ctimer example for this board), which
+         * is how the LED gets hardware PWM; the microsecond timebase
+         * therefore lives on CTIMER1. */
+        PWM_LED_CTIMER = <0>;
+        PWM_LED_MATCH = <0>;
+        PWM_LED_AF = <4>;
     };
 };

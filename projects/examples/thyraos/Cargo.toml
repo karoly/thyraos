@@ -47,6 +47,7 @@ rtd16xx-bench = []
 # LPC55-silicon bench: the hal-demo's breathe and button tasks on the
 # LPCXpresso55S69 (CTIMER2 PWM, PINT wake-ups).
 lpc55-bench = []
+mcxn-bench = []
 # `led`/`button` shell commands for boards following the LED/button
 # contract; requested by the platform alongside its silicon bench.
 board-devices = []

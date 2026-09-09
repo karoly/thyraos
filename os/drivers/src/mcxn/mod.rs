@@ -23,6 +23,7 @@
 pub mod ctimer;
 pub mod freqme;
 pub mod gpio;
+pub mod gpioirq;
 pub mod lpuart;
 pub mod port;
 pub mod rtc;

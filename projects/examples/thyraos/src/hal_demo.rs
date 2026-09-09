@@ -307,7 +307,85 @@ mod lpc_hw {
     }
 }
 
-#[cfg(not(any(feature = "stm32h7-bench", feature = "xmc4-bench", feature = "lpc55-bench")))]
+#[cfg(feature = "mcxn-bench")]
+mod mcxn_hw {
+    use super::*;
+    use board_current as board;
+    use thyra_drivers::mcxn::{ctimer, port};
+
+    /// Keeps the platform (and with it `/dev`) linked into the image;
+    /// see the XMC module above for why.
+    #[used]
+    static _PLATFORM_ANCHOR: fn() = thyra_platform::anchor;
+
+    /// The first LED breathing, the way a sleeping laptop does it,
+    /// from CTIMER2's match output on the LED's own pad. The curve is
+    /// the XMC's: smoothstep so the light never visibly stops at the
+    /// ends, squared to undo the eye's roughly logarithmic response.
+    #[task(prio = 2, stack = 3072, on = core(0))]
+    pub fn breathe() {
+        // The singleton, so nothing else decides it owns this LED.
+        let _led = board::take_led(0).unwrap();
+        let hz = thyra_drivers::mcxn::syscon::FRO_HF_48M_HZ;
+        let (timer, channel) = (board::PWM_LED_CTIMER as usize, board::PWM_LED_MATCH as usize);
+        // 2.5 kHz: 19200 counts a period from FRO_HF, far finer than
+        // the eye, and a carrier no eye can see.
+        let period = ctimer::pwm_up(timer, channel, 2_500);
+        if period == 0 {
+            kprintln!("[breathe] no PWM period fits this clock; {} left alone", board::LED_NAMES[0]);
+            return;
+        }
+        let pin = board::LED_NODES[0].pin;
+        port::function(pin.port, pin.pin, board::PWM_LED_AF as u8);
+        kprintln!(
+            "[breathe] {} pulsing from CTIMER{timer} match {channel}, {period} counts a period at {} Hz",
+            board::LED_NAMES[0],
+            hz / period
+        );
+
+        const HALF: u32 = 250;
+        const ONE: u64 = 65_536;
+        let mut step = 0u32;
+        let mut rising = true;
+        let mut every = Periodic::every_ms(8);
+        loop {
+            every.wait();
+            let x = step as u64 * ONE / HALF as u64;
+            let s = (3 * x * x / ONE).saturating_sub(2 * x * x / ONE * x / ONE);
+            let level = s * s / ONE;
+            ctimer::pwm_duty(timer, channel, (period as u64 * level / ONE) as u32);
+            if rising {
+                step += 1;
+                if step == HALF {
+                    rising = false;
+                }
+            } else {
+                step -= 1;
+                if step == 0 {
+                    rising = true;
+                }
+            }
+        }
+    }
+
+    /// A press of the first button toggles the second LED, the task
+    /// parked on a PINT channel in between.
+    #[task(prio = 2, stack = 4096, on = core(0))]
+    pub fn button() {
+        let btn = board::take_button(0).unwrap();
+        let mut other = board::take_led(1).unwrap();
+        let mut count = 0u32;
+        kprintln!("[button] press {}: it toggles {}", board::BUTTON_NAMES[0], board::LED_NAMES[1]);
+        loop {
+            btn.wait_press();
+            count += 1;
+            other.toggle();
+            kprintln!("[button] press #{count}");
+        }
+    }
+}
+
+#[cfg(not(any(feature = "stm32h7-bench", feature = "xmc4-bench", feature = "lpc55-bench", feature = "mcxn-bench")))]
 #[task(prio = 2, stack = 4096)]
 fn hal_demo_note() {
     kprintln!("hal demo: drives STM32H745I-DISCO LEDs/button/RNG; run it on the board");

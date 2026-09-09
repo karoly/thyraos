@@ -160,7 +160,12 @@ cause after; `date` survives `reboot` through the VBAT domain (bet: it
 does without a battery, since VBAT is bridged to VDD on the board,
 inference from the board having no coin cell).
 
-## Phase 3: button interrupts
+## Phase 3: button interrupts (done 2026-09-09)
+
+Done and verified through the GPIO port interrupt: `edgetest` counts
+499 edges a second of a 500 Hz carrier and a wait returns on the next
+edge; the HAL demo's button task parks on SW2 and toggles the green
+LED. PINT is still unused.
 
 **What**: the board's buttons waking a thread on an edge instead of
 polling.
@@ -178,7 +183,13 @@ adds pattern matching. The plan is the GPIO port interrupt for
 idle (WFI) between, seen as `top` showing idle; the suite's button
 case if one exists.
 
-## Phase 4: PWM and the breathing LED
+## Phase 4: PWM and the breathing LED (done 2026-09-09)
+
+Done and verified: CTIMER0 match 0 on P0.10 from FRO_HF, `pwm
+<percent>` at 20 kHz (the pad samples the asked duty), the HAL demo's
+breathing task at 2.5 kHz. The timebase moved to CTIMER1 for it. The
+WFI-gating trap did not appear: the pad keeps its duty while the core
+idles.
 
 **What**: the red LED breathing on hardware PWM.
 
