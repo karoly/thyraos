@@ -26,6 +26,12 @@
         button-1 { label = "BTN2"; gpios = "P1.13"; active-low; };
     };
 
+    /* The on-board serial NOR, on a bit-banged bus (its four lines are
+     * in `pins`), so the node has no registers. */
+    spi-flash {
+        label = "MX25R6435F 8 MiB NOR";
+    };
+
     /* nRF21540 RF front-end (PA/LNA) between the SoC and the antenna.
      * The FEM has no power-down GPIO on this board (it is hardware
      * enabled); what firmware must set is the antenna-select line and

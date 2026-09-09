@@ -40,6 +40,11 @@
         thyra,pin-exports = "ETH_MDIO", "ETH_MDC";
     };
 
+    /* The soldered eMMC on SDMMC1; its three lines are in `pins`. */
+    mmc@52007000 {
+        label = "4 GB eMMC";
+    };
+
     /* Named by silkscreen label, never by colour: the printed label is
      * the only thing a user can match against the board. */
     leds {

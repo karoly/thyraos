@@ -72,6 +72,77 @@
         clock-frequency = <96000000>;
     };
 
+    /* The blocks the chip image drives on every board, named so the
+     * tree view can hang each driver's files under its node.
+     * Addresses from UM11126 and the header. */
+    clock@40000000 {
+        label = "SYSCON clocks";
+        compatible = "nxp,lpc55-syscon";
+        reg = <0x40000000 0x1000>;
+        thyra,export = "CLK";
+    };
+    timer@40008000 {
+        label = "CTIMER0";
+        compatible = "nxp,ctimer";
+        reg = <0x40008000 0x1000>;
+        interrupts = <10>;
+        thyra,export = "TIMER0";
+    };
+    timer@40028000 {
+        label = "CTIMER2";
+        compatible = "nxp,ctimer";
+        reg = <0x40028000 0x1000>;
+        interrupts = <36>;
+        thyra,export = "CTIMER2";
+    };
+    watchdog@4000c000 {
+        label = "WWDT";
+        compatible = "nxp,wwdt";
+        reg = <0x4000c000 0x1000>;
+        interrupts = <0>;
+        thyra,export = "WDT0";
+    };
+    rtc@4002c000 {
+        label = "RTC";
+        compatible = "nxp,lpc55-rtc";
+        reg = <0x4002c000 0x1000>;
+        interrupts = <29>;
+        thyra,export = "RTC0";
+    };
+    crc@40095000 {
+        label = "CRC";
+        compatible = "nxp,lpc55-crc";
+        reg = <0x40095000 0x1000>;
+        thyra,export = "CRC0";
+    };
+    rng@4003a000 {
+        label = "RNG";
+        compatible = "nxp,lpc55-rng";
+        reg = <0x4003a000 0x1000>;
+        thyra,export = "RNG0";
+    };
+    hash@400a4000 {
+        label = "Hash-Crypt";
+        compatible = "nxp,hashcrypt";
+        reg = <0x400a4000 0x1000>;
+        interrupts = <44>;
+        thyra,export = "HASH0";
+    };
+    adc@400a0000 {
+        label = "ADC0";
+        compatible = "nxp,lpadc";
+        reg = <0x400a0000 0x1000>;
+        interrupts = <22>;
+        thyra,export = "ADC0";
+    };
+    dma@40082000 {
+        label = "DMA0";
+        compatible = "nxp,lpc-dma";
+        reg = <0x40082000 0x1000>;
+        interrupts = <1>;
+        thyra,export = "DMA0";
+    };
+
     /* 640 KiB of flash from zero. The SRAM at 0x2000_0000 is 272 KiB
      * of which the SDK's core 0 image takes the first 204 KiB, leaving
      * the top for core 1; the same split is kept here so a core 1

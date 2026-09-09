@@ -48,7 +48,7 @@ static PWM_DEVICE: dev::Device = dev::Device {
     name: "pwm0",
     class: dev::Class::Other("pwm"),
     info: "CTIMER0 match 0 on the red LED; `pwm`",
-    node: None,
+    node: Some(board::CTIMER0_PATH),
     block: None,
     flash: None,
     reserved: 0,

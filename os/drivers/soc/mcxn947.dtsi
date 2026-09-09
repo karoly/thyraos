@@ -72,6 +72,13 @@
         reg = <0x40044000 0x1000>;
         thyra,export = "CLK";
     };
+    timer@4000c000 {
+        label = "CTIMER0";
+        compatible = "nxp,ctimer";
+        reg = <0x4000c000 0x1000>;
+        interrupts = <31>;
+        thyra,export = "CTIMER0";
+    };
     timer@4000d000 {
         label = "CTIMER1";
         compatible = "nxp,ctimer";

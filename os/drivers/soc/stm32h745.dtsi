@@ -80,6 +80,14 @@
         thyra,export = "RNG";
     };
 
+    mmc@52007000 {
+        label = "SDMMC1";
+        compatible = "st,stm32-sdmmc2";
+        reg = <0x52007000 0x400>;
+        interrupts = <49>;
+        thyra,export = "SDMMC1";
+    };
+
     /* STM32H745XI memory map for lsmem: 2 MB flash in two banks and
      * ~1 MB of RAM across TCM, AXI and the D2/D3 SRAMs. Speeds are the
      * domain each sits on; TCM is core-speed by construction. */

@@ -229,7 +229,7 @@ static PWM_DEVICE: dev::Device = dev::Device {
     name: "pwm0",
     class: dev::Class::Other("pwm"),
     info: "CCU80 slice 2 on LED1; `pwm`",
-    node: None,
+    node: Some(board::CCU80_PATH),
     block: None,
     flash: None,
     reserved: 0,

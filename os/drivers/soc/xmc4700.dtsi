@@ -64,6 +64,58 @@
         thyra,export = "SDMMC";
     };
 
+    /* The blocks the chip image drives on every board, named so the
+     * tree view can hang each driver's files under its node.
+     * Addresses from the reference manual, as the drivers use them. */
+    rtc@50004a00 {
+        label = "RTC";
+        compatible = "infineon,xmc4-rtc";
+        reg = <0x50004a00 0x100>;
+        thyra,export = "RTC0";
+    };
+    temperature@50004000 {
+        label = "SCU DTS";
+        compatible = "infineon,xmc4-dts";
+        reg = <0x50004000 0x100>;
+        thyra,export = "DTS0";
+    };
+    timer@4000c000 {
+        label = "CCU40";
+        compatible = "infineon,ccu4";
+        reg = <0x4000c000 0x1000>;
+        thyra,export = "TIMER0";
+    };
+    timer@40020000 {
+        label = "CCU80";
+        compatible = "infineon,ccu8";
+        reg = <0x40020000 0x1000>;
+        thyra,export = "CCU80";
+    };
+    crc@50020000 {
+        label = "FCE";
+        compatible = "infineon,fce";
+        reg = <0x50020000 0x1000>;
+        thyra,export = "CRC0";
+    };
+    can@48014000 {
+        label = "MultiCAN+";
+        compatible = "infineon,multican";
+        reg = <0x48014000 0x4000>;
+        thyra,export = "CAN0";
+    };
+    watchdog@50008000 {
+        label = "WDT";
+        compatible = "infineon,xmc4-wdt";
+        reg = <0x50008000 0x100>;
+        thyra,export = "WDT0";
+    };
+    dma@50014000 {
+        label = "GPDMA0";
+        compatible = "snps,dw-dmac";
+        reg = <0x50014000 0x1000>;
+        thyra,export = "DMA0";
+    };
+
     /* XMC4700-F144K2048: 2 MiB flash, 352 KiB SRAM in three blocks.
      * PSRAM sits at the TOP of the code region (0x1FFE8000, ending at
      * 0x20000000 where DSRAM1 begins), not at 0x10000000: that whole
