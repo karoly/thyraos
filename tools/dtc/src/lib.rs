@@ -4,11 +4,24 @@
 //! exports. Runs from `build.rs`, so a typo'd tree fails the *build*,
 //! never the boot; that property is the whole point of the baked path.
 //!
-//! Subset: `/dts-v1/;`, nested nodes, properties holding strings,
-//! string lists, `<...>` cells (hex/decimal) or nothing (boolean),
-//! `//` and `/* */` comments. Deliberately absent: includes, the C
-//! preprocessor, labels/phandles, overlays, /delete-node/. Boards
-//! needing those are describing policy, not wiring.
+//! Subset: `/dts-v1/;`, `/include/ "file"` before the root node,
+//! nested nodes, properties holding strings, string lists, `<...>`
+//! cells (hex/decimal) or nothing (boolean), `//` and `/* */`
+//! comments. Deliberately absent: the C preprocessor,
+//! labels/phandles, overlays, /delete-node/. Boards needing those are
+//! describing policy, not wiring.
+//!
+//! An include is a layer, not a paste: the included file (a chip's
+//! fragment, say: its CPUs, internal memories and peripheral nodes)
+//! is parsed as a whole tree, and the including file's tree is merged
+//! on top of it. A node present in both merges recursively, a
+//! property present in both takes the including file's value, and
+//! what only one of them has is kept, the included file's first. So a
+//! board tree adds the external memory, the pins and the fitted parts
+//! to what the silicon has, and may narrow a chip default by naming
+//! the same node again. Paths are relative to the file that includes
+//! them; [`parse`] works on a string and refuses includes, [`parse_file`]
+//! resolves them.
 //!
 //! The binding vocabulary the generator understands is documented in
 //! [`codegen`].
@@ -228,17 +241,111 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// Parse a dts source into its root node.
+/// Parse a dts source into its root node. A source with an
+/// `/include/` is an error here: includes name files, and only
+/// [`parse_file`] knows where to look for them.
 pub fn parse(src: &str) -> Result<Node, ParseError> {
-    let mut lx = Lexer { src: src.as_bytes(), pos: 0, line: 1 };
-    // Optional `/dts-v1/;` header.
-    let save = (lx.pos, lx.line);
-    if matches!(lx.next()?, Tok::Ident(v) if v == "/dts-v1/") {
-        if lx.next()? != Tok::Semi {
-            return Err(lx.err("expected ';' after /dts-v1/"));
+    let (root, includes) = parse_with_includes(src)?;
+    match includes.first() {
+        None => Ok(root),
+        Some(path) => Err(ParseError { line: 0, message: format!("'/include/ \"{path}\"' needs a file to resolve it against (parse_file)") }),
+    }
+}
+
+/// Parse a dts file, resolving its `/include/` lines relative to it and
+/// merging this file's tree over theirs. Returns the tree and every
+/// file read, this one first, for the build script's rerun list.
+pub fn parse_file(path: &std::path::Path) -> Result<(Node, Vec<std::path::PathBuf>), ParseError> {
+    let mut files = Vec::new();
+    let root = parse_file_into(path, &mut Vec::new(), &mut files)?;
+    Ok((root, files))
+}
+
+/// `ancestors` is the chain of files being included right now, for
+/// the cycle check; `files` collects every file read, in read order.
+fn parse_file_into(
+    path: &std::path::Path,
+    ancestors: &mut Vec<std::path::PathBuf>,
+    files: &mut Vec<std::path::PathBuf>,
+) -> Result<Node, ParseError> {
+    let here = |e: String| ParseError { line: 0, message: format!("{}: {e}", path.display()) };
+    let key = std::fs::canonicalize(path).map_err(|e| here(e.to_string()))?;
+    if ancestors.contains(&key) {
+        return Err(here("includes itself".into()));
+    }
+    let src = std::fs::read_to_string(path).map_err(|e| here(e.to_string()))?;
+    let (own, includes) = parse_with_includes(&src)
+        .map_err(|e| ParseError { line: e.line, message: format!("{}: {}", path.display(), e.message) })?;
+    files.push(path.to_path_buf());
+    ancestors.push(key);
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let mut base: Option<Node> = None;
+    for inc in includes {
+        let tree = parse_file_into(&dir.join(&inc), ancestors, files)?;
+        base = Some(match base {
+            None => tree,
+            Some(mut b) => {
+                merge(&mut b, tree);
+                b
+            }
+        });
+    }
+    ancestors.pop();
+    Ok(match base {
+        None => own,
+        Some(mut b) => {
+            merge(&mut b, own);
+            b
         }
-    } else {
-        (lx.pos, lx.line) = save;
+    })
+}
+
+/// Lay `over` on top of `base`: same-named children merge recursively,
+/// same-named properties take `over`'s value in `base`'s position, and
+/// whatever only `over` has is appended.
+pub fn merge(base: &mut Node, over: Node) {
+    for (name, value) in over.props {
+        match base.props.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = value,
+            None => base.props.push((name, value)),
+        }
+    }
+    for child in over.children {
+        match base.children.iter_mut().find(|c| c.name == child.name) {
+            Some(existing) => merge(existing, child),
+            None => base.children.push(child),
+        }
+    }
+}
+
+/// The source's own tree plus the include paths it names, in order.
+fn parse_with_includes(src: &str) -> Result<(Node, Vec<String>), ParseError> {
+    let mut lx = Lexer { src: src.as_bytes(), pos: 0, line: 1 };
+    let mut includes = Vec::new();
+    // Optional `/dts-v1/;` header and `/include/ "file"` lines (the
+    // semicolon after an include is optional, as dtc has it), in any
+    // order, before the root node.
+    loop {
+        let save = (lx.pos, lx.line);
+        match lx.next()? {
+            Tok::Ident(v) if v == "/dts-v1/" => {
+                if lx.next()? != Tok::Semi {
+                    return Err(lx.err("expected ';' after /dts-v1/"));
+                }
+            }
+            Tok::Ident(v) if v == "/include/" => {
+                let Tok::Str(file) = lx.next()? else { return Err(lx.err("expected a quoted file after /include/")) };
+                includes.push(file);
+                let save = (lx.pos, lx.line);
+                if lx.next()? != Tok::Semi {
+                    (lx.pos, lx.line) = save;
+                }
+            }
+            _ => {
+                (lx.pos, lx.line) = save;
+                break;
+            }
+        }
     }
     match lx.next()? {
         Tok::Ident(v) if v == "/" => {}
@@ -252,7 +359,7 @@ pub fn parse(src: &str) -> Result<Node, ParseError> {
         return Err(lx.err("expected ';' after root node"));
     }
     match lx.next()? {
-        Tok::Eof => Ok(root),
+        Tok::Eof => Ok((root, includes)),
         t => Err(lx.err(format!("trailing input: {t:?}"))),
     }
 }
@@ -312,9 +419,10 @@ mod tests;
 /// generated consts and the DTB land in OUT_DIR for
 /// `thyra_hal::board_from_dts!` to include.
 pub fn build_board(dts: &str) {
-    println!("cargo:rerun-if-changed={dts}");
-    let src = std::fs::read_to_string(dts).expect("read board.dts");
-    let tree = parse(&src).unwrap_or_else(|e| panic!("{e}"));
+    let (tree, files) = parse_file(std::path::Path::new(dts)).unwrap_or_else(|e| panic!("{e}"));
+    for f in files {
+        println!("cargo:rerun-if-changed={}", f.display());
+    }
     let code = codegen::board_consts(&tree).unwrap_or_else(|e| panic!("{e}"));
     let out_dir = std::env::var("OUT_DIR").unwrap();
     let out = std::path::Path::new(&out_dir);

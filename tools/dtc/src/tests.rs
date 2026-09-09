@@ -149,3 +149,74 @@ fn dtb_rejects_wide_cells() {
     let root = parse("/ { x = <0x100000000>; };").unwrap();
     assert!(crate::dtb::to_dtb(&root).is_err());
 }
+
+#[test]
+fn include_layers_board_over_chip() {
+    let dir = std::env::temp_dir().join(format!("thyra-dtc-include-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("chip.dtsi"),
+        r#"/dts-v1/;
+/ {
+    thyra,driver-family = "mcxn";
+    cpus { cluster-0 { label = "CPU0"; core-0 { label = "M33_0"; arch = "armv8-m"; clock-mhz = <150>; }; }; };
+    memory-map {
+        m-ram  { label = "RAM";  kind = "sram"; reg = <0x20000000 0x68000>; speed = "system"; };
+        m-ramh { label = "RAMH"; kind = "sram"; reg = <0x20060000 0x8000>; speed = "system"; };
+    };
+    constants-u32 { XTAL_HZ = <24000000>; CPU_HZ = <150000000>; };
+};
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("board.dts"),
+        r#"/dts-v1/;
+/include/ "chip.dtsi"
+/ {
+    model = "a board";
+    memory-map {
+        m-ram  { reg = <0x20000000 0x38000>; };
+        m-ext  { label = "DRAM"; kind = "dram"; reg = <0x80000000 0x20000000>; };
+    };
+    constants-u32 { XTAL_HZ = <16000000>; CONSOLE_IRQ = <39>; };
+};
+"#,
+    )
+    .unwrap();
+    let (root, files) = crate::parse_file(&dir.join("board.dts")).unwrap();
+    assert_eq!(files, vec![dir.join("board.dts"), dir.join("chip.dtsi")]);
+    // The chip's facts survive, the board's additions land, and the
+    // board's narrower RAM wins in the chip's slot.
+    assert_eq!(root.str_prop("thyra,driver-family"), Some("mcxn"));
+    assert_eq!(root.str_prop("model"), Some("a board"));
+    let mm = root.child("memory-map").unwrap();
+    let labels: Vec<&str> = mm.children.iter().map(|c| c.str_prop("label").unwrap()).collect();
+    assert_eq!(labels, ["RAM", "RAMH", "DRAM"]);
+    assert_eq!(mm.child("m-ram").unwrap().cells("reg"), Some(&[0x2000_0000, 0x38000][..]));
+    assert_eq!(mm.child("m-ram").unwrap().str_prop("speed"), Some("system"));
+    let k = root.child("constants-u32").unwrap();
+    assert_eq!(k.cell("XTAL_HZ"), Some(16_000_000));
+    assert_eq!(k.cell("CPU_HZ"), Some(150_000_000));
+    assert_eq!(k.cell("CONSOLE_IRQ"), Some(39));
+    assert!(root.child("cpus").is_some());
+    // The merged tree still generates and still round-trips as a blob.
+    codegen::board_consts(&root).unwrap();
+    crate::dtb::to_dtb(&root).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn include_needs_a_file_and_may_not_loop() {
+    let e = parse("/include/ \"x.dtsi\"\n/ { };").unwrap_err();
+    assert!(e.message.contains("parse_file"), "{e}");
+    let dir = std::env::temp_dir().join(format!("thyra-dtc-loop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.dts"), "/include/ \"b.dtsi\";\n/ { };").unwrap();
+    std::fs::write(dir.join("b.dtsi"), "/include/ \"a.dts\"\n/ { };").unwrap();
+    let e = crate::parse_file(&dir.join("a.dts")).unwrap_err();
+    assert!(e.message.contains("includes itself"), "{e}");
+    let e = crate::parse_file(&dir.join("missing.dts")).unwrap_err();
+    assert!(e.message.contains("missing.dts"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

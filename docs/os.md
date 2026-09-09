@@ -99,7 +99,15 @@ Hardware is described **once, as data**. Every board has a `board.dts`
 as the single source of its wiring, compiled by `tools/dtc/` into named
 constants and also into a real device tree blob that the image carries,
 so the shell's `/dt` shows the same tree the build consumed. A tree
-with a typo in it fails the build rather than the boot.
+with a typo in it fails the build rather than the boot. A tree may
+`/include/` another before its root node, and the include is a layer
+rather than a paste: the included tree (a chip fragment with the
+CPUs, the internal memories and the peripheral nodes) is parsed
+whole, and the board's nodes merge on top of it, same-named
+properties taking the board's value, everything else kept. That is
+how a board adds its external memory, its pins and its fitted parts
+to what the silicon has, and narrows a chip default by naming the
+same node again.
 
 ![How board.dts becomes constants and a blob](diagrams/board-as-data.svg)
 
