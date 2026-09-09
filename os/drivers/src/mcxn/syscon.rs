@@ -30,6 +30,11 @@ const AHBCLKDIV: usize = SYSCON + 0x380;
 const CTIMERCLKSEL: usize = SYSCON + 0x26C;
 const CTIMERCLKDIV: usize = SYSCON + 0x3D0;
 const WDT0CLKDIV: usize = SYSCON + 0x38C;
+/// `ADC0CLKSEL` at 0x2A4 (2 is FRO_HF, NXP's `kFRO_HF_to_ADC0`) and
+/// `ADC0CLKDIV` at 0x394 (header).
+const ADC0CLKSEL: usize = SYSCON + 0x2A4;
+const ADC0CLKDIV: usize = SYSCON + 0x394;
+const ADC0CLK_FRO_HF: u32 = 2;
 /// `I3C0FCLKSEL` at 0x530 with `I3C0FCLKDIV` at 0x540, `I3C1FCLKSEL` at
 /// 0xB30 with `I3C1FCLKDIV` at 0xB40 (header). Selector 3 is FRO_HF.
 const I3C_FCLKSEL: [usize; 2] = [SYSCON + 0x530, SYSCON + 0xB30];
@@ -189,6 +194,9 @@ pub const GPIO1: Periph = Periph { set: 0, bit: 1 << 20 };
 pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 12 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const WWDT0: Periph = Periph { set: 0, bit: 1 << 28 };
+pub const CRC: Periph = Periph { set: 0, bit: 1 << 27 };
+pub const ADC0: Periph = Periph { set: 1, bit: 1 << 3 };
+pub const VREF: Periph = Periph { set: 3, bit: 1 << 19 };
 
 /// I3C `index`'s gate and reset: `AHBCLKCTRL3` bits 0 and 1 (header).
 pub const fn i3c(index: usize) -> Periph {
@@ -571,4 +579,11 @@ pub fn i3c_clock(index: usize, div: u32) {
     set(I3C_FCLKDIV[index], CLKDIV_RESET | CLKDIV_HALT);
     set(I3C_FCLKSEL[index], I3C_FCLK_FRO_HF);
     set(I3C_FCLKDIV[index], div.max(1) - 1);
+}
+
+/// Feed ADC0 from FRO_HF through `div`.
+pub fn adc_clock(div: u32) {
+    set(ADC0CLKDIV, CLKDIV_RESET | CLKDIV_HALT);
+    set(ADC0CLKSEL, ADC0CLK_FRO_HF);
+    set(ADC0CLKDIV, div.max(1) - 1);
 }

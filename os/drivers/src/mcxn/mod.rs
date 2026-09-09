@@ -20,6 +20,8 @@
 //! the pin interrupts, DMA and the rest of the part come later, each
 //! proven on the board first.
 
+pub mod adc;
+pub mod crc;
 pub mod ctimer;
 pub mod freqme;
 pub mod gpio;

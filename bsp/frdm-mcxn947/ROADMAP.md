@@ -247,7 +247,13 @@ Arduino header supplies the device.
 in; SPI loopback with MOSI wired to MISO on the header; a SPI flash
 click through the shared `spinor` layer.
 
-## Phase 7: the small blocks: CRC, RNG, hash, ADC and temperature
+## Phase 7: the small blocks: CRC, RNG, hash, ADC and temperature (CRC and ADC done 2026-09-09)
+
+Done and verified: the CRC engine against two vectors; the LPADC
+calibrated on the VREFH reference, `adc <channel>` and the die
+temperature (28.7 C beside the board sensor's 26.4 C). Left: the VREF
+block as a reference (its output read wrong here), the DACs,
+comparators and op-amps (a wire), RNG and hashing (the ELS, phase 17).
 
 **What**: the cheap-to-verify blocks that give `/dev` its readings.
 

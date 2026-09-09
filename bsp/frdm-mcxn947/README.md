@@ -106,6 +106,19 @@ an LPUART inside each LP_FLEXCOMM).
   the bench, moving with a finger on the part (MEASURED). `i3cscan`
   finds it alone on the bus. I3C SDR and dynamic addressing wait for
   a second device.
+- **CRC and ADC** (phase 7, the bare-board part): the Kinetis CRC
+  engine gives the textbook CRC-32 of "123456789" and the cross-board
+  CRC-32/MPEG-2 vector (MEASURED, first try); `/dev/crc` checks both.
+  The 16-bit LPADC calibrates (offset and gain, NXP's sequence) from
+  FRO_HF over two, referenced to the VREFH pin at 3.3 V; `adc
+  <channel>` reads a channel and `/dev/adc0` the die temperature from
+  channel 26 with NXP's constants for this part: 28.7 C against the
+  board sensor's 26.4 C. Two traps: the first two conversions of the
+  sensor pair are unsettled and are discarded, as on the LPC; and the
+  VREF block's output as the reference (code 1, what NXP's
+  temperature example selects) gave a wandering, wrong pair here, so
+  the reference is the pin until the block is brought up properly.
+  DAC, comparators and op-amps wait for a wire on the header.
 - **`probe-rs download` does not restart the core**: without
   `--reset` the chip sits wherever the flash loader stopped, with the
   peripherals in their ROM state and a HardFault marked active, which
@@ -139,5 +152,5 @@ an LPUART inside each LP_FLEXCOMM).
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
-Next, per `ROADMAP.md`: LPI2C and LPSPI on the headers, the small
-blocks, DMA, and on through the part, each proven here first.
+Next, per `ROADMAP.md`: LPI2C and LPSPI on the headers, DMA, the
+QSPI flash, and on through the part, each proven here first.

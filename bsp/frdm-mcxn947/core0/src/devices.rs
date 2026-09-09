@@ -4,7 +4,7 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::mcxn::{ctimer, freqme, gpio, gpioirq, i3c, port, rtc, syscon, wwdt};
+use thyra_drivers::mcxn::{adc, crc, ctimer, freqme, gpio, gpioirq, i3c, port, rtc, syscon, wwdt};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -382,13 +382,76 @@ thyra_cmd::command!("i3cscan", "i3cscan: probe every I2C address on the sensor b
     kprintln!("i3cscan: {found} device(s) on I3C1 in I2C mode");
 });
 
+// ---- the small blocks: CRC and the ADC -------------------------------------------
+
+/// `cat /dev/crc`: the engine against the cross-board vector and a
+/// software CRC-32 of a known string.
+fn crc_status() {
+    let hw = crc::Crc::new().crc32_mpeg2(&[0x1234_5678u32, 0x9ABC_DEF0, 0xDEAD_BEEF, 0xC0FF_EE00]);
+    kprintln!(
+        "  CRC-32/MPEG-2 of the four-word vector: {hw:#010x}, {}",
+        if hw == 0x2496_4540 { "as expected" } else { "NOT the expected 0x24964540" }
+    );
+    let text = b"123456789";
+    let hw = crc::Crc::new().crc32_bytes(text);
+    kprintln!(
+        "  CRC-32 of \"123456789\": {hw:#010x}, {}",
+        if hw == 0xCBF4_3926 { "the textbook 0xcbf43926" } else { "NOT the textbook 0xcbf43926" }
+    );
+}
+
+static CRC_DEVICE: dev::Device = dev::Device {
+    name: "crc",
+    class: dev::Class::Other("crc"),
+    info: "CRC engine; `cat` checks CRC-32 and CRC-32/MPEG-2 against known vectors",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(crc_status),
+};
+
+fn adc_status() {
+    if !adc::init(2) {
+        return kprintln!("  the reference or the calibration never reported ready");
+    }
+    let (a, b) = adc::offset_trim();
+    kprintln!("  calibrated (offset trims {a} and {b}), FRO_HF / 2 = 24 MHz, reference VREFH (3.3 V)");
+    match adc::temperature_milli_c() {
+        Some(t) => kprintln!("  die temperature {}.{:03} C (channel 26, NXP's constants for this part)", t / 1000, (t % 1000).unsigned_abs()),
+        None => kprintln!("  the temperature conversions never landed"),
+    }
+}
+
+static ADC_DEVICE: dev::Device = dev::Device {
+    name: "adc0",
+    class: dev::Class::Other("adc"),
+    info: "16-bit ADC against VREFH; `adc <channel>` reads ADC0_n, `cat` the die temperature",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(adc_status),
+};
+
+thyra_cmd::command!("adc", "adc <channel>: one averaged 16-bit reading of an ADC0 channel", |args| {
+    let Ok(ch) = args.trim().parse::<u32>() else {
+        return kprintln!("usage: adc <channel>   (state: cat /dev/adc0)");
+    };
+    if !adc::init(2) {
+        return kprintln!("adc: the reference or the calibration never reported ready");
+    }
+    match adc::read(ch) {
+        Some(v) => kprintln!("adc: channel {ch} = {} mV (raw {v} of 65535 against VREFH 3.3 V)", v * 3300 / 65535),
+        None => kprintln!("adc: channel {ch}: no conversion landed"),
+    }
+});
+
 pub fn register() {
     // Latch why the part came up before anything else can reset it.
     let _ = wwdt::last_reset();
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE, &TEMP_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE, &TEMP_DEVICE, &CRC_DEVICE, &ADC_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }
