@@ -326,9 +326,14 @@ is 4 degrees (UM 38.7.6). VDDA is channel 12 and the bandgap channel 13
 1B, and ASW clear on eight named pins of revision 0A (UM 15.4.2.5,
 Table 337). The proofs are `/dev/temp0` and `adc 0` on P0.23.
 
-The analog comparator, PowerQuad and the PLU are noted (UM 39, 48, 37)
-and not planned; PowerQuad claims all of SRAM4 when enabled (UM 48.5),
-which the linker script must know if it is ever used.
+The analog comparator and the PLU are noted (UM 39, 37) and not
+planned. The PowerQuad now has a driver, written for the MCXN947's
+copy of the same block (`os/drivers/src/powerquad.rs`): its scalar
+engine is coprocessor instructions on CP0 and needs no memory, so it
+would come here for the cost of confirming this part's base address
+and that `CPACR` behaves the same. Its vector engines are the part
+that claims all of SRAM4 when enabled (UM 48.5), which the linker
+script must know if they are ever used.
 
 ## Phase 7: DMA (memory to memory done 2026-09-08)
 

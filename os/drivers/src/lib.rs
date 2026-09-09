@@ -19,6 +19,7 @@ pub mod imx7;
 pub mod lpc55;
 pub mod mcxn;
 pub mod pl011;
+pub mod powerquad;
 pub mod rtd16xx;
 pub mod sd;
 pub mod spinor;

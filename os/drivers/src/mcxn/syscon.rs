@@ -209,6 +209,9 @@ pub const MAILBOX: Periph = Periph { set: 0, bit: 1 << 31 };
 /// The eIQ Neutron NPU: `AHBCLKCTRL3` and `PRESETCTRL3` bit 21, NXP's
 /// `kCLOCK_Neutron` and `kNEUTRON_RST_SHIFT_RSTn`.
 pub const NEUTRON: Periph = Periph { set: 3, bit: 1 << 21 };
+/// The PowerQUAD DSP accelerator: `AHBCLKCTRL2` and `PRESETCTRL2`
+/// bit 19, NXP's `kCLOCK_PowerQuad` and `kPOWERQUAD_RST_SHIFT_RSTn`.
+pub const POWERQUAD: Periph = Periph { set: 2, bit: 1 << 19 };
 pub const PORT2: Periph = Periph { set: 0, bit: 1 << 15 };
 pub const PORT3: Periph = Periph { set: 0, bit: 1 << 16 };
 pub const PORT4: Periph = Periph { set: 0, bit: 1 << 17 };

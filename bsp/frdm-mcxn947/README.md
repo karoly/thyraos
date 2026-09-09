@@ -208,6 +208,26 @@ an LPUART inside each LP_FLEXCOMM).
   2026-09-08 it was 36 us, 6 us, 4 us and 0 us; at 48 MHz on FRO_HF
   context switch 92 us (4452 cycles), IRQ latency 15 us, critical
   section 12 us.
+- **The PowerQUAD** (phase 18): NXP's DSP accelerator, the same block
+  the LPC55S69 carries. Its scalar engine is not memory-mapped at all:
+  square root, reciprocal, reciprocal square root, logarithm, both
+  exponentials, sine, cosine and division are ARM coprocessor
+  instructions on CP0, one word in and one word out, so they need no
+  buffers and no polling. That is what `/dev/pq0` drives, and `pq`
+  checks all nine against values that are exact in binary32: every one
+  lands within a millionth (MEASURED). A chained square root costs
+  **12 cycles** at 150 MHz in a release image (81 ns, 10000 of them in
+  813 us); the same loop in the unoptimised image reads 277 cycles,
+  which is the cross-crate call rather than the block, and the command
+  says so. Two traps: the ROM hands the core over with `CPACR` zero,
+  so CP0 is closed and every one of these instructions would fault
+  until the driver opens it; and CP1, which NXP's own startup writes
+  beside CP0, is not implemented on this part and reads back zero
+  however it is written, so only CP0 may be checked (MEASURED, an
+  evening's confusion in one line). The matrix, transform and filter
+  engines are the memory-mapped half and are not written: the
+  LPC55S69's manual warns the block claims a whole SRAM bank when they
+  are enabled, and that has to be settled per part first.
 - **The NPU** (phase 18, registered): the eIQ Neutron N1-16, four
   compute pipes of four INT8 multiply-accumulate blocks, which NXP
   rates at 4.8 billion operations per second at 150 MHz. `/dev/npu0`

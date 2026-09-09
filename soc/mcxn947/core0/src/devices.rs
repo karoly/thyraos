@@ -7,6 +7,7 @@
 
 use board_current as board;
 use thyra_drivers::mcxn::{adc, crc, ctimer, dma, freqme, rtc, syscon, wwdt};
+use thyra_drivers::powerquad::{self, PowerQuad};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -351,6 +352,148 @@ thyra_cmd::command!("dmatest", "dmatest: copy 4 KiB of flash into RAM through DM
     }
 });
 
+// ---- the DSP accelerator ---------------------------------------------------
+
+/// SAFETY: the address is the board tree's.
+static PQ: PowerQuad = unsafe { PowerQuad::new(board::POWERQUAD.base) };
+
+/// Brought up once: the clock, the reset and CP0's access bits.
+fn pq_up() {
+    static UP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if !UP.swap(true, core::sync::atomic::Ordering::AcqRel) {
+        syscon::enable(syscon::POWERQUAD);
+        PQ.init();
+    }
+}
+
+/// The absolute difference of two floats, without a float library:
+/// clearing the sign bit of the difference is the whole of `abs` in
+/// binary32.
+fn adiff(a: f32, b: f32) -> f32 {
+    f32::from_bits((a - b).to_bits() & 0x7FFF_FFFF)
+}
+
+/// Millionths, for printing a float without a formatter for one. In
+/// `i64`, because a thousand square roots summed overflows the smaller
+/// one and prints a saturated number that looks like a result.
+fn micros_of(x: f32) -> i64 {
+    (x * 1_000_000.0) as i64
+}
+
+/// A float as the pieces of a fixed-point print: sign, whole part,
+/// millionths. The sign is separate so a value between minus one and
+/// zero does not lose it to the whole part's rounding.
+fn fixed(x: f32) -> (&'static str, i64, u32) {
+    let m = micros_of(x);
+    (if m < 0 { "-" } else { "" }, (m / 1_000_000).abs(), (m % 1_000_000).unsigned_abs() as u32)
+}
+
+fn pq_status() {
+    pq_up();
+    let e = PQ.errors();
+    kprintln!(
+        "  CPACR {:#010x}: CP0 {}, CONTROL {:#010x}, {}",
+        powerquad::cpacr(),
+        if powerquad::coprocessor_enabled() { "open" } else { "CLOSED (every operation would fault)" },
+        PQ.control(),
+        if PQ.busy() { "an engine is running" } else { "idle" }
+    );
+    if e.any() {
+        kprintln!(
+            "  errors latched:{}{}{}{}",
+            if e.overflow { " overflow" } else { "" },
+            if e.nan { " nan" } else { "" },
+            if e.fixed_overflow { " fixed-overflow" } else { "" },
+            if e.underflow { " underflow" } else { "" }
+        );
+    }
+    let (s, w, f) = fixed(powerquad::sqrt(2.0));
+    kprintln!("  sqrt(2) = {s}{w}.{f:06} (`pq` checks the scalar engine against known values)");
+}
+
+static PQ_DEVICE: dev::Device = dev::Device {
+    name: "pq0",
+    class: dev::Class::Other("dsp"),
+    info: "scalar engine over CP0: sqrt, 1/x, ln, e^x, sin, cos, divide; `pq` checks it",
+    node: Some(board::POWERQUAD_PATH),
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(pq_status),
+};
+
+// Every scalar operation against a value that is exact in binary32,
+// so a wrong answer is wrong by more than rounding. The tolerance is
+// generous on purpose: NXP documents these as accelerated
+// approximations, and what this proves is that the right engine ran
+// and the right result register was read, not that it is correctly
+// rounded. The printed error is the interesting number.
+thyra_cmd::command!("pq", "pq: run the PowerQUAD's scalar engine against known values", |_| {
+    pq_up();
+    PQ.clear_errors();
+    let cases: [(&str, f32, f32); 8] = [
+        ("sqrt(16)", powerquad::sqrt(16.0), 4.0),
+        ("1/(4)", powerquad::inv(4.0), 0.25),
+        ("1/sqrt(16)", powerquad::invsqrt(16.0), 0.25),
+        ("ln(1)", powerquad::ln(1.0), 0.0),
+        ("e^0", powerquad::etox(0.0), 1.0),
+        ("e^-0", powerquad::etonx(0.0), 1.0),
+        ("sin(0)", powerquad::sin(0.0), 0.0),
+        ("cos(0)", powerquad::cos(0.0), 1.0),
+    ];
+    let tol = 0.001;
+    let mut bad = 0;
+    for (name, got, want) in cases {
+        let off = adiff(got, want);
+        if off > tol {
+            bad += 1;
+        }
+        let (s, w, f) = fixed(got);
+        kprintln!("  {name:<12} = {s}{w}.{f:06} (off by {} millionths)", micros_of(off));
+    }
+    let d = powerquad::div(1.0, 4.0);
+    let off = adiff(d, 0.25);
+    if off > tol {
+        bad += 1;
+    }
+    let (s, w, f) = fixed(d);
+    kprintln!("  {:<12} = {s}{w}.{f:06} (off by {} millionths)", "1/4 divide", micros_of(off));
+
+    // What one operation costs, which is the reason the block exists.
+    // Each root feeds the next, so the chain cannot be reordered, and
+    // the bits are folded in with an exclusive or rather than a sum:
+    // this image is soft-float, and a floating-point add in the loop
+    // would be the measurement instead of the block.
+    const ROOTS: u32 = 10_000;
+    let mut x = 1.0e30f32;
+    let mut fold = 0u32;
+    let t0 = ctimer::micros();
+    for _ in 0..ROOTS {
+        x = powerquad::sqrt(x);
+        fold ^= x.to_bits();
+    }
+    let us = ctimer::micros().wrapping_sub(t0);
+    let ns = us as u64 * 1000 / ROOTS as u64;
+    let hz = thyra_kernel::measure_cpu_hz().max(1) as u64;
+    kprintln!(
+        "  {ROOTS} chained square roots in {us} us: {ns} ns each, {} cycles{} (fold {fold:#010x})",
+        ns * hz / 1_000_000_000,
+        if cfg!(debug_assertions) {
+            ", an unoptimised build, so that is the call and not the block"
+        } else {
+            ""
+        }
+    );
+    let e = PQ.errors();
+    kprintln!(
+        "  {} of 9 within {} millionths{}: {}",
+        9 - bad,
+        micros_of(tol),
+        if e.any() { ", errors latched" } else { "" },
+        if bad == 0 && !e.any() { "PASS" } else { "FAIL" }
+    );
+});
+
 // ---- the neural accelerator -------------------------------------------------
 
 /// `cat /sys/npu`: the block as the two registers that reach it say,
@@ -393,7 +536,7 @@ pub fn register() {
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE, &NPU_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE, &PQ_DEVICE, &NPU_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }

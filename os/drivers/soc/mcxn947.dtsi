@@ -120,6 +120,22 @@
         thyra,export = "ADC0";
     };
 
+    /* The PowerQUAD, NXP's DSP accelerator, the same block the
+     * LPC55S69 carries. Five engines behind one control register:
+     * a scalar coprocessor reached by ARM coprocessor instructions on
+     * CP0 (square root, reciprocal, logarithm, exponential, sine,
+     * cosine, division) and the matrix, transform and filter engines,
+     * which are driven through these registers and read and write
+     * buffers of their own. Unlike the NPU below, the whole register
+     * map is published (NXP's `POWERQUAD_Type`). */
+    dsp@400bf000 {
+        label = "PowerQUAD";
+        compatible = "nxp,powerquad";
+        reg = <0x400bf000 0x1000>;
+        interrupts = <76>;
+        thyra,export = "POWERQUAD";
+    };
+
     /* The eIQ Neutron N1-16 neural accelerator: four compute pipes of
      * four INT8 multiply-accumulate blocks each, which NXP rates at
      * 4.8 billion operations per second at 150 MHz. It has a clock
