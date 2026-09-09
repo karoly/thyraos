@@ -56,8 +56,13 @@ across volumes). `mkfs <dev> yes [littlefs|fat16|fat32|exfat]` is a
 pure formatter: littlefs on a flash device, else the FAT family sized to
 the device; a fresh volume starts empty and is populated with `cp`.
 
-- `/dev`: the index of registered devices: name, class, the tree node
-  the driver bound, one-line info. `cat /dev/<name>` prints the node,
+- `ls` prints the long form everywhere: type and mode (`d` a
+  directory, `b` block storage, `c` any other device, `-` a file),
+  the owner (a device's holder, `-` when none), the size in bytes
+  where one is known, the time the entry's fact began (a hold, a
+  mount, as time since boot; `-` for the rest), then the name.
+- `/dev`: the index of registered devices: the line ends with the
+  tree node the driver bound and the one-line info. `cat /dev/<name>` prints the node,
   who holds the device, and its live state.
 - `/dt`: the device tree, one directory per node, one file per
   property; `cat` prints them. A node whose driver came up also

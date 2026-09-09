@@ -160,23 +160,133 @@ fn dt_ls(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
     };
     let mut children = node.children();
     while let Some(c) = children.next()? {
-        kprintln!("  {}/", c.name());
+        ls_line(LsEntry::dir(c.name()));
     }
     let mut props = node.properties();
     while let Some(p) = props.next()? {
-        kprintln!("  {} ({} bytes)", p.name, p.data.len());
+        ls_line(LsEntry { size: Some(p.data.len() as u64), ..LsEntry::file(p.name, "r--") });
     }
     // The driver's files, when one bound this node: what it is doing
-    // and who holds it, beside the tree's facts about what it is.
+    // and who holds it, beside the tree's facts about what it is. The
+    // held files carry their holder and the tick the hold began.
     if let Some(d) = thyra_kernel::dev::by_node(path) {
+        let holder = holder_name(d);
         for f in DriverFile::of(d) {
-            match f.since() {
-                Some(t) => kprintln!("  {} (since {})", f.name(), Since(t)),
-                None => kprintln!("  {}", f.name()),
+            let mut e = LsEntry::file(f.name(), "r--");
+            if let Some(t) = f.since() {
+                e.since = Some(t);
+                e.owner = holder;
             }
+            ls_line(e);
         }
     }
     Ok(())
+}
+
+/// Who holds `d`, as `ls` prints it in its owner column: the thread's
+/// name, or the mount path of a mounted volume. Copied out, since the
+/// mount table's names live behind its lock.
+#[derive(Clone, Copy)]
+struct Holder {
+    buf: [u8; 32],
+    len: usize,
+}
+
+impl Holder {
+    fn of(s: &str) -> Self {
+        let mut h = Holder { buf: [0; 32], len: 0 };
+        let n = s.len().min(h.buf.len());
+        h.buf[..n].copy_from_slice(&s.as_bytes()[..n]);
+        h.len = n;
+        h
+    }
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("?")
+    }
+}
+
+fn holder_name(d: &'static thyra_kernel::dev::Device) -> Option<Holder> {
+    if let Some(o) = thyra_kernel::dev::owner(d) {
+        return Some(Holder::of(o.name));
+    }
+    let table = mounts();
+    let (name, _) = table.mount_of(d)?;
+    let mut h = Holder::of("/mnt/");
+    let n = name.len().min(h.buf.len() - h.len);
+    h.buf[h.len..h.len + n].copy_from_slice(&name.as_bytes()[..n]);
+    h.len += n;
+    Some(h)
+}
+
+/// One line of `ls`, in the long form: type and mode, owner, size,
+/// the time its fact began, the name, then whatever the namespace
+/// has to say about the entry. A column with nothing to say prints
+/// `-`, never a made-up value.
+struct LsEntry<'a> {
+    kind: char,
+    mode: &'a str,
+    owner: Option<Holder>,
+    size: Option<u64>,
+    since: Option<u32>,
+    name: &'a str,
+    dir: bool,
+    tail: &'a str,
+}
+
+impl<'a> LsEntry<'a> {
+    fn dir(name: &'a str) -> Self {
+        LsEntry { kind: 'd', mode: "rwx", owner: None, size: None, since: None, name, dir: true, tail: "" }
+    }
+    fn file(name: &'a str, mode: &'a str) -> Self {
+        LsEntry { kind: '-', mode, owner: None, size: None, since: None, name, dir: false, tail: "" }
+    }
+}
+
+fn ls_line(e: LsEntry) {
+    // Sizes right-aligned in nine, stamps left in ten: wide enough for
+    // a gigabyte card and an hour of uptime without the columns moving.
+    struct Size(Option<u64>);
+    impl core::fmt::Display for Size {
+        fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            match self.0 {
+                Some(n) => write!(f, "{n:>9}"),
+                None => write!(f, "{:>9}", "-"),
+            }
+        }
+    }
+    struct Stamp(Option<u32>);
+    impl core::fmt::Display for Stamp {
+        fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            match self.0 {
+                Some(t) => write!(f, "{:<10}", Since(t)),
+                None => write!(f, "{:<10}", "-"),
+            }
+        }
+    }
+    // With a tail the name is a column too, so the tails line up.
+    if e.tail.is_empty() {
+        kprintln!(
+            "  {}{} {:<12} {} {} {}{}",
+            e.kind,
+            e.mode,
+            e.owner.as_ref().map(Holder::as_str).unwrap_or("-"),
+            Size(e.size),
+            Stamp(e.since),
+            e.name,
+            if e.dir { "/" } else { "" }
+        );
+    } else {
+        kprintln!(
+            "  {}{} {:<12} {} {} {:<10}  {}",
+            e.kind,
+            e.mode,
+            e.owner.as_ref().map(Holder::as_str).unwrap_or("-"),
+            Size(e.size),
+            Stamp(e.since),
+            e.name,
+            e.tail
+        );
+    }
 }
 
 /// A kernel tick as a time since boot, the stamp on a file whose fact
@@ -188,13 +298,37 @@ impl core::fmt::Display for Since {
         let hz = thyra_kernel::timer::TICK_HZ as u32;
         let secs = self.0 / hz;
         let tenths = (self.0 % hz) * 10 / hz;
-        if secs >= 3600 {
-            write!(f, "+{}h{:02}m{:02}s", secs / 3600, (secs / 60) % 60, secs % 60)
+        // Rendered into a buffer first so a caller's width applies to
+        // the whole stamp rather than to its last piece.
+        let mut buf = [0u8; 24];
+        let mut w = BufWriter { buf: &mut buf, len: 0 };
+        use core::fmt::Write;
+        let _ = if secs >= 3600 {
+            write!(w, "+{}h{:02}m{:02}s", secs / 3600, (secs / 60) % 60, secs % 60)
         } else if secs >= 60 {
-            write!(f, "+{}m{:02}.{tenths}s", secs / 60, secs % 60)
+            write!(w, "+{}m{:02}.{tenths}s", secs / 60, secs % 60)
         } else {
-            write!(f, "+{secs}.{tenths}s")
+            write!(w, "+{secs}.{tenths}s")
+        };
+        let len = w.len;
+        f.pad(core::str::from_utf8(&buf[..len]).unwrap_or("?"))
+    }
+}
+
+struct BufWriter<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for BufWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let b = s.as_bytes();
+        if self.len + b.len() > self.buf.len() {
+            return Err(core::fmt::Error);
         }
+        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
+        self.len += b.len();
+        Ok(())
     }
 }
 
@@ -1284,22 +1418,44 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
     let path = resolved.as_str();
     match path.trim_end_matches('/') {
         "" => {
-            kprintln!("  dev/");
-            kprintln!("  dt/");
-            kprintln!("  mnt/");
-            kprintln!("  rom/");
+            for name in ["dev", "dt", "mnt", "rom"] {
+                ls_line(LsEntry::dir(name));
+            }
         }
         "/rom" => {
             for (name, data) in ROM_FILES {
-                kprintln!("  {:>9}  {}", data.len(), name);
+                ls_line(LsEntry { size: Some(data.len() as u64), ..LsEntry::file(name, "r-x") });
             }
         }
         "/dev" => {
+            // A device line: `b` for block storage, `c` for the rest,
+            // its holder, its size in bytes when it is storage, when
+            // the hold began, the name, then the node and the sentence.
             let mut n = 0;
-            thyra_kernel::dev::for_each(|d| {
-                kprintln!("  {:<10} {:<8} {:<18} {}", d.name, d.class.as_str(), d.node.map(|p| &p[1..]).unwrap_or("-"), d.info);
+            let devs: [Option<&'static thyra_kernel::dev::Device>; 24] = {
+                let mut a = [None; 24];
+                let mut i = 0;
+                thyra_kernel::dev::for_each(|d| {
+                    if i < a.len() {
+                        a[i] = Some(d);
+                        i += 1;
+                    }
+                });
+                a
+            };
+            for d in devs.into_iter().flatten() {
                 n += 1;
-            });
+                let (kind, mode) = if d.block.is_some() || d.flash.is_some() { ('b', "rw-") } else { ('c', "rw-") };
+                let size = d.block.map(|b| b.blocks() as u64 * 512);
+                let since = thyra_kernel::dev::owner(d).map(|o| o.since).or_else(|| mounts().mount_of(d).map(|(_, t)| t));
+                let mut tail = [0u8; 200];
+                let mut w = BufWriter { buf: &mut tail, len: 0 };
+                use core::fmt::Write;
+                let _ = write!(w, "{:<18} {}", d.node.map(|p| &p[1..]).unwrap_or("-"), d.info);
+                let len = w.len;
+                let tail = core::str::from_utf8(&tail[..len]).unwrap_or("?");
+                ls_line(LsEntry { kind, mode, owner: holder_name(d), size, since, name: d.name, dir: false, tail });
+            }
             if n == 0 {
                 kprintln!("  (no devices registered on this core)");
             }
@@ -1307,7 +1463,7 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
         "/mnt" => {
             let mut n = 0;
             for name in mounts().names() {
-                kprintln!("  {name}/");
+                ls_line(LsEntry::dir(name));
                 n += 1;
             }
             if n == 0 {
@@ -1326,7 +1482,11 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
         p if p.starts_with("/mnt/") => {
             match with_volume(p, |vol, inner| {
                 vol.list(inner, |e| {
-                    kprintln!("  {:>9}  {}{}", e.size, e.name(), if e.is_dir { "/" } else { "" });
+                    if e.is_dir {
+                        ls_line(LsEntry::dir(e.name()));
+                    } else {
+                        ls_line(LsEntry { size: Some(e.size as u64), ..LsEntry::file(e.name(), "rw-") });
+                    }
                 })
             }) {
                 Err(msg) => kprintln!("ls: {msg}"),
