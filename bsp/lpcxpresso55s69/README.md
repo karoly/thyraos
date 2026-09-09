@@ -4,8 +4,9 @@ Dual Cortex-M33 with TrustZone, both cores running ThyraOS as an
 asymmetric pair (two kernels, one console). Third Cortex-M vendor in
 the tree, the second ARMv8-M part after the Thingy:53.
 
-- **Two kernels**: `bsp/lpcxpresso55s69/core0` is the console core and
-  `core1` its peer, the way the DISCO's M7 and M4 pair up. Core 0
+- **Two kernels**: `soc/lpc55s69/core0` is the console core and
+  `core1` its peer, the way the DISCO's M7 and M4 pair up; this board's
+  own parts are in `bsp/lpcxpresso55s69/devices.rs`. Core 0
   prepares the shared area in SRAMX (the log ring, the boot gate, the
   published clock), points `CPBOOT` at core 1's image at flash
   0x50000 and releases it through `CPUCTRL`; core 1 writes its console

@@ -1291,7 +1291,7 @@ fn bounds() -> Bounds {
     match thyra_kernel::platform_name() {
         // Measured on silicon 2026-08-05; fences ~3x worst observed.
         // DISCO @400 MHz: ctx 11 us, irq worst 1.7 us, jitter 1 us.
-        "stm32h745i-disco/m7" => Bounds { ctx_us: 35, irq_us: 6, jitter_us: 50, tick_permille: 20 },
+        "stm32h745i-disco" => Bounds { ctx_us: 35, irq_us: 6, jitter_us: 50, tick_permille: 20 },
         // XMC @144 MHz: ctx 34 us, irq worst 4.4 us, jitter < 1 us.
         "xmc4700-relax" => Bounds { ctx_us: 100, irq_us: 15, jitter_us: 100, tick_permille: 20 },
         // i.MX7D A7 @792 MHz with caches on: ctx 4 us (3294 cyc),

@@ -149,9 +149,10 @@ an LPUART inside each LP_FLEXCOMM).
   peripherals in their ROM state and a HardFault marked active, which
   looks exactly like an early boot crash. The harness passes
   `--reset` and issues no separate reset on this board.
-- **Two kernels** (phase 14): `bsp/frdm-mcxn947/core0` is the console
-  core and `core1` its peer, the LPC55S69's pattern register for
-  register: core 0 prepares the shared area in SRAMX (the log ring,
+- **Two kernels** (phase 14): `soc/mcxn947/core0` is the console
+  core and `core1` its peer (this board's own parts, the sensor, the
+  QSPI flash and the LED's PWM, are in `bsp/frdm-mcxn947/devices.rs`),
+  the LPC55S69's pattern register for register: core 0 prepares the shared area in SRAMX (the log ring,
   the boot gate, the published clock), points `CPBOOT` at core 1's
   image and releases it through `CPUCTRL` (bit 3 set is the clock on,
   bit 5 set is the reset held, the 0xC0C4 key and bit 15 in every

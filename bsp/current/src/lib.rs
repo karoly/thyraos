@@ -21,3 +21,5 @@
 #![no_std]
 
 thyra_hal::board_from_dts!();
+
+include!(concat!(env!("OUT_DIR"), "/board_devices.rs"));

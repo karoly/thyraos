@@ -414,19 +414,67 @@ fn parse_body(lx: &mut Lexer, name: String) -> Result<Node, ParseError> {
 #[cfg(test)]
 mod tests;
 
+/// A chip image's build step: link against the selected board's
+/// script for this core, `bsp/<board>/link-<core>.ld`. The board is
+/// the crate's own board feature (one per board that carries the
+/// chip, forwarded to `board-current`), read back as the cargo
+/// feature env var that names a directory under `bsp/`.
+pub fn image_link(core: &str) {
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let bsp = std::path::Path::new(&manifest).join("../../../bsp");
+    let bsp = std::fs::canonicalize(&bsp).unwrap_or_else(|e| panic!("{}: {e}", bsp.display()));
+    let mut boards: Vec<String> = std::env::vars()
+        .filter_map(|(k, _)| k.strip_prefix("CARGO_FEATURE_").map(|f| f.to_lowercase().replace('_', "-")))
+        .filter(|f| bsp.join(f).join("board.dts").exists())
+        .collect();
+    boards.sort();
+    let board = match boards.as_slice() {
+        [b] => b,
+        [] => panic!("no board selected: build through `cargo xtask`, or pass -F <board> (a directory under bsp/)"),
+        many => panic!("{many:?} all selected; one board per image"),
+    };
+    let script = bsp.join(board).join(format!("link-{core}.ld"));
+    if !script.exists() {
+        panic!("{}: no linker script for this core on this board", script.display());
+    }
+    println!("cargo:rustc-link-arg=-T{}", script.display());
+    println!("cargo:rerun-if-changed={}", script.display());
+}
+
 /// The whole board build step as one call: `bsp/current`'s build.rs
 /// resolves the selected board's `board.dts` and passes it here; the
 /// generated consts and the DTB land in OUT_DIR for
 /// `thyra_hal::board_from_dts!` to include.
 pub fn build_board(dts: &str) {
-    let (tree, files) = parse_file(std::path::Path::new(dts)).unwrap_or_else(|e| panic!("{e}"));
+    let dts_path = std::path::Path::new(dts);
+    let (tree, files) = parse_file(dts_path).unwrap_or_else(|e| panic!("{e}"));
     for f in files {
         println!("cargo:rerun-if-changed={}", f.display());
     }
-    let code = codegen::board_consts(&tree).unwrap_or_else(|e| panic!("{e}"));
+    let mut code = codegen::board_consts(&tree).unwrap_or_else(|e| panic!("{e}"));
+    // The board's directory name, the one the harness and the suite
+    // know it by; images pass it as `BootInfo::platform`.
+    let board_dir = dts_path.parent().expect("board.dts has a directory");
+    let board = board_dir.file_name().and_then(|n| n.to_str()).expect("board directory name");
+    code.push_str(&format!("\n/// This board's directory name under `bsp/`.\npub const BOARD: &str = \"{board}\";\n"));
     let out_dir = std::env::var("OUT_DIR").unwrap();
     let out = std::path::Path::new(&out_dir);
     std::fs::write(out.join("board_dt.rs"), code).expect("write generated consts");
+    // The board's own devices, if it has any: `bsp/<board>/devices.rs`
+    // compiled into the board crate as `board::devices`, with a
+    // `register()` the chip image calls after its own. A board with
+    // nothing to add gets an empty one.
+    let devices = std::fs::canonicalize(board_dir).expect("board directory").join("devices.rs");
+    println!("cargo:rerun-if-changed={}", devices.display());
+    let wrapper = if devices.exists() {
+        format!(
+            "/// The board's own devices, from `bsp/{board}/devices.rs`.\npub mod devices {{\n    #![allow(unused_imports)]\n    use crate as board;\n    include!(\"{}\");\n}}\n",
+            devices.display()
+        )
+    } else {
+        "/// The board adds no devices of its own.\npub mod devices {\n    pub fn register() {}\n}\n".to_string()
+    };
+    std::fs::write(out.join("board_devices.rs"), wrapper).expect("write board devices");
     // The same tree as a real FDT, so the runtime /dt view is
     // identical whether a board's tree came from firmware or the build.
     let blob = dtb::to_dtb(&tree).unwrap_or_else(|e| panic!("{e}"));

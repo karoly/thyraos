@@ -1,0 +1,27 @@
+[package]
+name = "sg2000-c906"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "sg2000-c906"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-arch-riscv64 = { path = "../../../os/arch/riscv64" }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["examples", "milkv-duos"]
+examples = ["dep:thyra-examples"]
+# The boards that carry this chip; the harness selects one.
+milkv-duos = ["board-current/milkv-duos"]

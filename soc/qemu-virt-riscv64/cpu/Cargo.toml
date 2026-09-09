@@ -1,0 +1,24 @@
+[package]
+name = "qemu-virt-riscv64-cpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+# The application linked into this image: the user's app (default) or,
+# via `cargo xtask ... --example NAME`, a demo from images/.
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-arch-riscv64 = { path = "../../../os/arch/riscv64" }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["examples", "qemu-virt-riscv64"]
+examples = ["dep:thyra-examples"]
+# The boards that carry this chip; the harness selects one.
+qemu-virt-riscv64 = ["board-current/qemu-virt-riscv64"]

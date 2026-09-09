@@ -104,6 +104,16 @@ pub const fn flexcomm_base(index: usize) -> usize {
         0x4009_6000 + (index - 5) * 0x1000
     }
 }
+
+/// The inverse: which Flexcomm a block address belongs to (a board
+/// tree names the console by address).
+pub const fn flexcomm_index(base: usize) -> usize {
+    if base < 0x4009_6000 {
+        (base - 0x4008_6000) / 0x1000
+    } else {
+        5 + (base - 0x4009_6000) / 0x1000
+    }
+}
 pub const TIMER0: Periph = Periph { set: 1, bit: 1 << 26 };
 pub const WWDT: Periph = Periph { set: 0, bit: 1 << 22 };
 pub const RTC: Periph = Periph { set: 0, bit: 1 << 23 };

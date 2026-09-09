@@ -1,0 +1,34 @@
+[package]
+name = "imx7d-a7"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "imx7d-a7"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel", features = ["big-apps"] }
+thyra-cmd = { path = "../../../os/cmd" }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+thyra-board-pico = { path = "../../../projects/examples/boards/pico", optional = true }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-wpa = { path = "../../../os/wpa" }
+thyra-platform = { path = "../../../os/platform", features = ["wifi-bcm43xx", "eth-imx7", "peer-kernel"] }
+thyra-hal = { path = "../../../os/hal" }
+thyra-arch-armv7a = { path = "../../../os/arch/armv7a" }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["examples", "pico-pi-imx7"]
+examples = ["dep:thyra-examples"]
+# The boards that carry this chip; the harness selects one.
+pico-pi-imx7 = ["board-current/pico-pi-imx7"]
+# The board showcase app (cargo xtask run pico --board-app).
+board-app = ["dep:thyra-board-pico"]

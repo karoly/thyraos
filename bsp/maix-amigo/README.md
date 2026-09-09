@@ -85,7 +85,7 @@ Manual fallback:
 
 ```sh
 python3 -c "import serial,time; serial.Serial('/dev/cu.usbserial-<first>',115200); time.sleep(40)" &
-python3 -m kflash -p /dev/cu.usbserial-<second> -b 115200 -s target/maix-amigo.bin
+python3 -m kflash -p /dev/cu.usbserial-<second> -b 115200 -s target/k210-cpu.bin
 ```
 
 ## Status

@@ -78,6 +78,14 @@ device tree blob. It says what hardware exists. It includes its chip
 fragment and adds to it.
 _Avoid_: dts, board config, pin map
 
+**Chip image**:
+The binary for one core of one chip (`soc/<chip>/<core>/`): its boot,
+clocks, console glue over the board's `CONSOLE` node, peer plumbing
+and the `/dev` entries every board with that silicon gets. Selects a
+board as a cargo feature. A board's own parts join through its
+`devices.rs`, compiled into the board crate as `board::devices`.
+_Avoid_: board crate, BSP image, platform crate (that is `os/platform`)
+
 **Chip fragment**:
 What one piece of silicon has, described once for every board that
 carries it: the cores, the internal memories with their traps, the

@@ -1,0 +1,29 @@
+[package]
+name = "xmc4700-m4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "xmc4700-m4"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-cmd = { path = "../../../os/cmd" }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-hal = { path = "../../../os/hal" }
+thyra-arch-armv7em = { path = "../../../os/arch/armv7em" }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["examples", "xmc4700-relax"]
+examples = ["dep:thyra-examples"]
+# The boards that carry this chip; the harness selects one.
+xmc4700-relax = ["board-current/xmc4700-relax"]

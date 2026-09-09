@@ -13,6 +13,10 @@ authors.workspace = true
 thyra-hal = { path = "../../os/hal" }
 thyra-drivers = { path = "../../os/drivers" }
 thyra-board-devices = { path = "../devices" }
+# For a board's own `devices.rs` (registrations and shell verbs for
+# the parts only it carries), compiled in as `board::devices`.
+thyra-kernel = { path = "../../os/kernel" }
+thyra-cmd = { path = "../../os/cmd" }
 
 [build-dependencies]
 thyra-dtc = { path = "../../tools/dtc" }

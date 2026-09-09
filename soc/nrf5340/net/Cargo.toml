@@ -1,0 +1,26 @@
+[package]
+name = "nrf5340-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "nrf5340-net"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-net = { path = "../../../os/net" }
+thyra-arch-armv7em = { path = "../../../os/arch/armv7em", features = ["v8m"] }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["thingy53"]
+# The boards that carry this chip; the harness selects one.
+thingy53 = ["board-current/thingy53"]

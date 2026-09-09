@@ -233,6 +233,16 @@ pub const fn flexcomm_base(index: usize) -> usize {
     }
 }
 
+/// The inverse: which LP_FLEXCOMM a block address belongs to (a board
+/// tree names the console by address).
+pub const fn flexcomm_index(base: usize) -> usize {
+    if base < 0x400B_4000 {
+        (base - 0x4009_2000) / 0x1000
+    } else {
+        4 + (base - 0x400B_4000) / 0x1000
+    }
+}
+
 /// Ungate the clock and release the reset.
 pub fn enable(p: Periph) {
     set(AHBCLKCTRLSET + p.set * 4, p.bit);

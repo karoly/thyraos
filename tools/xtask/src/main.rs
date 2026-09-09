@@ -74,7 +74,11 @@ struct Install {
 
 struct Platform {
     arch: &'static str,
+    /// The image crate for the chip's boot core (`soc/<chip>/<core>`).
     package: &'static str,
+    /// The board directory under `bsp/`, the image crates' board
+    /// feature and the tree the board crate compiles.
+    board: &'static str,
     target: &'static str,
     run: Run,
     /// Example features this board can satisfy: silicon test benches and
@@ -100,7 +104,8 @@ struct Platform {
 const PLATFORMS: &[Platform] = &[
     Platform {
         arch: "aarch64",
-        package: "qemu-virt-aarch64",
+        package: "qemu-virt-aarch64-cpu",
+        board: "qemu-virt-aarch64",
         target: "aarch64-unknown-none",
         run: Run::Qemu {
             qemu: "qemu-system-aarch64",
@@ -114,7 +119,8 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "riscv64",
-        package: "qemu-virt-riscv64",
+        package: "qemu-virt-riscv64-cpu",
+        board: "qemu-virt-riscv64",
         target: "riscv64gc-unknown-none-elf",
         run: Run::Qemu {
             qemu: "qemu-system-riscv64",
@@ -129,7 +135,8 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "disco",
-        package: "disco-h745",
+        package: "stm32h745-m7",
+        board: "stm32h745i-disco",
         target: "thumbv7em-none-eabi",
         run: Run::DiscoFlash,
         console_baud: 460800,
@@ -139,7 +146,8 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "duos",
-        package: "milkv-duos",
+        package: "sg2000-c906",
+        board: "milkv-duos",
         target: "riscv64gc-unknown-none-elf",
         run: Run::UBoot { load_addr: "0x80200000", install: None },
         // No user LEDs/buttons declared yet, and no SG2000 driver bench.
@@ -150,7 +158,8 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "pico",
-        package: "pico-pi-imx7",
+        package: "imx7d-a7",
+        board: "pico-pi-imx7",
         target: "armv7a-none-eabi",
         run: Run::UBoot {
             load_addr: "0x80800000",
@@ -167,7 +176,8 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "t3",
-        package: "xpressreal-t3",
+        package: "rtd1619b-a55",
+        board: "xpressreal-t3",
         target: "aarch64-unknown-none",
         run: Run::UBoot { load_addr: "0x10000000", install: None },
         console_baud: 460800,
@@ -177,7 +187,8 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "maix",
-        package: "maix-amigo",
+        package: "k210-cpu",
+        board: "maix-amigo",
         target: "riscv64gc-unknown-none-elf",
         run: Run::Kflash,
         console_baud: 115200,
@@ -190,14 +201,15 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "thingy",
-        package: "thingy53",
+        package: "nrf5340-app",
+        board: "thingy53",
         target: "thumbv8m.main-none-eabi",
         run: Run::Probe {
             chip: "nRF5340_xxAA",
             jlink_device: "NRF5340_XXAA_APP",
             load_addr: "0x0",
             speed_khz: 0,
-            peer: Some(("thingy53-net", "NRF5340_XXAA_NET", "0x01000000")),
+            peer: Some(("nrf5340-net", "NRF5340_XXAA_NET", "0x01000000")),
         },
         console_baud: 0, // console is RTT, not a UART
         soft_reboot: true,
@@ -206,7 +218,8 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "xmc",
-        package: "xmc4700-relax",
+        package: "xmc4700-m4",
+        board: "xmc4700-relax",
         target: "thumbv7em-none-eabi",
         run: Run::Probe {
             chip: "XMC4700-F144x2048",
@@ -223,14 +236,15 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "lpc",
-        package: "lpcxpresso55s69",
+        package: "lpc55s69-core0",
+        board: "lpcxpresso55s69",
         target: "thumbv8m.main-none-eabi",
         run: Run::Probe {
             chip: "LPC55S69JBD100",
             jlink_device: "LPC55S69_M33_0",
             load_addr: "0x00000000",
             speed_khz: 0,
-            peer: Some(("lpcxpresso55s69-core1", "LPC55S69_M33_1", "0x00050000")),
+            peer: Some(("lpc55s69-core1", "LPC55S69_M33_1", "0x00050000")),
         },
         console_baud: 115200,
         soft_reboot: true,
@@ -239,14 +253,15 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         arch: "mcxn",
-        package: "frdm-mcxn947",
+        package: "mcxn947-core0",
+        board: "frdm-mcxn947",
         target: "thumbv8m.main-none-eabi",
         run: Run::Probe {
             chip: "MCXN947",
             jlink_device: "MCXN947_M33_0",
             load_addr: "0x00000000",
             speed_khz: 500,
-            peer: Some(("frdm-mcxn947-core1", "MCXN947_M33_1", "0x00100000")),
+            peer: Some(("mcxn947-core1", "MCXN947_M33_1", "0x00100000")),
         },
         console_baud: 115200,
         soft_reboot: true,
@@ -408,7 +423,7 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     let top_path = build_tapp(p, release, "top-app", "top");
     let mut packages = vec![p.package];
     if matches!(p.run, Run::DiscoFlash) {
-        packages.push("disco-h745-m4"); // both AMP images stay in lockstep
+        packages.push("stm32h745-m4"); // both AMP images stay in lockstep
     }
     if let Run::Probe { peer: Some((net_pkg, ..)), .. } = p.run {
         packages.push(net_pkg); // nRF5340 network core, same target triple
@@ -420,7 +435,7 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
         let mut c = Command::new("cargo");
         c.env("THYRA_TAPP", &tapp_path);
         c.env("THYRA_TAPP_TOP", &top_path);
-        c.args(["build", "-p", "pico-pi-imx7-m4", "--target", "thumbv7em-none-eabi"]);
+        c.args(["build", "-p", "imx7d-m4", "--target", "thumbv7em-none-eabi", "-F", p.board]);
         if let Some(e) = example {
             c.args(["--no-default-features", "-F", "examples"]);
             c.args(["-F", &format!("thyra-examples/{e}")]);
@@ -430,7 +445,7 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
         }
         exec(&mut c);
         let profile = if release { "release" } else { "debug" };
-        let elf = format!("target/thumbv7em-none-eabi/{profile}/pico-pi-imx7-m4");
+        let elf = format!("target/thumbv7em-none-eabi/{profile}/imx7d-m4");
         let bin = "target/pico-m4.bin".to_string();
         exec(&mut objcopy_cmd(&llvm_tool("llvm-objcopy"), [&elf, "-O", "binary", &bin]));
         Some(std::fs::canonicalize(&bin).expect("m4 image path"))
@@ -446,14 +461,17 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
             c.env("THYRA_M4_IMAGE", m4);
         }
         c.args(["build", "-p", package, "--target", p.target]);
+        // The board, as the image crate's feature of that name: an
+        // image is per chip and the board is chosen here.
+        c.args(["-F", p.board]);
         // The peer (nRF5340 net core) runs no example: it is a minimal
         // radio image, not a shell host.
         if board_app && Some(package) != peer_pkg {
             // The board's showcase app instead of the base shell image.
-            c.args(["--no-default-features", "-F", "board-app"]);
+            c.args(["--no-default-features", "-F", "board-app", "-F", p.board]);
         } else if let (Some(e), false) = (example, Some(package) == peer_pkg) {
             // A named example instead of the base shell image.
-            c.args(["--no-default-features", "-F", "examples"]);
+            c.args(["--no-default-features", "-F", "examples", "-F", p.board]);
             c.args(["-F", &format!("thyra-examples/{e}")]);
             for f in p.example_features {
                 c.args(["-F", &format!("thyra-examples/{f}")]);
@@ -1181,7 +1199,7 @@ fn run_qemu(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool) {
 /// objcopy both kernels to raw images (M7 → bank 1, M4 → bank 2), pad,
 /// combine, copy onto the ST-LINK drive, tail the console.
 fn flash_disco(p: &Platform, release: bool) {
-    let m4_pkg = "disco-h745-m4"; // built alongside the M7 image in build()
+    let m4_pkg = "stm32h745-m4"; // built alongside the M7 image in build()
     let profile = if release { "release" } else { "debug" };
     let objcopy = llvm_tool("llvm-objcopy");
     exec(&mut objcopy_cmd(&objcopy, [

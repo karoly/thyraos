@@ -1,0 +1,29 @@
+[package]
+name = "lpc55s69-core0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "lpc55s69-core0"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-cmd = { path = "../../../os/cmd" }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-hal = { path = "../../../os/hal" }
+thyra-arch-armv7em = { path = "../../../os/arch/armv7em", features = ["v8m"] }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["examples", "lpcxpresso55s69"]
+examples = ["dep:thyra-examples"]
+# The boards that carry this chip; the harness selects one.
+lpcxpresso55s69 = ["board-current/lpcxpresso55s69"]

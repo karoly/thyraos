@@ -150,11 +150,14 @@ still await hardware re-verification.
 
 ### Which board is used, and adding a new one
 
-**The image crate is the board choice.** Each image's `Cargo.toml`
-(e.g. `bsp/stm32h745i-disco/m7/`) selects its board on `bsp/current`:
+**The image crate is the chip's; the board is its feature.** Each
+image (`soc/<chip>/<core>/`, e.g. `soc/stm32h745/m7/`) has one feature
+per board that carries the chip, forwarded to `bsp/current`, and the
+harness passes the board it was asked for:
 
 ```toml
-board-current = { path = "../../current", features = ["stm32h745i-disco"] }
+[features]
+stm32h745i-disco = ["board-current/stm32h745i-disco"]
 ```
 
 `bsp/current` is THE board crate for the whole fleet: its build step
@@ -167,8 +170,11 @@ bring up a new board:
    `bsp/current/src/lib.rs`).
 2. Add the feature name to `bsp/current` (one line in its Cargo.toml
    and its build.rs board list).
-3. Write the image crate under `bsp/my-board/` (linker script, clocks,
-   console glue) with the `board-current` feature naming your board.
+3. Write `bsp/my-board/link-<core>.ld` and, if the board has parts of
+   its own, `bsp/my-board/devices.rs`; add the board as a feature of
+   the chip's image crates under `soc/<chip>/`, or write those crates
+   if the chip is new (linker glue, clocks, console over the board's
+   `CONSOLE` node).
 
 The examples are untouched, not even their `Cargo.toml`.
 

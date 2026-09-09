@@ -29,7 +29,7 @@ cargo xtask run duos [--example shell]
 ```
 
 With the serial console attached this is fully automated: xtask builds
-`target/milkv-duos.bin`, interrupts U-Boot's autoboot, runs
+`target/sg2000-c906.bin`, interrupts U-Boot's autoboot, runs
 `loady 0x80200000`, streams the image over Y-modem (≈6 s for 68 KB at
 115200), then `go 0x80200000` and tails the console. No card swapping,
 no network, and nothing written to storage. The image goes straight into
@@ -43,7 +43,7 @@ route, which is to copy it to a FAT partition on the SD card **or the
 on-board eMMC** and then, at the U-Boot prompt:
 
 ```
-fatload mmc 0:1 0x80200000 milkv-duos.bin
+fatload mmc 0:1 0x80200000 sg2000-c906.bin
 go 0x80200000
 ```
 

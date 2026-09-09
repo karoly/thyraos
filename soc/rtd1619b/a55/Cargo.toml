@@ -1,0 +1,28 @@
+[package]
+name = "rtd1619b-a55"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "rtd1619b-a55"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-cmd = { path = "../../../os/cmd" }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-arch-aarch64 = { path = "../../../os/arch/aarch64" }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["examples", "xpressreal-t3"]
+examples = ["dep:thyra-examples"]
+# The boards that carry this chip; the harness selects one.
+xpressreal-t3 = ["board-current/xpressreal-t3"]

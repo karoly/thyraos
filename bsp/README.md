@@ -4,12 +4,14 @@ Everything specific to one target lives in `bsp/<target>/`: its hardware
 description, its bootable images, and its bring-up notes.
 
 ```
-bsp/<target>/
-├── README.md      bring-up notes: flashing, console, verified pin facts, quirks
-├── board.dts      what the board adds to its chip: pins, fitted parts, external memory
-└── m7/ m4/ a7/ c906/ a55/   one image crate per core class (`cpu/` on the QEMU virts)
+bsp/<board>/
+├── README.md        bring-up notes: flashing, console, verified pin facts, quirks
+├── board.dts        what the board adds to its chip: pins, fitted parts, external memory
+├── devices.rs       the board's own `/dev` entries and verbs, if it has parts of its own
+└── link-<core>.ld   the board's memory split for each core's image
 
 os/drivers/soc/<chip>.dtsi   what the silicon has, included by every board that carries it
+soc/<chip>/<core>/           one image crate per chip core: boot, clocks, console, the chip's /dev
 ```
 
 ## The board is data, not code
@@ -45,16 +47,23 @@ LED is. Data cannot do that. If you find yourself wanting to write Rust
 in a BSP to describe hardware, the fact belongs in `board.dts` and the
 behaviour belongs in a driver.
 
-Each image crate is a binary: it owns the linker script, the memory
-layout, the clock bring-up, and the choice of which peripheral becomes
-the console. That is boot policy rather than hardware fact, and it
-differs per image, which is why one board with two cores (the
-STM32H745) has two image crates over one `board.dts`.
+The images are the chip's, not the board's. `soc/<chip>/<core>/` is a
+binary crate per chip core: the clock bring-up, the console glue over
+the board's `CONSOLE` node, the peer-core plumbing, and the `/dev`
+entries every board with that silicon gets (its timers, watchdog,
+calendar, CRC, ADC, DMA). A board is selected as a cargo feature of
+the image crate, one per board that carries the chip; the harness
+passes it. The board contributes three things beside its tree: the
+linker script for each core (`link-<core>.ld`, its memory split), an
+optional `devices.rs` with the `/dev` entries and verbs for the parts
+only it carries (compiled into the board crate as `board::devices`,
+whose `register()` the image calls after its own), and the README.
+Two cores on one chip are two image crates over one `board.dts`.
 
-`bsp/current/` is the selection facade. An image activates its board's
-feature there, `build.rs` compiles that board's `board.dts`, and every
-other crate says `use board_current as board;` without knowing which
-board it got.
+`bsp/current/` is the selection facade. The image's board feature
+activates the board there, `build.rs` compiles that board's
+`board.dts` and wraps its `devices.rs`, and every other crate says
+`use board_current as board;` without knowing which board it got.
 
 ## The common dictionary
 
@@ -130,11 +139,17 @@ family. A BSP holds only what is true of one board.
    README as you go.
 2. Register the board in `bsp/current/` (an optional dependency and a
    feature) so `build.rs` can find its `board.dts`.
-3. Create `bsp/my-board/<core>/` as a binary crate with a linker script,
-   a `kmain`, console bring-up, and a `BootInfo`.
-4. Add the crate to the workspace `members`, and add a `Platform` entry
-   in `xtask/src/main.rs` giving the target triple, the console baud
-   rate, and how the board is flashed or loaded.
+3. If the chip is new to the tree, write its fragment
+   (`os/drivers/soc/<chip>.dtsi`) and its image crate
+   `soc/<chip>/<core>/` (a `kmain`, console bring-up over the board's
+   `CONSOLE` node, a `BootInfo`), and add the crate to the workspace
+   `members`. If the chip is already there, add your board as a
+   feature of its image crates.
+4. Write `bsp/my-board/link-<core>.ld` (the memory split) and, for the
+   parts only your board has, `bsp/my-board/devices.rs`. Add a
+   `Platform` entry in `xtask/src/main.rs` giving the image crate, the
+   board, the target triple, the console baud rate, and how the board
+   is flashed or loaded.
 5. Write `bsp/my-board/README.md` as you go. The flashing incantation
    and every pin fact you verified belong there rather than in your
    memory.

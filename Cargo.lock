@@ -7,60 +7,11 @@ name = "board-current"
 version = "0.1.0"
 dependencies = [
  "thyra-board-devices",
+ "thyra-cmd",
  "thyra-drivers",
  "thyra-dtc",
  "thyra-hal",
-]
-
-[[package]]
-name = "disco-h745"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-armv7em",
- "thyra-cmd",
- "thyra-drivers",
- "thyra-examples",
- "thyra-hal",
  "thyra-kernel",
-]
-
-[[package]]
-name = "disco-h745-m4"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-armv7em",
- "thyra-drivers",
- "thyra-examples",
- "thyra-kernel",
-]
-
-[[package]]
-name = "frdm-mcxn947"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-armv7em",
- "thyra-cmd",
- "thyra-drivers",
- "thyra-examples",
- "thyra-hal",
- "thyra-kernel",
-]
-
-[[package]]
-name = "frdm-mcxn947-core1"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-armv7em",
- "thyra-cmd",
- "thyra-drivers",
- "thyra-examples",
- "thyra-kernel",
- "thyra-platform",
- "thyra-shell",
 ]
 
 [[package]]
@@ -71,56 +22,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lpcxpresso55s69"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-armv7em",
- "thyra-cmd",
- "thyra-drivers",
- "thyra-examples",
- "thyra-hal",
- "thyra-kernel",
-]
-
-[[package]]
-name = "lpcxpresso55s69-core1"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-armv7em",
- "thyra-cmd",
- "thyra-drivers",
- "thyra-examples",
- "thyra-kernel",
- "thyra-platform",
- "thyra-shell",
-]
-
-[[package]]
-name = "maix-amigo"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-riscv64",
- "thyra-drivers",
- "thyra-examples",
- "thyra-kernel",
-]
-
-[[package]]
-name = "milkv-duos"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-riscv64",
- "thyra-drivers",
- "thyra-examples",
- "thyra-kernel",
-]
-
-[[package]]
-name = "pico-pi-imx7"
+name = "imx7d-a7"
 version = "0.1.0"
 dependencies = [
  "board-current",
@@ -128,6 +30,7 @@ dependencies = [
  "thyra-board-pico",
  "thyra-cmd",
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-examples",
  "thyra-hal",
  "thyra-kernel",
@@ -136,13 +39,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "pico-pi-imx7-m4"
+name = "imx7d-m4"
 version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-cmd",
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-examples",
  "thyra-kernel",
  "thyra-platform",
@@ -150,49 +54,174 @@ dependencies = [
 ]
 
 [[package]]
-name = "qemu-virt-aarch64"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-aarch64",
- "thyra-drivers",
- "thyra-examples",
- "thyra-kernel",
-]
-
-[[package]]
-name = "qemu-virt-riscv64"
+name = "k210-cpu"
 version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-riscv64",
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-examples",
  "thyra-kernel",
 ]
 
 [[package]]
-name = "thingy53"
+name = "lpc55s69-core0"
 version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-cmd",
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-examples",
  "thyra-hal",
  "thyra-kernel",
 ]
 
 [[package]]
-name = "thingy53-net"
+name = "lpc55s69-core1"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-kernel",
+ "thyra-platform",
+ "thyra-shell",
+]
+
+[[package]]
+name = "mcxn947-core0"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-hal",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "mcxn947-core1"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-kernel",
+ "thyra-platform",
+ "thyra-shell",
+]
+
+[[package]]
+name = "nrf5340-app"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-hal",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "nrf5340-net"
 version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-kernel",
  "thyra-net",
+]
+
+[[package]]
+name = "qemu-virt-aarch64-cpu"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-aarch64",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "qemu-virt-riscv64-cpu"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-riscv64",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "rtd1619b-a55"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-aarch64",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "sg2000-c906"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-riscv64",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "stm32h745-m4"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-kernel",
+]
+
+[[package]]
+name = "stm32h745-m7"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv7em",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-hal",
+ "thyra-kernel",
 ]
 
 [[package]]
@@ -393,27 +422,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "xmc4700-relax"
+name = "xmc4700-m4"
 version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-armv7em",
  "thyra-cmd",
  "thyra-drivers",
+ "thyra-dtc",
  "thyra-examples",
  "thyra-hal",
- "thyra-kernel",
-]
-
-[[package]]
-name = "xpressreal-t3"
-version = "0.1.0"
-dependencies = [
- "board-current",
- "thyra-arch-aarch64",
- "thyra-cmd",
- "thyra-drivers",
- "thyra-examples",
  "thyra-kernel",
 ]
 
