@@ -10,6 +10,9 @@ MEMORY
     DTCM (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
 }
 
+/* The RAM this image was linked into, for the kernel to reserve as
+ * its own: nothing may claim a span inside it. */
+__ram_start = ORIGIN(DTCM);
 __stack_top = ORIGIN(DTCM) + LENGTH(DTCM);
 
 SECTIONS

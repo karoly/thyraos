@@ -12,6 +12,9 @@ MEMORY
     RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x38000
 }
 
+/* The RAM this image was linked into, for the kernel to reserve as
+ * its own: nothing may claim a span inside it. */
+__ram_start = ORIGIN(RAM);
 __stack_top = ORIGIN(RAM) + LENGTH(RAM);
 
 SECTIONS

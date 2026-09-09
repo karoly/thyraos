@@ -13,6 +13,9 @@ MEMORY
     DDR (rwx) : ORIGIN = 0x80C00000, LENGTH = 2M
 }
 
+/* The RAM this image was linked into, for the kernel to reserve as
+ * its own: nothing may claim a span inside it. */
+__ram_start = ORIGIN(DDR);
 __stack_top = ORIGIN(DDR) + LENGTH(DDR);
 
 SECTIONS

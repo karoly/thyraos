@@ -324,6 +324,32 @@ command!("lsmem", "memory map: kind, size and speed", |_| {
         }
         kprintln!("  total {} kB across {} regions", total / 1024, p.memories.len());
     }
+    // Who has taken what inside those regions: the image's own RAM,
+    // a driver's buffers, a block that owns a span while it runs.
+    // Nothing may claim a span that overlaps one of these.
+    let mut any = false;
+    thyra_kernel::mem::for_each(|c| {
+        if !any {
+            kprintln!("");
+            table_header(format_args!(
+                "  {:<10}  {:<10}  {:>7}     {:<12} {:<10}",
+                "claimed", "end", "size", "holder", "thread"
+            ));
+            any = true;
+        }
+        // A claim with no thread belongs to the system for as long as
+        // it runs, and has no thread to name.
+        match c.thread {
+            Some(t) => kprintln!(
+                "  {:#010x}  {:#010x}  {:>7} kB  {:<12} {}",
+                c.base, c.end(), c.len / 1024, c.owner, t.index()
+            ),
+            None => kprintln!(
+                "  {:#010x}  {:#010x}  {:>7} kB  {:<12} {}",
+                c.base, c.end(), c.len / 1024, c.owner, "-"
+            ),
+        }
+    });
 });
 
 command!("reboot", "reset the SoC", |_| {

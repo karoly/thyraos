@@ -67,6 +67,9 @@ the device; a fresh volume starts empty and is populated with `cp`.
   `label`, a board's name for the part, else its `compatible`). A
   driver without a node shows its own short sentence instead. `cat /dev/<name>` prints the node,
   who holds the device, and its live state.
+- `lsmem` lists the board's memory map and, under it, the live memory
+  claims: the image's own RAM, the spans the tree set aside, and
+  whatever a driver or thread has taken over (ADR 0005).
 - `/sys`: the device model, the tree with each node's driver on it:
   one directory per node, one file per
   property; `cat` prints them. A node whose driver came up also

@@ -165,11 +165,30 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
     } else if has_buttons {
         out.push_str("\nfn __thyra_button_state(_i: usize) {\n    thyra_kernel::kprintln!(\"  no driver family to read the pad\");\n}\n");
     }
+    // The spans the tree sets aside for one named purpose. The kernel
+    // reserves them at boot, so a driver that would take one over is
+    // refused and told which region it hit.
+    let regions: Vec<String> = root
+        .children
+        .iter()
+        .filter(|n| n.str_prop("compatible") == Some("thyra,region"))
+        .filter_map(|n| {
+            let export = n.str_prop("thyra,export")?;
+            let reg = n.cells("reg").filter(|r| r.len() == 2)?;
+            Some(format!("(\"{export}\", {:#x}, {:#x})", reg[0], reg[1]))
+        })
+        .collect();
+    out.push_str(&format!(
+        "\n/// The spans this tree sets aside for one purpose each, as\n/// `(name, base, len)`: the kernel reserves them at boot.\npub const REGIONS: [(&str, usize, usize); {}] = [{}];\n",
+        regions.len(),
+        regions.join(", ")
+    ));
+
     // Everything the board contributes to the registry: its own
     // `devices.rs`, then the tree's LEDs and buttons. The chip image
     // calls this once, after registering the chip's own devices.
     let family = root.str_prop("thyra,driver-family").is_some();
-    out.push_str("\n/// Register the board's devices: its `devices.rs`, then the tree's LEDs and buttons.\npub fn register_devices() {\n    crate::devices::register();\n");
+    out.push_str("\n/// Register the board's devices, and reserve the spans its tree set\n/// aside: the regions first, so a driver registering below cannot\n/// take one over.\npub fn register_devices() {\n    for (name, base, len) in REGIONS {\n        let _ = thyra_kernel::mem::reserve(base, len, name);\n    }\n    crate::devices::register();\n");
     if family && has_leds {
         out.push_str("    for d in LED_DEVICES.iter() {\n        let _ = thyra_kernel::dev::register(d);\n    }\n");
     }

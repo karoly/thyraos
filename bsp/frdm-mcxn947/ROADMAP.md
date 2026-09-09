@@ -473,10 +473,13 @@ CP0, and `pq` checking all nine against exact binary32 values. 12
 cycles per square root in release (MEASURED). The driver is shared
 (`os/drivers/src/powerquad.rs`) because the LPC55S69 has the same
 block; that board's base address wants confirming from its header
-before it is wired there. The matrix, transform and filter engines
-wait on the memory question: the LPC's manual says the block claims a
-whole SRAM bank when they are enabled, which the linker script would
-have to know.
+before it is wired there. The matrix engine is written too (`pqmat`), on the finding that this
+part's block takes over no memory: NXP's default workspace base is the
+standard trace region here, so the workspace is lent by the caller.
+Enabling the engines goes through the kernel's region table (ADR
+0005), so a part that does alias a bank declares it and is refused if
+anything else operates there. The transform and filter engines are
+the same shape and are next.
 
 The eIQ Neutron N1-16 is in `/dev` as `npu0` on `/sys/npu`: its clock
 gate (`AHBCLKCTRL3` bit 21), its reset (`PRESETCTRL3` bit 21) and its

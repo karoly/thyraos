@@ -78,6 +78,14 @@ device tree blob. It says what hardware exists. It includes its chip
 fragment and adds to it.
 _Avoid_: dts, board config, pin map
 
+**Memory claim**:
+A span of memory something has taken, in the kernel's table: the
+image's own RAM, a span a board tree set aside, a driver's or a
+thread's. Claims never overlap, and a claim that would is refused
+naming the holder. A buffer LENT to a block is not a claim; only what
+the block takes over is (ADR 0005).
+_Avoid_: allocation, reservation (that is one kind), memory owner
+
 **Chip image**:
 The binary for one core of one chip (`soc/<chip>/<core>/`): its boot,
 clocks, console glue over the board's `CONSOLE` node, peer plumbing

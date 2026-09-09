@@ -307,3 +307,191 @@ impl PowerQuad {
         self.reg(CONTROL)
     }
 }
+
+// ---- the vector engines ----------------------------------------------------
+//
+// The matrix, transform and filter engines read and write buffers the
+// caller points them at, and use a workspace of their own on the way.
+// That is memory the block writes behind the core's back, so it is
+// claimed from the kernel's region table before the engines are
+// enabled: if anything else already operates in that span, the call
+// fails and names the holder rather than corrupting it. This is also
+// the mechanism a part that ALIASES a bank into the block needs (the
+// LPC55S69 takes over SRAM4 when these engines run); such a part
+// claims the bank here too, and the same check covers it.
+
+/// Which engine the `CONTROL` register addresses.
+const MACHINE_MATRIX: u32 = 1;
+
+/// The matrix engine's operations.
+const MTX_MULT: u32 = 2;
+const MTX_ADD: u32 = 3;
+
+/// Every operand and result in `f32`, computed in `f32`: the format
+/// registers take `prescale << 8 | external << 4 | internal`, and 2 is
+/// the floating-point code in both fields.
+const FORMAT_F32: u32 = (2 << 4) | 2;
+
+const OUTBASE: usize = 0x0;
+const OUTFORMAT: usize = 0x4;
+const TMPBASE: usize = 0x8;
+const TMPFORMAT: usize = 0xC;
+const INABASE: usize = 0x10;
+const INAFORMAT: usize = 0x14;
+const INBBASE: usize = 0x18;
+const INBFORMAT: usize = 0x1C;
+const LENGTH: usize = 0x104;
+
+/// Why an engine could not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The buffers do not match the dimensions asked for.
+    Dimensions,
+    /// The block did not finish in the time allowed.
+    Timeout,
+    /// The block flagged overflow, a NaN or an underflow.
+    Arithmetic,
+}
+
+/// The vector engines, held open with a workspace claimed for them.
+///
+/// Dropping this gives the workspace back, so the next holder of that
+/// span is not refused by a block nobody is using any more.
+pub struct Engines {
+    pq: PowerQuad,
+    tmp: usize,
+    tmp_len: usize,
+    /// What the block took over, to give back on drop.
+    taken: [(usize, usize); MAX_TAKES],
+    takes: usize,
+}
+
+/// A part aliases at most a couple of banks into this block.
+const MAX_TAKES: usize = 4;
+
+impl PowerQuad {
+    /// Enable the vector engines.
+    ///
+    /// `tmp` is the workspace the caller LENDS the block: an ordinary
+    /// buffer, exclusive by its own borrow, which needs no claim and
+    /// may sit in the image's RAM like any other static.
+    ///
+    /// `takes` is what the BLOCK TAKES OVER while its engines run, for
+    /// the parts where enabling it aliases memory into itself and
+    /// whatever the linker put there is gone: the LPC55S69 does this
+    /// with SRAM4. Each span is claimed from the kernel, and `Err`
+    /// carries what already operates in it, which is the useful half
+    /// of the answer: a caller can say "the cross-core ring holds it"
+    /// instead of "busy". Empty on a part that takes nothing.
+    pub fn engines(
+        &self,
+        tmp: &'static mut [u32],
+        takes: &[(usize, usize)],
+        owner: &'static str,
+    ) -> Result<Engines, thyra_kernel::mem::Conflict> {
+        let base = tmp.as_ptr() as usize;
+        let len = core::mem::size_of_val(tmp);
+        for (i, &(b, l)) in takes.iter().enumerate() {
+            if let Err(c) = thyra_kernel::mem::claim(b, l, owner) {
+                // Back out the ones already taken, or a refusal would
+                // leave the block half enabled in the region table.
+                for &(done, _) in &takes[..i] {
+                    thyra_kernel::mem::release(done);
+                }
+                return Err(c);
+            }
+        }
+        self.init();
+        // Every port float, and the workspace where the caller put it
+        // rather than at the default the manual gives, which on some
+        // parts is a private RAM this one does not have.
+        for f in [OUTFORMAT, TMPFORMAT, INAFORMAT, INBFORMAT] {
+            self.set(f, FORMAT_F32);
+        }
+        self.set(TMPBASE, base as u32);
+        let mut taken = [(0usize, 0usize); MAX_TAKES];
+        for (slot, src) in taken.iter_mut().zip(takes) {
+            *slot = *src;
+        }
+        Ok(Engines { pq: *self, tmp: base, tmp_len: len, taken, takes: takes.len().min(MAX_TAKES) })
+    }
+}
+
+impl Engines {
+    /// The workspace this holds, as the region table sees it.
+    pub fn workspace(&self) -> (usize, usize) {
+        (self.tmp, self.tmp_len)
+    }
+
+    /// Run one operation and wait for it, then report what the block
+    /// says about the arithmetic.
+    fn run(&self, machine: u32, opcode: u32) -> Result<(), Error> {
+        self.pq.clear_errors();
+        self.pq.set(CONTROL, (machine << 4) | opcode);
+        // Bounded: a block that never clears busy must not take the
+        // caller with it. The longest operation here is a few thousand
+        // cycles, so this is orders of margin.
+        for _ in 0..1_000_000u32 {
+            if !self.pq.busy() {
+                return if self.pq.errors().any() { Err(Error::Arithmetic) } else { Ok(()) };
+            }
+        }
+        Err(Error::Timeout)
+    }
+
+    fn matrix(
+        &self,
+        opcode: u32,
+        a: &[f32],
+        b: &[f32],
+        out: &mut [f32],
+        rows_a: usize,
+        cols_a: usize,
+        cols_b: usize,
+    ) -> Result<(), Error> {
+        if a.len() != rows_a * cols_a || b.len() != cols_a * cols_b || out.len() != rows_a * cols_b {
+            return Err(Error::Dimensions);
+        }
+        self.pq.set(OUTBASE, out.as_ptr() as u32);
+        self.pq.set(INABASE, a.as_ptr() as u32);
+        self.pq.set(INBBASE, b.as_ptr() as u32);
+        // The three dimensions, a byte each, as the block packs them.
+        self.pq
+            .set(LENGTH, (rows_a as u32) | ((cols_a as u32) << 8) | ((cols_b as u32) << 16));
+        self.run(MACHINE_MATRIX, opcode)
+    }
+
+    /// `out = a * b`, with `a` being `rows_a` by `cols_a` and `b`
+    /// being `cols_a` by `cols_b`, all row-major.
+    pub fn matrix_mult(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        out: &mut [f32],
+        rows_a: usize,
+        cols_a: usize,
+        cols_b: usize,
+    ) -> Result<(), Error> {
+        self.matrix(MTX_MULT, a, b, out, rows_a, cols_a, cols_b)
+    }
+
+    /// `out = a + b`, element by element, on `rows` by `cols` matrices.
+    pub fn matrix_add(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        out: &mut [f32],
+        rows: usize,
+        cols: usize,
+    ) -> Result<(), Error> {
+        self.matrix(MTX_ADD, a, b, out, rows, cols, cols)
+    }
+}
+
+impl Drop for Engines {
+    fn drop(&mut self) {
+        for &(base, _) in &self.taken[..self.takes] {
+            thyra_kernel::mem::release(base);
+        }
+    }
+}

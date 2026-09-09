@@ -227,7 +227,15 @@ an LPUART inside each LP_FLEXCOMM).
   evening's confusion in one line). The matrix, transform and filter
   engines are the memory-mapped half and are not written: the
   LPC55S69's manual warns the block claims a whole SRAM bank when they
-  are enabled, and that has to be settled per part first.
+  are enabled. On this part it claims nothing: `0xE000_0000`, the base
+  NXP's driver defaults the workspace to, is the standard trace region
+  here (a constant 2, not writable, the watchpoint unit at +0x1000,
+  MEASURED), so the workspace is a buffer the caller lends. The matrix
+  engine is written on that footing: `pqmat` multiplies [1 2; 3 4] by
+  [5 6; 7 8] and gets [19 22; 43 50] (MEASURED), then asks to take the
+  cross-core shared area over and is refused by the kernel's region
+  table, which is the check a part that really does alias a bank would
+  fail on (ADR 0005).
 - **The NPU** (phase 18, registered): the eIQ Neutron N1-16, four
   compute pipes of four INT8 multiply-accumulate blocks, which NXP
   rates at 4.8 billion operations per second at 150 MHz. `/dev/npu0`

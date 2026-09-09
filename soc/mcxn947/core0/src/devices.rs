@@ -494,6 +494,83 @@ thyra_cmd::command!("pq", "pq: run the PowerQUAD's scalar engine against known v
     );
 });
 
+/// The vector engines' workspace, and the buffers `pqmat` runs on. A
+/// static, so the span the block writes has an address that outlives
+/// the command and can be claimed on its behalf.
+static mut PQ_TMP: [u32; 64] = [0; 64];
+
+// The matrix engine, proved the way the CRC engine was: a product two
+// people can check by hand. Also the proof of the region table, since
+// the engines cannot be enabled until their workspace is claimed and
+// the claim shows up in `lsmem`.
+thyra_cmd::command!("pqmat", "pqmat: multiply two matrices on the PowerQUAD's matrix engine", |_| {
+    pq_up();
+    // SAFETY: the one user of this buffer, the shell thread, and the
+    // claim below is what keeps anything else out of it.
+    let tmp = unsafe { &mut *core::ptr::addr_of_mut!(PQ_TMP) };
+    // This part's PowerQUAD takes over no memory of its own: the
+    // workspace is lent, not claimed. A part that aliases a bank into
+    // the block (the LPC55S69's SRAM4) passes that span here instead
+    // of the empty list, and the call is refused if anything already
+    // operates in it.
+    let engines = match PQ.engines(tmp, &[], "pq0") {
+        Ok(e) => e,
+        Err(c) => {
+            return kprintln!(
+                "pqmat: refused, {} holds {:#010x} for {} bytes",
+                c.held.owner,
+                c.held.base,
+                c.held.len
+            );
+        }
+    };
+    let (base, len) = engines.workspace();
+    kprintln!("  workspace lent at {base:#010x}, {len} bytes (this part's block takes over nothing)");
+
+    // [1 2; 3 4] times [5 6; 7 8] is [19 22; 43 50], by hand.
+    let a = [1.0f32, 2.0, 3.0, 4.0];
+    let b = [5.0f32, 6.0, 7.0, 8.0];
+    let want = [19.0f32, 22.0, 43.0, 50.0];
+    let mut out = [0.0f32; 4];
+    match engines.matrix_mult(&a, &b, &mut out, 2, 2, 2) {
+        Err(e) => return kprintln!("pqmat: the engine refused ({e:?})"),
+        Ok(()) => {}
+    }
+    let mut bad = 0;
+    for (got, want) in out.iter().zip(want.iter()) {
+        if adiff(*got, *want) > 0.001 {
+            bad += 1;
+        }
+    }
+    let f = |i: usize| {
+        let (s, w, fr) = fixed(out[i]);
+        (s, w, fr)
+    };
+    let (s0, w0, f0) = f(0);
+    let (s1, w1, f1) = f(1);
+    let (s2, w2, f2) = f(2);
+    let (s3, w3, f3) = f(3);
+    kprintln!("  [1 2; 3 4] x [5 6; 7 8] = [{s0}{w0}.{f0:06} {s1}{w1}.{f1:06}; {s2}{w2}.{f2:06} {s3}{w3}.{f3:06}]");
+    kprintln!("  wanted                    [19 22; 43 50]: {}", if bad == 0 { "PASS" } else { "FAIL" });
+
+    // And the check the region table exists for, on the span this
+    // board really does have spoken for: pretend the block aliased the
+    // cross-core shared area into itself, as the LPC's does with a
+    // bank, and watch the call refuse rather than take the peer core's
+    // ring out from under it.
+    let second = unsafe { &mut *core::ptr::addr_of_mut!(PQ_TMP) };
+    let ring = (board::SHARED_SRAM.base, board::SHARED_SRAM.len);
+    match PQ.engines(second, &[ring], "pq0 (pretending to alias)") {
+        Ok(_) => kprintln!("  taking over {:#010x} SUCCEEDED, which it must not: FAIL", ring.0),
+        Err(c) => kprintln!(
+            "  taking over {:#010x} is refused, {} holds it: PASS",
+            ring.0,
+            c.held.owner
+        ),
+    }
+    drop(engines);
+});
+
 // ---- the neural accelerator -------------------------------------------------
 
 /// `cat /sys/npu`: the block as the two registers that reach it say,

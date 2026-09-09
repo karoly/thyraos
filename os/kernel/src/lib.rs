@@ -21,6 +21,7 @@ pub mod init;
 pub mod ipc;
 pub mod irq;
 pub mod loader;
+pub mod mem;
 pub mod pool;
 pub mod queue;
 pub mod ring;
@@ -187,6 +188,9 @@ pub fn main(boot_info: &BootInfo) -> ! {
     ipc::set_notify(boot_info.ipc_notify);
     irq::set_registrar(boot_info.irq_register);
     console::stdin_init();
+    // The RAM this image was linked into, before any driver can claim
+    // a span: everything the linker put here is spoken for.
+    mem::reserve_image();
     sched::init_smp(boot_info.sched_api, boot_info.cores.max(1));
     (boot_info.app_tasks)(
         task::CoreId(boot_info.core_id),

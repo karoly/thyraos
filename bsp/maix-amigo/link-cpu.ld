@@ -5,6 +5,9 @@ ENTRY(_start)
 SECTIONS
 {
     . = 0x80000000;
+    /* The RAM this image was linked into, for the kernel to reserve
+     * as its own: nothing may claim a span inside it. */
+    __ram_start = .;
 
     .text : {
         KEEP(*(.text.boot))
