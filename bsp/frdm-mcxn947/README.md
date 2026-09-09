@@ -119,6 +119,14 @@ an LPUART inside each LP_FLEXCOMM).
   temperature example selects) gave a wandering, wrong pair here, so
   the reference is the pin until the block is brought up properly.
   DAC, comparators and op-amps wait for a wire on the header.
+- **DMA** (phase 8): DMA0 is a sixteen-channel eDMA (the Kinetis
+  one, a 4 KiB page per channel holding its transfer control
+  descriptor). `dmatest` copies 4 KiB of the image's own flash into a
+  RAM buffer through channel 0 as one major iteration and compares:
+  97 us, every word matching (MEASURED). The buffer is at
+  0x20002000, inside RAMA, so the ECC block takes DMA writes once its gating is off.
+  Peripheral requests through `CH_MUX` wait for a peripheral that
+  wants them.
 - **`probe-rs download` does not restart the core**: without
   `--reset` the chip sits wherever the flash loader stopped, with the
   peripherals in their ROM state and a HardFault marked active, which
@@ -152,5 +160,5 @@ an LPUART inside each LP_FLEXCOMM).
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.
 
-Next, per `ROADMAP.md`: LPI2C and LPSPI on the headers, DMA, the
-QSPI flash, and on through the part, each proven here first.
+Next, per `ROADMAP.md`: the QSPI flash over FlexSPI, LPI2C and LPSPI
+on the headers, and on through the part, each proven here first.

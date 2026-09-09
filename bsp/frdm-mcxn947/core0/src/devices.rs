@@ -4,7 +4,7 @@
 //! source and `cat /dev/<name>` reads it (ADR 0003).
 
 use board_current as board;
-use thyra_drivers::mcxn::{adc, crc, ctimer, freqme, gpio, gpioirq, i3c, port, rtc, syscon, wwdt};
+use thyra_drivers::mcxn::{adc, crc, ctimer, dma, freqme, gpio, gpioirq, i3c, port, rtc, syscon, wwdt};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
 
@@ -445,13 +445,56 @@ thyra_cmd::command!("adc", "adc <channel>: one averaged 16-bit reading of an ADC
     }
 });
 
+// ---- DMA -------------------------------------------------------------------
+
+static mut DMA_DST: [u32; 1024] = [0; 1024];
+
+fn dma_status() {
+    dma::init();
+    kprintln!(
+        "  DMA0, {} channels, {} (`dmatest` copies 4 KiB of flash into RAM through channel 0)",
+        dma::CHANNELS,
+        if dma::enabled() { "running" } else { "HALTED (clock or reset?)" }
+    );
+}
+
+static DMA_DEVICE: dev::Device = dev::Device {
+    name: "dma0",
+    class: dev::Class::Other("dma"),
+    info: "eDMA, 16 channels; memory to memory proven by `dmatest`",
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(dma_status),
+};
+
+thyra_cmd::command!("dmatest", "dmatest: copy 4 KiB of flash into RAM through DMA0 and compare", |_| {
+    dma::init();
+    // SAFETY: the one caller of this buffer, the shell thread.
+    let dst = unsafe { &mut *core::ptr::addr_of_mut!(DMA_DST) };
+    dst.fill(0);
+    // The image's own text at 4 KiB, which is neither the vector table
+    // nor anything that changes.
+    let src = unsafe { core::slice::from_raw_parts(0x0000_1000 as *const u32, dst.len()) };
+    let t0 = ctimer::micros();
+    let ok = dma::copy32(0, dst, src);
+    let us = ctimer::micros().wrapping_sub(t0);
+    if !ok {
+        return kprintln!("dmatest: the transfer did not complete (CH_ES {:#010x})", dma::error_status(0));
+    }
+    match dst.iter().zip(src.iter()).position(|(a, b)| a != b) {
+        None => kprintln!("dmatest: {} bytes flash -> RAM in {us} us, every word matches: PASS", dst.len() * 4),
+        Some(i) => kprintln!("dmatest: word {i} is {:#010x}, expected {:#010x}: FAIL", dst[i], src[i]),
+    }
+});
+
 pub fn register() {
     // Latch why the part came up before anything else can reset it.
     let _ = wwdt::last_reset();
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE, &TEMP_DEVICE, &CRC_DEVICE, &ADC_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &PWM_DEVICE, &TEMP_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }

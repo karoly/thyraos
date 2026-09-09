@@ -195,6 +195,7 @@ pub const INPUTMUX: Periph = Periph { set: 0, bit: 1 << 12 };
 pub const FREQME: Periph = Periph { set: 2, bit: 1 << 8 };
 pub const WWDT0: Periph = Periph { set: 0, bit: 1 << 28 };
 pub const CRC: Periph = Periph { set: 0, bit: 1 << 27 };
+pub const DMA0: Periph = Periph { set: 0, bit: 1 << 26 };
 pub const ADC0: Periph = Periph { set: 1, bit: 1 << 3 };
 pub const VREF: Periph = Periph { set: 3, bit: 1 << 19 };
 

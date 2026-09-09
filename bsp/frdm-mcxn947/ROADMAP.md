@@ -276,7 +276,12 @@ MPEG-2; check which of the CRC0 modes this header offers); `adc` reads
 the DAC's output pin looped to the ADC pin on the header within 1 %;
 `cat /dev/temp` agrees with the P3T1755.
 
-## Phase 8: DMA
+## Phase 8: DMA (memory to memory done 2026-09-09)
+
+Done and verified: `dmatest`, 4 KiB flash to RAM through channel 0 in
+97 us, every word matching; the buffer is in RAMA, so the ECC block takes DMA writes with its gating off.
+The console's receive path through a DMA ring and the peripheral
+request mux wait for a consumer.
 
 **What**: memory to memory first, then the LPUART's receive side.
 
