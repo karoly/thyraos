@@ -67,8 +67,15 @@ command!("ps", "thread table (all reachable cores)", |_| {
     });
 });
 
+/// A table's column names, in inverse video so the row reads as a
+/// header and never as an entry: `ps`, `ls`, `lscore`, `lsmem` and
+/// `df` all print theirs through this.
+pub fn table_header(args: core::fmt::Arguments) {
+    kprintln!("\x1b[7m{args}\x1b[0m");
+}
+
 command!("stacks", "stack high-water marks per thread", |_| {
-    kprintln!("  id name                 stack used/total");
+    table_header(format_args!("  {:>2} {:<20} {}", "id", "name", "stack used/total"));
     sched::threads(|id, name, _s, _p, _b| match sched::stack_usage(id) {
         Some((used, total)) => kprintln!("  {:>2} {name:<20} {used:>5}/{total} bytes", id.index()),
         None => kprintln!("  {:>2} {name:<20}     -/- (boot stack)", id.index()),
@@ -118,10 +125,10 @@ fn cell(args: core::fmt::Arguments) -> Cell {
 /// it is running on none. A thread that is merely ready belongs to no
 /// core, and saying so is more use than naming the one it last used.
 pub fn ps_header() {
-    kprintln!(
-        "  {:>4}  {:>2}  {:<20} {:<9} {:>4}  {}",
+    table_header(format_args!(
+        "  {:>4}  {:>2}  {:<20} {:<9} {:>4}  {:<10}",
         "core", "id", "name", "state", "prio", "stack"
-    );
+    ));
 }
 
 /// One row of the thread table.
@@ -229,7 +236,7 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
     } else {
         (p.measure_cpu_hz)() / 1000
     };
-    kprintln!("  core    arch         MHz  measured  cluster  state");
+    table_header(format_args!("  {:<7} {:<11} {:>4}  {:>8}  {:>7}  {:<24}", "core", "arch", "MHz", "measured", "cluster", "state"));
     for c in p.cpus {
         // Three kinds of core, and they are answered differently. This
         // one, measured directly. A sibling this kernel schedules on,
@@ -302,7 +309,7 @@ command!("lsmem", "memory map: kind, size and speed", |_| {
     if p.memories.is_empty() {
         kprintln!("lsmem: this board has not declared its memories");
     } else {
-        kprintln!("  {:<12} {:<6}  {:<10}  {:>7}     {}", "name", "kind", "base", "size", "speed");
+        table_header(format_args!("  {:<12} {:<6}  {:<10}  {:>7}     {:<10}", "name", "kind", "base", "size", "speed"));
         let mut total = 0usize;
         for m in p.memories {
             total += m.len;

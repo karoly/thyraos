@@ -255,15 +255,10 @@ impl<'a> LsEntry<'a> {
 /// as a header and never as an entry. `tail` names the columns a
 /// namespace appends after the name (`/dev`: the node and its label).
 fn ls_header(tail: &str) {
-    kprintln!(
-        "\x1b[7m  {:<4} {:<12} {:>12} {:<10} {:<10}  {}\x1b[0m",
-        "mode",
-        "owner",
-        "size",
-        "since",
-        "name",
-        tail
-    );
+    thyra_shell::table_header(format_args!(
+        "  {:<4} {:<12} {:>12} {:<10} {:<10}  {}",
+        "mode", "owner", "size", "since", "name", tail
+    ));
 }
 
 fn ls_line(e: LsEntry) {
@@ -1136,7 +1131,7 @@ impl core::fmt::Write for SmallCell<'_> {
 
 thyra_cmd::command!("df", "df: free space on every mounted volume", |_| {
     let (mut n, mut tsize, mut tused) = (0u32, 0u64, 0u64);
-    kprintln!("{:<10} {:>6} {:>6} {:>6} {:>4}  mounted on", "volume", "size", "used", "avail", "use%");
+    thyra_shell::table_header(format_args!("{:<10} {:>6} {:>6} {:>6} {:>4}  {:<12}", "volume", "size", "used", "avail", "use%", "mounted on"));
     mounts().for_each(|name, vol| {
         let cb = vol.cluster_bytes() as u64;
         let total = vol.total_data_clusters() as u64 * cb;
