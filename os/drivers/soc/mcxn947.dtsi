@@ -36,6 +36,7 @@
      * and on which pins, is the board's to say. Its NVIC line is
      * LP_FLEXCOMM4_IRQn, 39. */
     serial@400b4000 {
+        label = "LP_FLEXCOMM4 LPUART";
         compatible = "nxp,lp-flexcomm-lpuart";
         reg = <0x400b4000 0x1000>;
         clock-frequency = <12000000>;
@@ -45,6 +46,7 @@
     /* I3C1, clocked from FRO_HF over two. Its NVIC line is I3C1_IRQn,
      * 96. Pins and what hangs on the bus are the board's. */
     i3c@40022000 {
+        label = "I3C1";
         compatible = "nxp,i3c";
         reg = <0x40022000 0x1000>;
         clock-frequency = <24000000>;
@@ -53,6 +55,7 @@
     /* FlexSPI0, fed from FRO_HF. Its NVIC line is FLEXSPI0_IRQn, 58.
      * The port, the pins and the part are the board's. */
     flash@400c8000 {
+        label = "FlexSPI0";
         compatible = "nxp,flexspi";
         reg = <0x400c8000 0x1000>;
         clock-frequency = <48000000>;
@@ -64,39 +67,46 @@
      * timebase, the windowed watchdog, the IRTC in the VBAT domain,
      * the CRC engine, DMA0 and ADC0. Addresses from the header. */
     clock@40044000 {
+        label = "SCG and SPC";
         compatible = "nxp,scg";
         reg = <0x40044000 0x1000>;
         thyra,export = "CLK";
     };
     timer@4000d000 {
+        label = "CTIMER1";
         compatible = "nxp,ctimer";
         reg = <0x4000d000 0x1000>;
         interrupts = <32>;
         thyra,export = "TIMER0";
     };
     watchdog@40016000 {
+        label = "WWDT0";
         compatible = "nxp,wwdt";
         reg = <0x40016000 0x1000>;
         interrupts = <152>;
         thyra,export = "WDT0";
     };
     rtc@4004c000 {
+        label = "IRTC";
         compatible = "nxp,irtc";
         reg = <0x4004c000 0x1000>;
         interrupts = <52>;
         thyra,export = "RTC0";
     };
     crc@400cb000 {
+        label = "CRC";
         compatible = "nxp,kinetis-crc";
         reg = <0x400cb000 0x1000>;
         thyra,export = "CRC0";
     };
     dma@40080000 {
+        label = "eDMA0";
         compatible = "nxp,edma4";
         reg = <0x40080000 0x11000>;
         thyra,export = "DMA0";
     };
     adc@4010d000 {
+        label = "LPADC0";
         compatible = "nxp,lpadc";
         reg = <0x4010d000 0x1000>;
         interrupts = <45>;

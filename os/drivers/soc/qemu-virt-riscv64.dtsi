@@ -14,6 +14,7 @@
 
     /* ns16550a, divisor pre-programmed by OpenSBI. */
     serial@10000000 {
+        label = "ns16550a";
         compatible = "ns16550a";
         reg = <0x10000000 0x100>;
         interrupts = <10>;

@@ -30,6 +30,7 @@
      * no FIFO status register, only full/empty flags in the data
      * registers themselves. Where it reaches is the board's. */
     serial@38000000 {
+        label = "UARTHS";
         compatible = "sifive,uart0";
         reg = <0x38000000 0x1000>;
         interrupts = <33>;

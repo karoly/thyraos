@@ -23,6 +23,7 @@
     /* UART0: Synopsys DW 16550, 32-bit spacing. The PLIC source
      * number is VERIFY at bring-up. Where it reaches is the board's. */
     serial@4140000 {
+        label = "UART0";
         compatible = "snps,dw-apb-uart";
         reg = <0x04140000 0x100>;
         interrupts = <44>;

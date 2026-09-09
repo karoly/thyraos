@@ -38,7 +38,7 @@ static EMMC: LazyBlock<EmmcDev, EmmcErr> = LazyBlock::new(emmc_up);
 static EMMC_DEVICE: dev::Device = dev::Device {
     name: "emmc0",
     class: dev::Class::Block,
-    info: "4 GB eMMC on SDMMC1 (1-bit, 25 MHz)",
+    info: "4 GB eMMC on SDMMC1, 1-bit",
     node: None,
     block: Some(&EMMC),
     flash: None,

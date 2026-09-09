@@ -14,6 +14,7 @@
 
     /* USART3, hardwired to the ST-LINK V3E virtual COM port. */
     serial@40004800 {
+        label = "ST-LINK VCP";
         pins = "PB10.7", "PB11.7"; /* TX, RX */
         thyra,export = "CONSOLE";
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
@@ -22,6 +23,7 @@
     /* The on-board I2C bus: WM8994 codec (0x1a), FT5336 touch (0x38),
      * also routed to the Arduino header. */
     i2c@58001c00 {
+        label = "WM8994 and FT5336 bus";
         pins = "PD12.4", "PD13.4"; /* SCL, SDA */
         thyra,export = "I2C4";
         thyra,pin-exports = "I2C4_SCL", "I2C4_SDA";
@@ -32,6 +34,7 @@
      * management rides the two pins here; the 13-line MII data path
      * is the ETH_MII_PINS array. */
     ethernet@40028000 {
+        label = "LAN8740A MII PHY";
         pins = "PA2.11", "PC1.11"; /* MDIO, MDC */
         thyra,export = "ETH";
         thyra,pin-exports = "ETH_MDIO", "ETH_MDC";
@@ -164,5 +167,9 @@
         TOUCH_SWAP_XY = <1>;
         TOUCH_FLIP_X = <0>;
         TOUCH_FLIP_Y = <0>;
+    };
+
+    ltdc@50001000 {
+        label = "RK043FN48H 480x272 panel";
     };
 };

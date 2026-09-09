@@ -13,7 +13,7 @@ use thyra_kernel::kprintln;
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
     class: dev::Class::Console,
-    info: "Flexcomm USART on the board's console pins, 115200 8N1",
+    info: "USART, 115200 8N1",
     node: Some(board::CONSOLE_PATH),
     block: None,
     flash: None,
@@ -67,7 +67,7 @@ fn clk_status() {
 static CLK_DEVICE: dev::Device = dev::Device {
     name: "clk",
     class: dev::Class::Other("clock"),
-    info: "clock tree: SYSCON selectors, PLL0, and the frequency meter against the board's crystal",
+    info: "selectors, PLL0, frequency meter",
     node: None,
     block: None,
     flash: None,
@@ -100,7 +100,7 @@ fn timer_status() {
 static TIMER_DEVICE: dev::Device = dev::Device {
     name: "timer0",
     class: dev::Class::Other("timer"),
-    info: "microsecond timebase on CTIMER0 from the main clock, 32-bit and wrapping",
+    info: "us timebase on CTIMER0",
     node: None,
     block: None,
     flash: None,
@@ -137,7 +137,7 @@ fn wdt_status() {
 static WDT_DEVICE: dev::Device = dev::Device {
     name: "wdt0",
     class: dev::Class::Other("watchdog"),
-    info: "windowed watchdog on the 1 MHz FRO / 4; cannot be disarmed once armed",
+    info: "windowed watchdog, 1 MHz FRO / 4",
     node: None,
     block: None,
     flash: None,
@@ -181,7 +181,7 @@ fn rtc_status() {
 static RTC_DEVICE: dev::Device = dev::Device {
     name: "rtc0",
     class: dev::Class::Other("rtc"),
-    info: "seconds counter in the always-on domain (survives reset; `date` sets it)",
+    info: "seconds counter; `date` sets it",
     node: None,
     block: None,
     flash: None,
@@ -247,7 +247,7 @@ fn crc_status() {
 static CRC_DEVICE: dev::Device = dev::Device {
     name: "crc0",
     class: dev::Class::Other("crc"),
-    info: "CRC engine: CCITT, CRC-16 and CRC-32 with reversal and complement options",
+    info: "CRC engine",
     node: None,
     block: None,
     flash: None,
@@ -309,7 +309,7 @@ fn rng_status() {
 static RNG_DEVICE: dev::Device = dev::Device {
     name: "rng0",
     class: dev::Class::Rng,
-    info: "true random number generator with the manual's online chi-squared test",
+    info: "TRNG with its online test",
     node: None,
     block: None,
     flash: None,
@@ -344,7 +344,7 @@ fn hash_status() {
 static HASH_DEVICE: dev::Device = dev::Device {
     name: "hash0",
     class: dev::Class::Other("hash"),
-    info: "Hash-Crypt: SHA-1, SHA-256 and AES; `sha256 <text>` hashes a string",
+    info: "SHA-1, SHA-256, AES; `sha256`",
     node: None,
     block: None,
     flash: None,
@@ -384,7 +384,7 @@ fn adc_status() {
 static ADC_DEVICE: dev::Device = dev::Device {
     name: "adc0",
     class: dev::Class::Other("adc"),
-    info: "16-bit ADC; `adc <channel>` reads ADC0_n (0 is P0.23), internal 12 VDDA, 13 bandgap",
+    info: "16-bit ADC; `adc <channel>`",
     node: None,
     block: None,
     flash: None,
@@ -423,7 +423,7 @@ fn temp_status() {
 static TEMP_DEVICE: dev::Device = dev::Device {
     name: "temp0",
     class: dev::Class::Other("sensor"),
-    info: "die temperature from the ADC's channel 26, the manual's formula for revision 1B",
+    info: "die temperature, ADC channel 26",
     node: None,
     block: None,
     flash: None,
@@ -449,7 +449,7 @@ fn dma_status() {
 static DMA_DEVICE: dev::Device = dev::Device {
     name: "dma0",
     class: dev::Class::Other("dma"),
-    info: "DMA0, 23 channels with a descriptor table in RAM (`dmatest` exercises it)",
+    info: "DMA0, 23 channels; `dmatest`",
     node: None,
     block: None,
     flash: None,

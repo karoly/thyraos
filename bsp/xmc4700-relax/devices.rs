@@ -35,11 +35,7 @@ static SD: LazyBlock<SdDev, SdErr> = LazyBlock::with_policy(sd_up, board::SDMMC_
 static SD_DEVICE: dev::Device = dev::Device {
     name: "sd0",
     class: dev::Class::Block,
-    info: if board::SDMMC_READ_ONLY {
-        "microSD slot on SDMMC (1-bit, 24 MHz, read-only by board policy)"
-    } else {
-        "microSD slot on SDMMC (1-bit, 24 MHz)"
-    },
+    info: if board::SDMMC_READ_ONLY { "microSD, 1-bit, read-only by policy" } else { "microSD, 1-bit, 24 MHz" },
     node: Some(board::SDMMC_PATH),
     block: Some(&SD),
     flash: None,
@@ -123,7 +119,7 @@ static FLASH: LazyBlock<Nor, NoDevice> = LazyBlock::new(qflash_up);
 static QFLASH_DEVICE: dev::Device = dev::Device {
     name: "flash0",
     class: dev::Class::Block,
-    info: "4 MiB N25Q032A NOR on USIC2_CH1 (SPI mode 3, 12 MHz)",
+    info: "N25Q032A NOR on USIC2_CH1",
     node: Some(board::QSPI_PATH),
     block: Some(&FLASH),
     flash: Some(&FLASH),
@@ -232,7 +228,7 @@ fn pwm_status() {
 static PWM_DEVICE: dev::Device = dev::Device {
     name: "pwm0",
     class: dev::Class::Other("pwm"),
-    info: "CCU80 slice 2 on P5.9 (LED1); `pwm <percent>` sets the brightness",
+    info: "CCU80 slice 2 on LED1; `pwm`",
     node: None,
     block: None,
     flash: None,

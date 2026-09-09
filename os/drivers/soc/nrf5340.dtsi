@@ -27,11 +27,13 @@
      * network core (peripheral addresses in its 0x4100_0000 map).
      * Used only by the net image; the app core never touches them. */
     radio@41008000 {
+        label = "RADIO";
         compatible = "thyra,mmio";
         reg = <0x41008000 0x1000>;
         thyra,export = "RADIO";
     };
     clock@41005000 {
+        label = "CLOCK";
         compatible = "thyra,mmio";
         reg = <0x41005000 0x1000>;
         thyra,export = "NET_CLOCK";
@@ -42,6 +44,7 @@
      * supervision timeout) is far below the kernel tick, so the net
      * image runs this timer at 1 MHz free-running and reads it raw. */
     timer@4100c000 {
+        label = "TIMER0";
         compatible = "thyra,mmio";
         reg = <0x4100c000 0x1000>;
         thyra,export = "NET_TIMER0";
@@ -50,6 +53,7 @@
     /* SAADC on the application core (secure address). Which input it
      * samples is the board's. */
     adc@5000e000 {
+        label = "SAADC";
         compatible = "thyra,mmio";
         reg = <0x5000e000 0x1000>;
         thyra,export = "SAADC";

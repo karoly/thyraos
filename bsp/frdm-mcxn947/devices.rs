@@ -47,7 +47,7 @@ fn pwm_status() {
 static PWM_DEVICE: dev::Device = dev::Device {
     name: "pwm0",
     class: dev::Class::Other("pwm"),
-    info: "CTIMER0 match 0 on P0.10 (the red LED); `pwm <percent>` sets the brightness",
+    info: "CTIMER0 match 0 on the red LED; `pwm`",
     node: None,
     block: None,
     flash: None,
@@ -138,7 +138,7 @@ fn temp_status() {
 static TEMP_DEVICE: dev::Device = dev::Device {
     name: "temp",
     class: dev::Class::Other("sensor"),
-    info: "P3T1755 temperature sensor on I3C1 (I2C mode, P1.17/P1.16)",
+    info: "P3T1755 over I3C1 in I2C mode",
     node: Some(board::TEMP_I3C_PATH),
     block: None,
     flash: None,
@@ -216,7 +216,7 @@ static FLASH: LazyBlock<flexspi::QspiNor, NoDevice> = LazyBlock::new(flash_up);
 static QSPI_DEVICE: dev::Device = dev::Device {
     name: "flash0",
     class: dev::Class::Block,
-    info: "W25Q64 8 MiB QSPI flash on FlexSPI0, 512-byte blocks and 4 KiB erase sectors; `qspitest` exercises the last sector",
+    info: "512 B blocks, 4 KiB sectors; `qspitest`",
     node: Some(board::QSPI_PATH),
     block: Some(&FLASH),
     flash: Some(&FLASH),

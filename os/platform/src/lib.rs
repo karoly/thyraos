@@ -183,6 +183,14 @@ fn dt_ls(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
     Ok(())
 }
 
+/// What the tree calls the node at `path`: its `label`, else its
+/// `compatible`.
+fn node_label(path: &str) -> Option<&'static str> {
+    let fdt = fdt()?;
+    let node = fdt.find(path).ok()??;
+    node.prop_str("label").ok().flatten().or_else(|| node.prop_str("compatible").ok().flatten())
+}
+
 /// Who holds `d`, as `ls` prints it in its owner column: the thread's
 /// name, or the mount path of a mounted volume. Copied out, since the
 /// mount table's names live behind its lock.
@@ -1448,10 +1456,17 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /dt, /mnt and files", |args| {
                 let (kind, mode) = if d.block.is_some() || d.flash.is_some() { ('b', "rw-") } else { ('c', "rw-") };
                 let size = d.block.map(|b| b.blocks() as u64 * 512);
                 let since = thyra_kernel::dev::owner(d).map(|o| o.since).or_else(|| mounts().mount_of(d).map(|(_, t)| t));
+                // The line ends with the node and what the tree calls
+                // it: the board's `label` on the node, else its
+                // `compatible`. A driver without a node shows its own
+                // sentence, which is the sign the fragment lacks one.
                 let mut tail = [0u8; 200];
                 let mut w = BufWriter { buf: &mut tail, len: 0 };
                 use core::fmt::Write;
-                let _ = write!(w, "{:<18} {}", d.node.map(|p| &p[1..]).unwrap_or("-"), d.info);
+                let _ = match d.node {
+                    Some(node) => write!(w, "{:<18} {}", &node[1..], node_label(node).unwrap_or("")),
+                    None => write!(w, "{:<18} {}", "-", d.info),
+                };
                 let len = w.len;
                 let tail = core::str::from_utf8(&tail[..len]).unwrap_or("?");
                 ls_line(LsEntry { kind, mode, owner: holder_name(d), size, since, name: d.name, dir: false, tail });
@@ -1511,7 +1526,10 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
             Some(d) => {
                 kprintln!("{} ({}): {}", d.name, d.class.as_str(), d.info);
                 if let Some(node) = d.node {
-                    kprintln!("  node /dt{node}");
+                    match node_label(node) {
+                        Some(l) => kprintln!("  node /dt{node} ({l})"),
+                        None => kprintln!("  node /dt{node}"),
+                    }
                 }
                 if let Some(o) = thyra_kernel::dev::owner(d) {
                     kprintln!("  held by {} (thread {}) since {}", o.name, o.thread.index(), Since(o.since));

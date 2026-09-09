@@ -62,7 +62,9 @@ the device; a fresh volume starts empty and is populated with `cp`.
   where one is known, the time the entry's fact began (a hold, a
   mount, as time since boot; `-` for the rest), then the name.
 - `/dev`: the index of registered devices: the line ends with the
-  tree node the driver bound and the one-line info. `cat /dev/<name>` prints the node,
+  tree node the driver bound and what the tree calls it (the node's
+  `label`, a board's name for the part, else its `compatible`). A
+  driver without a node shows its own short sentence instead. `cat /dev/<name>` prints the node,
   who holds the device, and its live state.
 - `/dt`: the device tree, one directory per node, one file per
   property; `cat` prints them. A node whose driver came up also

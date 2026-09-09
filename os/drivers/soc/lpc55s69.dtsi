@@ -39,6 +39,7 @@
      * the SAU off and reaches both aliases. Its NVIC line is
      * FLEXCOMM0_IRQn, 14. Pins and the console role are the board's. */
     serial@40086000 {
+        label = "Flexcomm 0 USART";
         compatible = "nxp,flexcomm-usart";
         reg = <0x40086000 0x1000>;
         clock-frequency = <12000000>;
@@ -48,6 +49,7 @@
     /* Flexcomm 4 as an I2C master, clocked from the 12 MHz FRO. Its
      * NVIC line is FLEXCOMM4_IRQn, 18. */
     i2c@4008a000 {
+        label = "Flexcomm 4 I2C";
         compatible = "nxp,flexcomm-i2c";
         reg = <0x4008a000 0x1000>;
         clock-frequency = <12000000>;
@@ -56,6 +58,7 @@
     /* The high-speed SPI, Flexcomm 8. Its NVIC line is HS_SPI_IRQn,
      * 59. */
     spi@4009f000 {
+        label = "Flexcomm 8 HS SPI";
         compatible = "nxp,hs-spi";
         reg = <0x4009f000 0x1000>;
         clock-frequency = <96000000>;
@@ -63,6 +66,7 @@
 
     /* The SD/MMC host. Its NVIC line is SDIO_IRQn, 42. */
     mmc@4009b000 {
+        label = "SD/MMC host";
         compatible = "nxp,sdif";
         reg = <0x4009b000 0x1000>;
         clock-frequency = <96000000>;

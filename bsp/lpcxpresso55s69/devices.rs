@@ -59,7 +59,7 @@ fn pwm_status() {
 static PWM_DEVICE: dev::Device = dev::Device {
     name: "pwm0",
     class: dev::Class::Other("pwm"),
-    info: "CTIMER2 match 1 on P1.6 (the red LED); `pwm <percent>` sets the brightness",
+    info: "CTIMER2 match 1 on the red LED; `pwm`",
     node: None,
     block: None,
     flash: None,
@@ -123,7 +123,7 @@ fn i2c_status() {
 static I2C_DEVICE: dev::Device = dev::Device {
     name: "i2c4",
     class: dev::Class::Other("i2c"),
-    info: "Flexcomm 4 as an I2C master on P1.20/P1.21, the board's sensor bus",
+    info: "Flexcomm 4 I2C, the sensor bus",
     node: Some(board::ACCEL_I2C_PATH),
     block: None,
     flash: None,
@@ -188,7 +188,7 @@ fn accel_status() {
 static ACCEL_DEVICE: dev::Device = dev::Device {
     name: "accel0",
     class: dev::Class::Other("sensor"),
-    info: "the board's accelerometer on Flexcomm 4 (I2C), three axes in milli-g",
+    info: "three axes in milli-g",
     node: Some(board::ACCEL_I2C_PATH),
     block: None,
     flash: None,
@@ -222,7 +222,7 @@ fn spi_status() {
 static SPI_DEVICE: dev::Device = dev::Device {
     name: "spi8",
     class: dev::Class::Other("spi"),
-    info: "high-speed SPI (Flexcomm 8) on P1.2/P0.26/P1.3, chip select P1.1 as a GPIO",
+    info: "Flexcomm 8, GPIO chip select",
     node: Some(board::HS_SPI_PATH),
     block: None,
     flash: None,
@@ -294,7 +294,7 @@ fn flash_status() {
 static FLASH_DEVICE: dev::Device = dev::Device {
     name: "flash0",
     class: dev::Class::Block,
-    info: "a SPI NOR on the high-speed SPI header, if one is attached (JEDEC probed)",
+    info: "SPI NOR on the header, if attached",
     node: Some(board::HS_SPI_PATH),
     block: Some(&FLASH),
     flash: Some(&FLASH),
@@ -356,7 +356,7 @@ fn sd_status() {
 static SD_DEVICE: dev::Device = dev::Device {
     name: "sd0",
     class: dev::Class::Block,
-    info: "microSD slot on the SD/MMC host, 1-bit, CPU-driven FIFO",
+    info: "microSD, 1-bit, CPU-driven FIFO",
     node: Some(board::SD_PATH),
     block: Some(&SD),
     flash: None,

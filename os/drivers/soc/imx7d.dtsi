@@ -26,6 +26,7 @@
      * is the board's; the bootloader leaves it configured and the
      * driver only moves bytes. */
     serial@30a70000 {
+        label = "UART5";
         compatible = "fsl,imx7d-uart";
         reg = <0x30a70000 0x10000>;
         interrupts = <48>;
@@ -84,6 +85,7 @@
     /* uSDHC3 (fsl,imx7d-usdhc, GIC SPI 24). What hangs on it is the
      * board's. */
     usdhc@30b60000 {
+        label = "uSDHC3";
         compatible = "thyra,mmio";
         reg = <0x30b60000 0x10000>;
         interrupts = <24>;
@@ -101,6 +103,7 @@
     /* I2C4 (fsl,imx7d-i2c, GIC SPI 38). What hangs on it is the
      * board's. */
     i2c@30a50000 {
+        label = "I2C4";
         compatible = "thyra,mmio";
         reg = <0x30a50000 0x10000>;
         interrupts = <38>;
@@ -108,6 +111,7 @@
 
     /* uSDHC2 (fsl,imx7d-usdhc, GIC SPI 23). */
     usdhc@30b50000 {
+        label = "uSDHC2";
         compatible = "thyra,mmio";
         reg = <0x30b50000 0x10000>;
         interrupts = <23>;
@@ -125,6 +129,7 @@
      * counts from 32, hence 152. The PHY, its interface and its reset
      * line are the board's. */
     ethernet@30be0000 {
+        label = "ENET1";
         compatible = "thyra,mmio";
         reg = <0x30be0000 0x10000>;
         interrupts = <152>;
@@ -153,6 +158,7 @@
 
     /* CAAM: its TRNG is the hardware entropy source (WiFi SNonce). */
     caam@30900000 {
+        label = "CAAM";
         compatible = "thyra,mmio";
         reg = <0x30900000 0x40000>;
         thyra,export = "CAAM";

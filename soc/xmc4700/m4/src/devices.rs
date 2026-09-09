@@ -16,7 +16,7 @@ use thyra_kernel::kprintln;
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
     class: dev::Class::Console,
-    info: "USIC0_CH0 on the board's console pins, 115200 8N1",
+    info: "USIC0_CH0, 115200 8N1",
     node: Some(board::CONSOLE_PATH),
     block: None,
     flash: None,
@@ -55,7 +55,7 @@ fn rtc_status() {
 static RTC_DEVICE: dev::Device = dev::Device {
     name: "rtc0",
     class: dev::Class::Other("rtc"),
-    info: "calendar in the hibernate domain (survives reset; `date` or `ntp` sets it)",
+    info: "calendar in hibernate; `date` sets it",
     node: None,
     block: None,
     flash: None,
@@ -84,7 +84,7 @@ fn temp_status() {
 static TEMP_DEVICE: dev::Device = dev::Device {
     name: "temp0",
     class: dev::Class::Other("sensor"),
-    info: "die temperature sensor (SCU DTS), (RESULT - 605) / 2.05 degC",
+    info: "die temperature (SCU DTS)",
     node: None,
     block: None,
     flash: None,
@@ -127,7 +127,7 @@ fn timer_status() {
 static TIMER_DEVICE: dev::Device = dev::Device {
     name: "timer0",
     class: dev::Class::Other("timer"),
-    info: "microsecond timebase on CCU4 slice 0, 32-bit and wrapping",
+    info: "us timebase on CCU4 slice 0",
     node: None,
     block: None,
     flash: None,
@@ -152,7 +152,7 @@ fn crc_status() {
 static CRC_DEVICE: dev::Device = dev::Device {
     name: "crc0",
     class: dev::Class::Other("crypto"),
-    info: "FCE CRC-32/MPEG-2 engine (`crc` cross-checks it against software)",
+    info: "FCE CRC engine; `crc`",
     node: None,
     block: None,
     flash: None,
@@ -179,7 +179,7 @@ fn can_status() {
 static CAN_DEVICE: dev::Device = dev::Device {
     name: "can0",
     class: dev::Class::Other("can"),
-    info: "MultiCAN+ nodes 0 and 1 (`cantest` runs a frame between them in loopback)",
+    info: "MultiCAN+ nodes 0 and 1; `cantest`",
     node: None,
     block: None,
     flash: None,
@@ -238,7 +238,7 @@ fn wdt_status() {
 static WDT_DEVICE: dev::Device = dev::Device {
     name: "wdt0",
     class: dev::Class::Other("watchdog"),
-    info: "window watchdog on fWDT, an oscillator independent of the PLL",
+    info: "window watchdog on fWDT",
     node: None,
     block: None,
     flash: None,
@@ -282,7 +282,7 @@ fn dma_status() {
 static DMA_DEVICE: dev::Device = dev::Device {
     name: "dma0",
     class: dev::Class::Other("dma"),
-    info: "GPDMA0, 8-channel DesignWare controller (`dmatest` exercises it)",
+    info: "GPDMA0, 8 channels; `dmatest`",
     node: None,
     block: None,
     flash: None,

@@ -21,6 +21,7 @@
     /* UART0: Synopsys DW 16550, 32-bit spacing. Where it reaches, and
      * whether it is the console, is the board's. */
     serial@98007800 {
+        label = "UART0";
         compatible = "snps,dw-apb-uart";
         reg = <0x98007800 0x400>;
         interrupts = <68>;

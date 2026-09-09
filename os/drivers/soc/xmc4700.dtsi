@@ -22,6 +22,7 @@
      * pins, the input-mux source and the console role are the
      * board's. */
     serial@40030000 {
+        label = "USIC0_CH0";
         compatible = "infineon,usic-uart";
         reg = <0x40030000 0x200>;
         clock-frequency = <36600000>;
@@ -31,6 +32,7 @@
     /* ETH0, the on-chip MAC. The PHY, its interface and the pins are
      * the board's. */
     ethernet@5000C000 {
+        label = "ETH0";
         compatible = "thyra,mmio";
         reg = <0x5000C000 0x2000>;
     };
@@ -47,6 +49,7 @@
 
     /* USIC2_CH1, the channel a board may hang a serial NOR on. */
     spi-flash@48024200 {
+        label = "USIC2_CH1";
         compatible = "thyra,mmio";
         reg = <0x48024200 0x200>;
     };
@@ -55,6 +58,7 @@
      * IP). Whether a slot is wired, and its write policy, are the
      * board's. */
     sdmmc@4801C000 {
+        label = "SDMMC";
         compatible = "thyra,mmio";
         reg = <0x4801C000 0x1000>;
         thyra,export = "SDMMC";

@@ -26,6 +26,7 @@
 
     /* USART3 on APB1. Pins and the console role are the board's. */
     serial@40004800 {
+        label = "USART3";
         compatible = "st,stm32-usart";
         reg = <0x40004800 0x400>;
         interrupts = <39>;
@@ -35,6 +36,7 @@
 
     /* I2C4 on APB4. */
     i2c@58001c00 {
+        label = "I2C4";
         compatible = "thyra,mmio";
         reg = <0x58001c00 0x400>;
         clock-frequency = <100000000>; /* APB4, keep equal to APB4_HZ */
@@ -44,6 +46,7 @@
      * board's. The DMA works out of the ETH_SRAM region below: it
      * cannot reach the M7's DTCM. */
     ethernet@40028000 {
+        label = "ETH1";
         compatible = "thyra,mmio";
         reg = <0x40028000 0x2000>;
         interrupts = <61>;
@@ -70,6 +73,7 @@
 
     /* True random number generator. */
     rng@48021800 {
+        label = "RNG";
         compatible = "thyra,mmio";
         reg = <0x48021800 0x400>;
         clock-frequency = <48000000>;
@@ -94,6 +98,7 @@
      * board's. Kernel clock rcc_hclk3 (200 MHz, the D1CCIPR reset
      * mux). */
     fmc@52004000 {
+        label = "FMC";
         compatible = "thyra,mmio";
         reg = <0x52004000 0x400>;
         thyra,export = "FMC";
@@ -102,11 +107,13 @@
     /* LTDC and DMA2D. The panel, its timings and its 28 lines are the
      * board's. Pixel clock is PLL3R, programmed by the driver. */
     ltdc@50001000 {
+        label = "LTDC";
         compatible = "thyra,mmio";
         reg = <0x50001000 0x1000>;
         thyra,export = "LTDC";
     };
     dma2d@52001000 {
+        label = "DMA2D";
         compatible = "thyra,mmio";
         reg = <0x52001000 0x1000>;
         thyra,export = "DMA2D";

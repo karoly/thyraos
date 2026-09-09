@@ -12,6 +12,7 @@
     /* UART0 -> 40-pin header: pin 8 TX, pin 10 RX, pin 6 GND, 3.3 V,
      * 115200 8N1. */
     serial@4140000 {
+        label = "40-pin header UART0";
         thyra,export = "CONSOLE";
     };
 

@@ -13,7 +13,7 @@ use thyra_kernel::kprintln;
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
     class: dev::Class::Console,
-    info: "LP_FLEXCOMM LPUART on the board's console pins, 115200 8N1",
+    info: "LPUART, 115200 8N1",
     node: Some(board::CONSOLE_PATH),
     block: None,
     flash: None,
@@ -70,7 +70,7 @@ fn clk_status() {
 static CLK_DEVICE: dev::Device = dev::Device {
     name: "clk",
     class: dev::Class::Other("clock"),
-    info: "clock tree: the SCG's selectors, PLL0, the SPC's regulator levels, and the frequency meter against the board's crystal",
+    info: "SCG, PLL0, SPC levels, meter",
     node: Some(board::CLK_PATH),
     block: None,
     flash: None,
@@ -107,7 +107,7 @@ fn timer_status() {
 static TIMER_DEVICE: dev::Device = dev::Device {
     name: "timer0",
     class: dev::Class::Other("timer"),
-    info: "microsecond timebase on CTIMER1 from FRO12M, 32-bit and wrapping",
+    info: "us timebase on CTIMER1",
     node: Some(board::TIMER0_PATH),
     block: None,
     flash: None,
@@ -138,7 +138,7 @@ fn wdt_status() {
 static WDT_DEVICE: dev::Device = dev::Device {
     name: "wdt0",
     class: dev::Class::Other("watchdog"),
-    info: "windowed watchdog on the 1 MHz clock / 4; cannot be disarmed once armed",
+    info: "windowed watchdog, 1 MHz / 4",
     node: Some(board::WDT0_PATH),
     block: None,
     flash: None,
@@ -190,7 +190,7 @@ fn rtc_status() {
 static RTC_DEVICE: dev::Device = dev::Device {
     name: "rtc0",
     class: dev::Class::Other("rtc"),
-    info: "calendar in the VBAT domain (survives reset; `date` sets it)",
+    info: "calendar in VBAT; `date` sets it",
     node: Some(board::RTC0_PATH),
     block: None,
     flash: None,
@@ -263,7 +263,7 @@ fn crc_status() {
 static CRC_DEVICE: dev::Device = dev::Device {
     name: "crc",
     class: dev::Class::Other("crc"),
-    info: "CRC engine; `cat` checks CRC-32 and CRC-32/MPEG-2 against known vectors",
+    info: "CRC engine",
     node: Some(board::CRC0_PATH),
     block: None,
     flash: None,
@@ -286,7 +286,7 @@ fn adc_status() {
 static ADC_DEVICE: dev::Device = dev::Device {
     name: "adc0",
     class: dev::Class::Other("adc"),
-    info: "16-bit ADC against VREFH; `adc <channel>` reads ADC0_n, `cat` the die temperature",
+    info: "16-bit ADC; `adc <channel>`",
     node: Some(board::ADC0_PATH),
     block: None,
     flash: None,
@@ -323,7 +323,7 @@ fn dma_status() {
 static DMA_DEVICE: dev::Device = dev::Device {
     name: "dma0",
     class: dev::Class::Other("dma"),
-    info: "eDMA, 16 channels; memory to memory proven by `dmatest`",
+    info: "eDMA, 16 channels; `dmatest`",
     node: Some(board::DMA0_PATH),
     block: None,
     flash: None,

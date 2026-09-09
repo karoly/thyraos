@@ -16,7 +16,7 @@ use thyra_kernel::kprintln;
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
     class: dev::Class::Console,
-    info: "the board's console UART at 115200 8N1, inherited from U-Boot",
+    info: "UART, inherited from U-Boot",
     node: Some(board::CONSOLE_PATH),
     block: None,
     flash: None,
@@ -51,7 +51,7 @@ fn rng_status() {
 static RNG_DEVICE: dev::Device = dev::Device {
     name: "rng0",
     class: dev::Class::Rng,
-    info: "CAAM true random generator (hardware entropy)",
+    info: "CAAM TRNG",
     node: Some(board::CAAM_PATH),
     block: None,
     flash: None,
@@ -76,7 +76,7 @@ static RNG_DEVICE: dev::Device = dev::Device {
 static ETH_DEVICE: dev::Device = dev::Device {
     name: "eth0",
     class: dev::Class::Other("net"),
-    info: "FEC gigabit MAC with an AR8035 on its management bus (RJ45)",
+    info: "FEC MAC, AR8035 PHY",
     node: Some(board::ENET1_PATH),
     block: None,
     flash: None,
@@ -87,7 +87,7 @@ static ETH_DEVICE: dev::Device = dev::Device {
 static WLAN_DEVICE: dev::Device = dev::Device {
     name: "wlan0",
     class: dev::Class::Other("net"),
-    info: "AP6335 module (BCM4339) on uSDHC2, 2.4/5 GHz WPA2",
+    info: "BCM4339 over SDIO, WPA2",
     node: Some(board::WIFI_SDHC_PATH),
     block: None,
     flash: None,

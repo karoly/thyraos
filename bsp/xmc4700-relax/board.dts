@@ -16,6 +16,7 @@
      * 115200 8N1. TX is P1.5 ALT2; RX P1.4 feeds input mux DX0B
      * (CONSOLE_DX0_SOURCE). */
     serial@40030000 {
+        label = "J-Link VCP";
         pins = "P1.5.2", "P1.4";
         thyra,export = "CONSOLE";
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
@@ -28,6 +29,7 @@
      * to the MAC via hardware control (HWSEL = HW0), so its pin
      * carries no alt digit. */
     ethernet@5000C000 {
+        label = "KSZ8081 RMII PHY";
         pins = "P2.0", "P2.7.1"; /* MDIO ("MDO" in the datasheet), MDC */
         thyra,export = "ETH";
         thyra,pin-exports = "ETH_MDIO", "ETH_MDC";
@@ -40,6 +42,7 @@
      * pins QSPI_NCS / QSPI_WP / QSPI_HOLD; the last two idle high or
      * the chip holds/write-protects itself. */
     spi-flash@48024200 {
+        label = "N25Q032A 4 MiB NOR";
         pins = "P4.2.4", "P4.7.1", "P4.6", "P4.3", "P4.5", "P4.4";
         thyra,export = "QSPI";
         thyra,pin-exports = "QSPI_CLK", "QSPI_MOSI", "QSPI_MISO",
@@ -101,5 +104,9 @@
         ETH_CLK_RMII_SOURCE = <2>; /* P15.8 = C */
         ETH_CRS_DV_SOURCE = <2>;   /* P15.9 = C */
         ETH_MDIO_SOURCE = <1>;     /* P2.0  = B */
+    };
+
+    sdmmc@4801C000 {
+        label = "microSD slot";
     };
 };

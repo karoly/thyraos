@@ -17,6 +17,7 @@
      * MCU-Link's virtual COM port, 115200 8N1: P1.8 (TX) and P1.9
      * (RX), both function 2 (BOARD_InitDEBUG_UARTPins). */
     serial@400b4000 {
+        label = "MCU-Link VCP";
         pins = "P1.8.2", "P1.9.2";
         thyra,export = "CONSOLE";
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
@@ -29,6 +30,7 @@
      * 0x48 (the example's SENSOR_SLAVE_ADDR) before any dynamic
      * address is assigned. */
     i3c@40022000 {
+        label = "P3T1755 temperature sensor";
         pins = "P1.17.10", "P1.16.10", "P1.11.10";
         thyra,export = "TEMP_I3C";
         thyra,pin-exports = "TEMP_SCL", "TEMP_SDA", "TEMP_PUR";
@@ -40,6 +42,7 @@
      * the example also routes DATA4 to DATA7, which a quad part does
      * not use). 8 MiB, 256-byte pages, 4 KiB sectors. */
     flash@400c8000 {
+        label = "W25Q64 8 MiB QSPI flash";
         pins = "P3.0.8", "P3.7.8", "P3.6.8", "P3.8.8", "P3.9.8", "P3.10.8", "P3.11.8";
         thyra,export = "QSPI";
         thyra,pin-exports = "QSPI_SS0", "QSPI_SCLK", "QSPI_DQS", "QSPI_D0", "QSPI_D1", "QSPI_D2", "QSPI_D3";

@@ -13,6 +13,7 @@
      * Uart" and presents two ports; the second is the console. 115200
      * 8N1. */
     serial@38000000 {
+        label = "USB bridge, second port";
         thyra,export = "CONSOLE";
     };
 };

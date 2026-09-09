@@ -17,6 +17,7 @@
      * LPC-Link2's virtual COM port, 115200 8N1. Both pins are
      * function 1. */
     serial@40086000 {
+        label = "LPC-Link2 VCP";
         pins = "P0.30.1", "P0.29.1";
         thyra,export = "CONSOLE";
         thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
@@ -27,6 +28,7 @@
      * SDA on P1.21, both function 5 with the board's own pull-ups
      * (NXP's pin table for this board). */
     i2c@4008a000 {
+        label = "accelerometer and codec bus";
         pins = "P1.20.5", "P1.21.5";
         thyra,export = "ACCEL_I2C";
         thyra,pin-exports = "ACCEL_SCL", "ACCEL_SDA";
@@ -39,6 +41,7 @@
      * expects. Where these reach a header is the schematic's to say;
      * NXP's example wires two boards together on them. */
     spi@4009f000 {
+        label = "HS SPI header";
         pins = "P1.2.6", "P0.26.9", "P1.3.6", "P1.1";
         thyra,export = "HS_SPI";
         thyra,pin-exports = "HS_SPI_SCK", "HS_SPI_MOSI", "HS_SPI_MISO", "HS_SPI_NCS";
@@ -49,6 +52,7 @@
      * host's own functions (NXP's pin table for this board: function
      * 2 throughout except write protect, function 5). */
     mmc@4009b000 {
+        label = "microSD slot";
         pins = "P0.7.2", "P0.8.2", "P0.24.2", "P0.25.2", "P0.31.2", "P1.0.2", "P0.17.2", "P0.9.2", "P0.15.5";
         thyra,export = "SD";
         thyra,pin-exports = "SD_CLK", "SD_CMD", "SD_D0", "SD_D1", "SD_D2", "SD_D3", "SD_CD", "SD_POW", "SD_WP";

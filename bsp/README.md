@@ -76,7 +76,11 @@ older `_SOURCE`.)
 
 **Devices** (`thyra,export` on a device node; every export also
 yields `<NAME>_PATH`, the node's path under `/dt`, for the driver's
-registry entry to name the node it bound):
+registry entry to name the node it bound). A device node carries a
+`label`: the chip fragment names the block ("FlexSPI0"), the board
+names the part on it ("W25Q64 8 MiB QSPI flash"), and `ls /dev`
+prints whichever is the outermost, so the description of a device is
+tree data and not a sentence in the firmware:
 
 | name | meaning |
 | --- | --- |

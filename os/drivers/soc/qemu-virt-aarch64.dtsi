@@ -19,6 +19,7 @@
 
     /* PL011, pre-initialized by QEMU (clock informational). */
     serial@9000000 {
+        label = "PL011";
         compatible = "arm,pl011";
         reg = <0x09000000 0x1000>;
         interrupts = <33>;

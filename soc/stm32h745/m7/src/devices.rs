@@ -11,7 +11,7 @@ use thyra_kernel::kprintln;
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
     class: dev::Class::Console,
-    info: "USART3 on the board's console pins, 460800 8N1",
+    info: "USART3, 460800 8N1",
     node: Some(board::CONSOLE_PATH),
     block: None,
     flash: None,
@@ -21,7 +21,7 @@ static CONSOLE_DEVICE: dev::Device = dev::Device {
 static RNG_DEVICE: dev::Device = dev::Device {
     name: "rng0",
     class: dev::Class::Rng,
-    info: "true random number generator",
+    info: "TRNG",
     node: Some(board::RNG_PATH),
     block: None,
     flash: None,
