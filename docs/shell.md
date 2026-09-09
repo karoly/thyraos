@@ -56,7 +56,8 @@ across volumes). `mkfs <dev> yes [littlefs|fat16|fat32|exfat]` is a
 pure formatter: littlefs on a flash device, else the FAT family sized to
 the device; a fresh volume starts empty and is populated with `cp`.
 
-- `ls` prints the long form everywhere: type and mode (`d` a
+- `ls` prints the long form everywhere, under a column header in
+  inverse video: type and mode (`d` a
   directory, `b` block storage, `c` any other device, `-` a file),
   the owner (a device's holder, `-` when none), the size in bytes
   where one is known, the time the entry's fact began (a hold, a

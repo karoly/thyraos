@@ -158,6 +158,7 @@ fn dt_ls(fdt: &thyra_fdt::Fdt, path: &str) -> Result<(), thyra_fdt::FdtError> {
     let Some(node) = fdt.find(path)? else {
         return Ok(kprintln!("dt: no node '{path}'"));
     };
+    ls_header("");
     let mut children = node.children();
     while let Some(c) = children.next()? {
         ls_line(LsEntry::dir(c.name()));
@@ -248,6 +249,21 @@ impl<'a> LsEntry<'a> {
     fn file(name: &'a str, mode: &'a str) -> Self {
         LsEntry { kind: '-', mode, owner: None, size: None, since: None, name, dir: false, tail: "" }
     }
+}
+
+/// The column names above a listing, in inverse video so they read
+/// as a header and never as an entry. `tail` names the columns a
+/// namespace appends after the name (`/dev`: the node and its label).
+fn ls_header(tail: &str) {
+    kprintln!(
+        "\x1b[7m  {:<4} {:<12} {:>12} {:<10} {:<10}  {}\x1b[0m",
+        "mode",
+        "owner",
+        "size",
+        "since",
+        "name",
+        tail
+    );
 }
 
 fn ls_line(e: LsEntry) {
@@ -1426,11 +1442,13 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
     let path = resolved.as_str();
     match path.trim_end_matches('/') {
         "" => {
+            ls_header("");
             for name in ["dev", "sys", "mnt", "rom"] {
                 ls_line(LsEntry::dir(name));
             }
         }
         "/rom" => {
+            ls_header("");
             for (name, data) in ROM_FILES {
                 ls_line(LsEntry { size: Some(data.len() as u64), ..LsEntry::file(name, "r-x") });
             }
@@ -1440,6 +1458,7 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
             // its holder, its size in bytes when it is storage, when
             // the hold began, the name, then the node and the sentence.
             let mut n = 0;
+            ls_header("node               label");
             let devs: [Option<&'static thyra_kernel::dev::Device>; 24] = {
                 let mut a = [None; 24];
                 let mut i = 0;
@@ -1479,6 +1498,7 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
         }
         "/mnt" => {
             let mut n = 0;
+            ls_header("");
             for name in mounts().names() {
                 ls_line(LsEntry::dir(name));
                 n += 1;
@@ -1497,6 +1517,7 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
             }
         }
         p if p.starts_with("/mnt/") => {
+            ls_header("");
             match with_volume(p, |vol, inner| {
                 vol.list(inner, |e| {
                     if e.is_dir {
