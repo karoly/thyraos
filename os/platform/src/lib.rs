@@ -643,12 +643,21 @@ fn list_programs(emit: &mut dyn FnMut(&str, &str)) {
             emit(name, "/rom");
         }
     }
-    // `/bin` missing is ordinary on a board with no storage, and a
-    // symptom on a board that should have some. Only the second is
-    // worth a word.
+    // Three different situations, and only one of them is a fault.
+    // No `/bin` at all is what a board looks like before anything has
+    // been put on it, and saying how to fix that is more use than
+    // reporting it as an error. A volume that will not answer is the
+    // fault.
     #[cfg(feature = "root-mount")]
-    if board_current::ROOT_NODE.is_some() && matches!(readable, Err(_) | Ok(Err(_))) {
-        kprintln!("  ({BIN} could not be read: is the root mounted?)");
+    if board_current::ROOT_NODE.is_some() {
+        match readable {
+            Ok(Ok(())) => {}
+            Ok(Err(thyra_fs::FsError::NotFound)) => {
+                kprintln!("  (no {BIN} yet: `cargo xtask apps <board>` puts programs there)")
+            }
+            Ok(Err(e)) => kprintln!("  ({BIN}: {})", copy_err(e)),
+            Err(msg) => kprintln!("  ({BIN}: {msg})"),
+        }
     }
     let _ = readable;
 }
@@ -1226,59 +1235,6 @@ thyra_cmd::command!("umount", "umount <name>: unmount a volume by its name", |ar
     } else {
         kprintln!("no such mount");
     }
-});
-
-thyra_cmd::command!("install", "install: copy the image's built-in programs into /bin", |_| {
-    // A freshly flashed board has an empty root and no programs on it.
-    // This is how the first ones get there: from `/rom`, which every
-    // image carries, into the one directory a bare word is searched
-    // for. Run once per board, by hand, and said so in the README.
-    //
-    // By hand rather than at boot: a board that writes to its own
-    // filesystem while starting up has a new way to fail on the one
-    // path that has to work, and it would do it on every boot to
-    // discover there was nothing to do.
-    if ROM_FILES.is_empty() {
-        return kprintln!("install: this image carries no built-in programs");
-    }
-    match with_volume(BIN, |vol, inner| vol.mkdir(inner)) {
-        Err(msg) => return kprintln!("install: {msg}"),
-        // Already there is the common case, on every run after the
-        // first, and is not a failure.
-        Ok(Err(thyra_fs::FsError::Unsupported("already exists"))) | Ok(Ok(())) => {}
-        Ok(Err(e)) => return kprintln!("install: {BIN}: {}", copy_err(e)),
-    }
-    // Repeatable on purpose, and this is what makes it useful rather
-    // than a one-time step: it is how a stale `/bin` is refreshed
-    // after the image is rebuilt. It says which programs it replaced
-    // so that "several times" is a fact on the screen and not a
-    // question.
-    let (mut added, mut replaced, mut failed) = (0u32, 0u32, 0u32);
-    for (name, data) in ROM_FILES {
-        let mut buf = [0u8; PATH_MAX];
-        let Some(path) = bin_path(name, &mut buf) else {
-            kprintln!("install: {name}: path too long");
-            failed += 1;
-            continue;
-        };
-        let existed = is_file(path);
-        match with_volume(path, |vol, inner| vol.write_all(inner, data)) {
-            Ok(Ok(_)) if existed => replaced += 1,
-            Ok(Ok(_)) => added += 1,
-            Ok(Err(e)) => {
-                kprintln!("install: {name}: {}", copy_err(e));
-                failed += 1;
-            }
-            Err(msg) => {
-                kprintln!("install: {name}: {msg}");
-                failed += 1;
-            }
-        }
-    }
-    kprintln!(
-        "{BIN}: {added} added, {replaced} replaced{}",
-        if failed > 0 { ", some failed" } else { "" }
-    );
 });
 
 thyra_cmd::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format <dev> empty (DESTROYS it)", |args| {
@@ -1901,6 +1857,88 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
                 kprintln!("... ({size} bytes total, first {shown} shown)");
             }
         }
+    }
+});
+
+/// How many bytes the host sends between acknowledgements.
+///
+/// There is no flow control on the wire, so the board acknowledges each
+/// chunk and the host waits: the transfer then runs at whatever speed
+/// the flash manages. Writing is slow, a littlefs commit on the
+/// FRDM-MCXN947's NOR erases a sector at 56 ms, and a chunk arrives in
+/// under 20 ms at 115200, so the reader is the slow end by a wide
+/// margin.
+///
+/// Half the console's input buffer, so a chunk still fits with room to
+/// spare if the reader is late to it.
+const RECV_CHUNK: usize = 256;
+
+thyra_cmd::command!("recv", "recv <path>: receive a file from the host over this console", |args| {
+    if args.trim().is_empty() {
+        return kprintln!("usage: recv <path> (the host sends the size, then the bytes)");
+    }
+    let Some(resolved) = resolve(args.trim()) else {
+        return kprintln!("recv: path too long");
+    };
+    let path = resolved.as_str();
+
+    // The protocol, in full: the board says READY, the host sends a
+    // decimal byte count and a newline, and then the bytes, waiting for
+    // an ACK after each chunk. The board ends with the length and an
+    // FNV-1a of what it wrote, which is the same number `fsum` prints,
+    // so a transfer can be checked afterwards by hand.
+    kprintln!("RECV READY");
+    let mut line = [0u8; 16];
+    let mut n = 0;
+    loop {
+        let b = console::stdin_read();
+        if b == b'\n' || b == b'\r' {
+            break;
+        }
+        if n < line.len() {
+            line[n] = b;
+            n += 1;
+        }
+    }
+    let Ok(size) = core::str::from_utf8(&line[..n]).unwrap_or("").trim().parse::<usize>() else {
+        return kprintln!("RECV ERR size");
+    };
+
+    let mut hash: u32 = 0x811C_9DC5;
+    let mut done = 0usize;
+    // The volume stays borrowed for the whole transfer, so the file is
+    // written as it arrives and nothing has to be held in RAM. The
+    // board is the slow end and the host waits for it.
+    let r = with_volume(path, |vol, inner| {
+        let mut w = match vol.create(inner) {
+            Ok(w) => w,
+            Err(e) => return Err(e),
+        };
+        // Opening the file touches the flash, and the host must not be
+        // sending while that happens: the input buffer is finite and
+        // the receive interrupt drops what will not fit. So the board
+        // says when it is actually ready for bytes, not merely for a
+        // size.
+        kprintln!("RECV OPEN");
+        let mut buf = [0u8; RECV_CHUNK];
+        while done < size {
+            let want = RECV_CHUNK.min(size - done);
+            for slot in buf.iter_mut().take(want) {
+                *slot = console::stdin_read();
+            }
+            for &b in &buf[..want] {
+                hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
+            }
+            w.write(vol, &buf[..want])?;
+            done += want;
+            kprintln!("RECV ACK {done}");
+        }
+        w.finish(vol)
+    });
+    match r {
+        Err(msg) => kprintln!("RECV ERR {msg}"),
+        Ok(Err(e)) => kprintln!("RECV ERR {}", copy_err(e)),
+        Ok(Ok(_)) => kprintln!("RECV DONE {done} {hash:#010x}"),
     }
 });
 

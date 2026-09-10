@@ -19,7 +19,17 @@ use crate::ipc::Channel;
 /// Console input: the platform's RX path (ISR or poll pump) pushes bytes,
 /// the shell (or any task) reads them. Blocking reads ride the IPC
 /// eventcount, so an RX interrupt wakes the reader immediately.
-static STDIN: Channel<u8, 64> = Channel::new();
+/// Console input, buffered between the receive interrupt and whoever
+/// is reading.
+///
+/// 512 bytes, not the 64 it began with. Sixty-four is smaller than one
+/// pasted line and far smaller than one packet of a file transfer, and
+/// the ISR drops what will not fit: on the Pico-Pi, scripted input had
+/// to be paced at about 8 ms a character or characters went missing,
+/// which is this buffer overflowing rather than anything about that
+/// board. A reader that pauses to write a flash sector, as `recv`
+/// does, needs the margin even more.
+static STDIN: Channel<u8, 512> = Channel::new();
 
 pub(crate) fn stdin_init() {
     STDIN.reset();

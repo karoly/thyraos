@@ -322,6 +322,17 @@ fn main() {
                 build(p, release, &example, board_app);
             }
         }
+        // Put the programs on the board over its console, from here.
+        // The image does not carry them: a base OS and its programs are
+        // separate things, and this is the seam between them.
+        "apps" => {
+            if arch == "all" {
+                eprintln!("`apps` needs a single board");
+                exit(2);
+            }
+            let p = selected[0];
+            push_apps(p, release || p.always_release);
+        }
         "test" => {
             let mut rows: Vec<(&str, String)> = Vec::new();
             for p in &selected {
@@ -386,7 +397,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <build|run|install|test> \
+                "usage: cargo xtask <build|run|install|test|apps> \
                  <aarch64|riscv64|disco|pico|...|all> [--release]"
             );
             exit(2);
@@ -401,15 +412,17 @@ fn elf_path(p: &Platform, release: bool) -> String {
 
 /// Build one loadable app for this target and convert it to a TAP2 image;
 /// returns the absolute path for the kernel image to embed.
-/// Every program an image carries under `/rom`, as (crate, name).
+/// Every program, as (crate, name).
 ///
-/// Adding one is adding a line here and a directory under `apps/`:
-/// the platform's build script reads whatever ends up in the staging
-/// directory, so nothing else has to learn the name.
+/// Adding one is adding a line here and a directory under `apps/`.
+/// They are built for a board but not built INTO it: `cargo xtask apps
+/// <board>` sends them to its `/bin` over the console. A base OS and
+/// the programs that run on it are separate things, and an image that
+/// carried them would carry them twice over, once in its own flash and
+/// again on the volume.
 const ROM_APPS: [(&str, &str); 3] = [("hello-app", "hello"), ("top-app", "top"), ("echo-app", "echo")];
 
 /// Build every [`ROM_APPS`] entry into one directory and return it.
-/// The image's build script turns that directory into `/rom`.
 fn build_tapps(p: &Platform, release: bool) -> PathBuf {
     let dir = PathBuf::from(format!("target/tapps-{}", p.arch));
     // Cleared first: a program removed from the list should leave the
@@ -451,12 +464,12 @@ fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf
 }
 
 fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool) {
+    // Built, but not built in: the image carries no programs, and
+    // `cargo xtask apps <board>` puts them on the board's filesystem.
+    // The suite is the one exception and embeds a single app of its
+    // own to exercise the loader, because it must keep working on a
+    // board with no storage at all.
     let tapp_dir = build_tapps(p, release);
-    // The suite embeds one app of its own to exercise the loader. It
-    // deliberately does not reach into the platform for it: that would
-    // pull the platform's statics into an image built without the
-    // shell, and the tightest board's suite image has no room for
-    // them.
     let hello_tapp = tapp_dir.join("hello");
     let mut packages = vec![p.package];
     if matches!(p.run, Run::DiscoFlash) {
@@ -470,7 +483,6 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     // it through the SRC at runtime.
     let m4_image = if p.arch == "pico" {
         let mut c = Command::new("cargo");
-        c.env("THYRA_TAPP_DIR", &tapp_dir);
         c.env("THYRA_TAPP", &hello_tapp);
         c.args(["build", "-p", "imx7d-m4", "--target", "thumbv7em-none-eabi", "-F", p.board]);
         if let Some(e) = example {
@@ -492,7 +504,6 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     let peer_pkg = if let Run::Probe { peer: Some((np, ..)), .. } = p.run { Some(np) } else { None };
     for package in packages {
         let mut c = Command::new("cargo");
-        c.env("THYRA_TAPP_DIR", &tapp_dir);
         c.env("THYRA_TAPP", &hello_tapp);
         if let Some(m4) = &m4_image {
             c.env("THYRA_M4_IMAGE", m4);
@@ -1608,6 +1619,119 @@ fn stty(tty: &str, baud: u32) {
 
 /// Find the tty where a ThyraOS shell answers a newline with its prompt;
 /// a board with a known probe is only looked for on that probe's port.
+/// Send every program to the board's `/bin`, over its console.
+///
+/// The board does the receiving with its `recv` command; this drives
+/// it. Nothing is embedded in the image, so a board gets its programs
+/// the way it gets anything else it did not boot with: from here.
+fn push_apps(p: &Platform, release: bool) {
+    let dir = build_tapps(p, release);
+    let Some(tty) = probe_console(p, p.console_baud) else {
+        eprintln!("apps: no answering console found");
+        exit(1);
+    };
+    println!("+ console {tty} @ {}", p.console_baud);
+    let mut port = match std::fs::OpenOptions::new().read(true).write(true).open(&tty) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("apps: cannot open {tty} ({e})");
+            exit(1);
+        }
+    };
+    stty(&tty, p.console_baud);
+    // `/bin` may not be there on a board that has never had programs.
+    // Already-exists is the ordinary answer and not worth reporting.
+    send_line(&mut port, "mkdir /bin");
+    let _ = read_for(&mut port, 1);
+
+    let mut failed = 0;
+    for (_, stem) in ROM_APPS {
+        let local = dir.join(stem);
+        let bytes = std::fs::read(&local).expect("read staged program");
+        match push_file(&mut port, &bytes, &format!("/bin/{stem}")) {
+            Ok(()) => println!("+ /bin/{stem} ({} bytes)", bytes.len()),
+            Err(e) => {
+                eprintln!("apps: /bin/{stem}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        exit(1);
+    }
+}
+
+/// One file, over the console, to `remote`.
+///
+/// The board acknowledges every chunk, so the transfer runs at the
+/// speed its flash manages rather than the speed of the wire, and
+/// nothing is buffered that could be dropped. It reports the length and
+/// an FNV-1a of what it wrote; this checks both, and that is the same
+/// number the board's own `fsum` prints, so a doubtful file can be
+/// checked again later by hand.
+fn push_file(port: &mut std::fs::File, data: &[u8], remote: &str) -> Result<(), String> {
+    use std::io::Write;
+    // Must match the board's RECV_CHUNK: it acknowledges in these.
+    const CHUNK: usize = 256;
+    send_line(port, &format!("recv {remote}"));
+    expect(port, "RECV READY", 10)?;
+    write!(port, "{}\n", data.len()).map_err(|e| e.to_string())?;
+    port.flush().ok();
+    // Opening the file touches the flash; the board says when it is
+    // ready for bytes rather than merely for a size.
+    expect(port, "RECV OPEN", 20)?;
+    let mut sent = 0;
+    while sent < data.len() {
+        let n = CHUNK.min(data.len() - sent);
+        port.write_all(&data[sent..sent + n]).map_err(|e| e.to_string())?;
+        port.flush().ok();
+        sent += n;
+        expect(port, &format!("RECV ACK {sent}"), 30)?;
+    }
+    let mut hash: u32 = 0x811C_9DC5;
+    for &b in data {
+        hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    // Wait for the whole line, not just its first word: the board's
+    // length and checksum arrive after it, and matching on `RECV DONE`
+    // alone succeeds before they have been read.
+    let want = format!("RECV DONE {} {hash:#010x}", data.len());
+    expect(port, &want, 30).map(|_| ()).map_err(|e| format!("{e} (board did not confirm the bytes it wrote)"))
+}
+
+fn send_line(port: &mut std::fs::File, line: &str) {
+    use std::io::Write;
+    // A character at a time: the board's line editor is a shell, and
+    // pacing costs nothing next to a flash write.
+    for b in line.bytes() {
+        let _ = port.write_all(&[b]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let _ = port.write_all(b"\r");
+    let _ = port.flush();
+}
+
+/// Read until `token` appears, or give up. Returns everything read.
+fn expect(port: &mut std::fs::File, token: &str, secs: u64) -> Result<String, String> {
+    use std::io::Read;
+    let mut got = String::new();
+    let mut buf = [0u8; 1024];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < deadline {
+        match port.read(&mut buf) {
+            Ok(n) if n > 0 => {
+                got.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if got.contains(token) {
+                    return Ok(got);
+                }
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+    }
+    let tail: String = got.chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
+    Err(format!("timed out waiting for `{token}` (last saw: {tail:?})"))
+}
+
 fn probe_console(p: &Platform, baud: u32) -> Option<String> {
     use std::io::{Read, Write};
     let mut candidates: Vec<String> = if cfg!(target_os = "macos") {
