@@ -577,6 +577,36 @@ fn rom_file(path: &str) -> Option<&'static [u8]> {
 /// disk ARE commands. Foreground by default (the app owns the console
 /// until it exits); a trailing `&` backgrounds it. Paths resolve
 /// against the working directory, so `cd /mnt/emmc0` then `top` works.
+/// Where a bare word is looked for after the working directory.
+///
+/// One directory, not a list. A search path with several entries turns
+/// "which program ran" into a question about order, and the answer to
+/// that question is the sort of thing people discover during an
+/// incident rather than before one.
+const BIN: &str = "/bin";
+
+/// `/bin/<word>`, written into `out`. `None` if it would not fit.
+fn bin_path<'a>(word: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a str> {
+    let mut n = 0;
+    for part in [BIN, "/", word] {
+        let b = part.as_bytes();
+        if n + b.len() > out.len() {
+            return None;
+        }
+        out[n..n + b.len()].copy_from_slice(b);
+        n += b.len();
+    }
+    core::str::from_utf8(&out[..n]).ok()
+}
+
+/// Whether `path` names a readable file on a mounted volume.
+///
+/// The read stops at the first chunk: this asks whether a program is
+/// there, not what is in it.
+fn is_file(path: &str) -> bool {
+    matches!(with_volume(path, |vol, inner| vol.read_with(inner, |_| false)), Ok(Ok(_)))
+}
+
 fn exec_fallback(line: &str) -> bool {
     let line = line.trim();
     let (word, background) = match line.strip_suffix('&') {
@@ -594,10 +624,9 @@ fn exec_fallback(line: &str) -> bool {
     if word.is_empty() {
         return false;
     }
-    // A bare word means "a file in the CURRENT directory", nothing
-    // else: no search path, no surprises. Anything with a '/' is an
-    // explicit path and gets its errors reported instead of
-    // "unknown command".
+    // A word with a '/' in it is an explicit path: it is itself, it is
+    // not searched for, and its errors are reported rather than
+    // becoming "unknown command".
     let explicit = word.contains('/');
     let Some(resolved) = resolve(word) else { return false };
     let path = resolved.as_str();
@@ -608,6 +637,22 @@ fn exec_fallback(line: &str) -> bool {
             ld.feed(data).map_err(FeedError::Load)
         });
     }
+    // A bare word is looked for beside the user first and on the path
+    // second, so a program in the current directory still wins and
+    // nothing that used to run stops running. An explicit path is
+    // itself and is not searched for.
+    let mut binbuf = [0u8; PATH_MAX];
+    let path = if explicit || is_file(path) {
+        path
+    } else {
+        match bin_path(word, &mut binbuf).filter(|p| is_file(p)) {
+            Some(p) => p,
+            // Nowhere on the path either: an unknown word, which the
+            // shell reports better than this can.
+            None => return false,
+        }
+    };
+
     // On a volume, or nowhere. This subsumes the check that used to
     // ask whether the working directory looked like `/mnt/...`: a bare
     // word resolves through the cwd, so if the result is on a volume
@@ -618,6 +663,7 @@ fn exec_fallback(line: &str) -> bool {
     if mounts::split(path).is_none() {
         return false;
     }
+    let name_full = path.rsplit('/').next().unwrap_or("app");
     let name = name_full.split('.').next().unwrap_or(name_full);
     run_image(word, name, args, explicit, background, |ld| {
         let mut ferr = None;
