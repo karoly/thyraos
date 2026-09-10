@@ -1162,6 +1162,52 @@ thyra_cmd::command!("umount", "umount <name>: unmount a volume by its name", |ar
     }
 });
 
+thyra_cmd::command!("install", "install: copy the image's built-in programs into /bin", |_| {
+    // A freshly flashed board has an empty root and no programs on it.
+    // This is how the first ones get there: from `/rom`, which every
+    // image carries, into the one directory a bare word is searched
+    // for. Run once per board, by hand, and said so in the README.
+    //
+    // By hand rather than at boot: a board that writes to its own
+    // filesystem while starting up has a new way to fail on the one
+    // path that has to work, and it would do it on every boot to
+    // discover there was nothing to do.
+    if ROM_FILES.is_empty() {
+        return kprintln!("install: this image carries no built-in programs");
+    }
+    match with_volume(BIN, |vol, inner| vol.mkdir(inner)) {
+        Err(msg) => return kprintln!("install: {msg}"),
+        // Already there is the common case, on every run after the
+        // first, and is not a failure.
+        Ok(Err(thyra_fs::FsError::Unsupported("already exists"))) | Ok(Ok(())) => {}
+        Ok(Err(e)) => return kprintln!("install: {BIN}: {}", copy_err(e)),
+    }
+    let (mut done, mut failed) = (0u32, 0u32);
+    for (name, data) in ROM_FILES {
+        let mut buf = [0u8; PATH_MAX];
+        let Some(path) = bin_path(name, &mut buf) else {
+            kprintln!("install: {name}: path too long");
+            failed += 1;
+            continue;
+        };
+        match with_volume(path, |vol, inner| vol.write_all(inner, data)) {
+            Ok(Ok(_)) => done += 1,
+            Ok(Err(e)) => {
+                kprintln!("install: {name}: {}", copy_err(e));
+                failed += 1;
+            }
+            Err(msg) => {
+                kprintln!("install: {name}: {msg}");
+                failed += 1;
+            }
+        }
+    }
+    kprintln!(
+        "installed {done} program(s) into {BIN}{}",
+        if failed > 0 { ", some failed" } else { "" }
+    );
+});
+
 thyra_cmd::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format <dev> empty (DESTROYS it)", |args| {
     // The target is always named: a board with an SD slot AND a NOR
     // flash must never guess which one dies. Write policy stays with
