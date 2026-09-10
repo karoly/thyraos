@@ -453,6 +453,23 @@ impl Loader {
             buf[n] = 0;
             core::str::from_utf8_unchecked(core::slice::from_raw_parts(buf.as_ptr(), n))
         };
+        // The arguments go into the span BEFORE the task can run, or a
+        // program that asks for them immediately beats the write. The
+        // span itself was reserved by `begin`; only its contents are
+        // filled here.
+        //
+        // This is the same race the exit status had, from the other
+        // end: `hello` never saw it because it does a self-test first,
+        // and `echo` saw it every time because reading its arguments is
+        // the first thing it does.
+        {
+            let mut spans = SPANS.lock();
+            if let Some(span) = spans[slot].as_mut() {
+                span.args_len = args.len().min(ARGS_MAX);
+                span.args[..span.args_len].copy_from_slice(&args.as_bytes()[..span.args_len]);
+                span.status = None;
+            }
+        }
         // SAFETY: the stack region is inside the span this app owns
         // exclusively; the span is held in SPANS until the task is
         // reaped.
@@ -460,19 +477,11 @@ impl Loader {
             sched::spawn_raw(name_str, app_trampoline, entry, stack_base as *mut u8, stack_len, prio, 0)
         }
         .map_err(|_| LoadError::Spawn)?;
-        // Hand the span to the running task; clear `slot` so Drop does
-        // not free it.
-        let mut argbuf = [0u8; ARGS_MAX];
-        let n = args.len().min(ARGS_MAX);
-        argbuf[..n].copy_from_slice(&args.as_bytes()[..n]);
-        SPANS.lock()[slot] = Some(Span {
-            off: self.off,
-            len: self.len,
-            tid: tid.index(),
-            args: argbuf,
-            args_len: n,
-            status: None,
-        });
+        // Now the thread id, which only the joining side reads and
+        // which nothing can need before `finish` has returned it.
+        SPANS.lock()[slot].as_mut().expect("reserved by begin").tid = tid.index();
+        // The span belongs to the running task; clear `slot` so Drop
+        // does not free it.
         self.slot = None;
         Ok(tid)
     }

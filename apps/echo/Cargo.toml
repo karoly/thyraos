@@ -1,0 +1,16 @@
+[package]
+name = "echo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# `echo`, as a program rather than a shell builtin: the first command
+# to move, and the reason the ABI grew arguments and an exit status.
+# Links thyra-api and nothing else.
+[dependencies]
+thyra-api = { path = "../../os/api" }
+
+[[bin]]
+name = "echo-app"
+path = "src/main.rs"

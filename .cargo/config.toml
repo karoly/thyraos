@@ -1,9 +1,13 @@
 [alias]
 xtask = "run -q -p xtask --"
 
-# The platform crate embeds the two cross-built apps under /rom. xtask
-# sets these to the real images when it builds a target; a host build
-# (cargo test, rust-analyzer) gets an empty file and an empty /rom.
+# The platform crate's build script reads THYRA_TAPP_DIR, which xtask
+# sets to the directory it staged this image's programs in. A host
+# build (cargo test, rust-analyzer) sets nothing, and gets an empty
+# /rom, which is what a host has.
+#
+# THYRA_TAPP names the single app the validation suite embeds to
+# exercise the loader; it keeps its own copy rather than reaching into
+# the platform, so that it still links on the tightest board.
 [env]
 THYRA_TAPP = { value = "os/platform/empty.tapp", relative = true }
-THYRA_TAPP_TOP = { value = "os/platform/empty.tapp", relative = true }

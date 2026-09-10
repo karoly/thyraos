@@ -15,6 +15,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+]
+
+[[package]]
 name = "hello-app"
 version = "0.1.0"
 dependencies = [

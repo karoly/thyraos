@@ -2023,8 +2023,15 @@ fn soak_tests() {
 
 // ---- app loader ------------------------------------------------------------
 
-/// The embedded hello app (the same bytes every image carries for the
-/// DISCO's mkfs): the loader's contract test rides on it.
+/// The hello program, embedded here rather than read from the
+/// platform's `/rom`.
+///
+/// Taking it from `/rom` would be one copy instead of two, and it was
+/// tried: reaching into `thyra_platform` from the suite pulls that
+/// crate's statics into an image built without the shell, and the
+/// LPCXpresso55S69's suite image then overflowed its RAM by 34 KiB.
+/// The suite is the thing that has to build on the tightest board, so
+/// it keeps its own copy and stays standalone.
 static HELLO_APP: &[u8] = include_bytes!(env!("THYRA_TAPP"));
 
 fn loader_tests() {

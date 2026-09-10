@@ -401,6 +401,28 @@ fn elf_path(p: &Platform, release: bool) -> String {
 
 /// Build one loadable app for this target and convert it to a TAP2 image;
 /// returns the absolute path for the kernel image to embed.
+/// Every program an image carries under `/rom`, as (crate, name).
+///
+/// Adding one is adding a line here and a directory under `apps/`:
+/// the platform's build script reads whatever ends up in the staging
+/// directory, so nothing else has to learn the name.
+const ROM_APPS: [(&str, &str); 3] = [("hello-app", "hello"), ("top-app", "top"), ("echo-app", "echo")];
+
+/// Build every [`ROM_APPS`] entry into one directory and return it.
+/// The image's build script turns that directory into `/rom`.
+fn build_tapps(p: &Platform, release: bool) -> PathBuf {
+    let dir = PathBuf::from(format!("target/tapps-{}", p.arch));
+    // Cleared first: a program removed from the list should leave the
+    // image, not linger because its file is still on disk.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tapp staging dir");
+    for (package, stem) in ROM_APPS {
+        let blob = build_tapp(p, release, package, stem);
+        std::fs::copy(&blob, dir.join(stem)).expect("stage tapp");
+    }
+    std::fs::canonicalize(&dir).expect("canonicalize tapp dir")
+}
+
 fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf {
     let _ = release;
     let mut c = Command::new("cargo");
@@ -429,8 +451,13 @@ fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf
 }
 
 fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool) {
-    let tapp_path = build_tapp(p, release, "hello-app", "hello");
-    let top_path = build_tapp(p, release, "top-app", "top");
+    let tapp_dir = build_tapps(p, release);
+    // The suite embeds one app of its own to exercise the loader. It
+    // deliberately does not reach into the platform for it: that would
+    // pull the platform's statics into an image built without the
+    // shell, and the tightest board's suite image has no room for
+    // them.
+    let hello_tapp = tapp_dir.join("hello");
     let mut packages = vec![p.package];
     if matches!(p.run, Run::DiscoFlash) {
         packages.push("stm32h745-m4"); // both AMP images stay in lockstep
@@ -443,8 +470,8 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     // it through the SRC at runtime.
     let m4_image = if p.arch == "pico" {
         let mut c = Command::new("cargo");
-        c.env("THYRA_TAPP", &tapp_path);
-        c.env("THYRA_TAPP_TOP", &top_path);
+        c.env("THYRA_TAPP_DIR", &tapp_dir);
+        c.env("THYRA_TAPP", &hello_tapp);
         c.args(["build", "-p", "imx7d-m4", "--target", "thumbv7em-none-eabi", "-F", p.board]);
         if let Some(e) = example {
             c.args(["--no-default-features", "-F", "examples"]);
@@ -465,8 +492,8 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     let peer_pkg = if let Run::Probe { peer: Some((np, ..)), .. } = p.run { Some(np) } else { None };
     for package in packages {
         let mut c = Command::new("cargo");
-        c.env("THYRA_TAPP", &tapp_path);
-        c.env("THYRA_TAPP_TOP", &top_path);
+        c.env("THYRA_TAPP_DIR", &tapp_dir);
+        c.env("THYRA_TAPP", &hello_tapp);
         if let Some(m4) = &m4_image {
             c.env("THYRA_M4_IMAGE", m4);
         }

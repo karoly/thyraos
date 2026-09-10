@@ -25,6 +25,7 @@ members = [
     # images and applications
     "projects/examples/thyraos",
     "projects/examples/boards/pico",
+    "apps/echo",
     "apps/hello",
     "apps/shell",
     "apps/top",
