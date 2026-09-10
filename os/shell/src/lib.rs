@@ -13,8 +13,9 @@
 //! });
 //! ```
 //!
-//! Builtins: help, echo, uptime, ps, stacks, lscore, lsmem, kill,
-//! heartbeat, reboot and exit. A command exists exactly when its crate
+//! Builtins: help, uptime, ps, stacks, lscore, lsmem, kill, heartbeat,
+//! reboot and exit. `echo` was one and is now a program: see
+//! `apps/echo`, and ADR 0001 for why that direction. A command exists exactly when its crate
 //! is linked, so the registry is the authority on those; a word can
 //! also name a program on the search path, which the registry cannot
 //! see. `help` asks both, and so does completing a first word.
@@ -30,27 +31,83 @@ use thyra_kernel::{console, kprint, kprintln, sched, timer};
 
 // ---- builtins --------------------------------------------------------------
 
+/// A program's name and where it came from, copied so the listing can
+/// be sorted before it is printed: the names arrive from a volume
+/// iteration and do not outlive it.
+#[derive(Clone, Copy)]
+struct Prog {
+    name: [u8; 20],
+    name_len: usize,
+    from: [u8; 10],
+    from_len: usize,
+}
+
+impl Prog {
+    const fn new() -> Self {
+        Prog { name: [0; 20], name_len: 0, from: [0; 10], from_len: 0 }
+    }
+
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
+    }
+
+    fn from(&self) -> &str {
+        core::str::from_utf8(&self.from[..self.from_len]).unwrap_or("?")
+    }
+}
+
+fn fill(dst: &mut [u8], len: &mut usize, src: &str) {
+    *len = src.len().min(dst.len());
+    dst[..*len].copy_from_slice(&src.as_bytes()[..*len]);
+}
+
 command!("help", "list commands and programs", |_| {
+    // Alphabetical, because this is a list people read to find a name
+    // they half remember. The registry's own order is the linker's,
+    // which is to say the order crates happened to be linked in, and
+    // that is not an order anyone can search by eye.
+    const MAX: usize = 96;
+    let reg = registry();
     kprintln!("commands:");
-    for c in registry() {
+    let mut sorted: [Option<&'static thyra_cmd::Command>; MAX] = [None; MAX];
+    let n = reg.len().min(MAX);
+    for (slot, c) in sorted.iter_mut().zip(reg.iter()) {
+        *slot = Some(c);
+    }
+    sorted[..n].sort_unstable_by_key(|c| c.map(|c| c.name).unwrap_or(""));
+    for c in sorted[..n].iter().flatten() {
         kprintln!("  {:<10} {}", c.name, c.help);
     }
+    // A registry larger than the buffer is a diagnostic, not a reason
+    // to print nothing: the rest follow in the order they were linked.
+    for c in reg.iter().skip(MAX) {
+        kprintln!("  {:<10} {}", c.name, c.help);
+    }
+
     // Programs are the other half of what a word can mean, and a
     // listing that shows only half of it is worse than no listing:
     // it reads as "that is everything" when it is not.
     if let Some(list) = PROGRAMS.get() {
-        let mut headed = false;
+        const PROGS: usize = 32;
+        let mut progs = [Prog::new(); PROGS];
+        let mut count = 0usize;
         list(&mut |name, from| {
-            if !headed {
-                kprintln!("programs:");
-                headed = true;
+            if count < PROGS {
+                let p = &mut progs[count];
+                fill(&mut p.name, &mut p.name_len, name);
+                fill(&mut p.from, &mut p.from_len, from);
+                count += 1;
             }
-            kprintln!("  {:<10} {from}", name);
         });
+        if count > 0 {
+            progs[..count].sort_unstable_by(|a, b| a.name().cmp(b.name()));
+            kprintln!("programs:");
+            for p in &progs[..count] {
+                kprintln!("  {:<10} {}", p.name(), p.from());
+            }
+        }
     }
 });
-
-command!("echo", "print arguments", |args| kprintln!("{args}"));
 
 command!("uptime", "time since boot", |_| {
     let t = timer::ticks();
