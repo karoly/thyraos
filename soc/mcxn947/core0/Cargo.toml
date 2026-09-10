@@ -18,7 +18,7 @@ board-current = { path = "../../../bsp/current" }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-hal = { path = "../../../os/hal" }
 thyra-arch-armv7em = { path = "../../../os/arch/armv7em", features = ["v8m"] }
-thyra-platform = { path = "../../../os/platform", features = ["eth-mcxn"] }
+thyra-platform = { path = "../../../os/platform", features = ["eth-mcxn", "root-mount"] }
 
 [build-dependencies]
 thyra-dtc = { path = "../../../tools/dtc" }

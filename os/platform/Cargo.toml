@@ -37,6 +37,14 @@ eth-mcxn = ["dep:thyra-net", "dep:thyra-drivers", "dep:board-current"]
 # link comes up rather than when the image is built.
 eth-imx7 = ["dep:thyra-net", "dep:thyra-drivers", "dep:board-current"]
 
+# This image may mount a filesystem at `/`. Per image and not per
+# board: on a dual-core part the second image never mounts anything and
+# should not carry the code or the boot-time work for it. The board's
+# tree says which device is the root; this says whether this image
+# looks. A root occupies one of the existing mount slots rather than
+# adding one (see mounts::SLOTS for the measurements).
+root-mount = []
+
 # The IP stack over a BCM43xx WiFi module the image attaches at boot.
 wifi-bcm43xx = ["dep:thyra-net", "dep:thyra-drivers"]
 

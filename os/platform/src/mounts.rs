@@ -186,7 +186,24 @@ impl Vol {
     }
 }
 
-const SLOTS: usize = 2;
+/// Mount slots, and a root takes one of them rather than getting its
+/// own.
+///
+/// The plan for this said three where an image can hold a root, on the
+/// reasoning that a root should not cost a board its two removable
+/// volumes. Measured, that does not hold up twice over. A slot costs
+/// 4,264 bytes of static RAM on the FRDM-MCXN947 (4,096 of littlefs
+/// cache in `.bss`, 168 in `.data`), and adding a third overflowed the
+/// suite image's RAM by 776 bytes, so the board would have lost its
+/// own verification to buy it. And this board has exactly one storage
+/// device, so the third slot would have held nothing: root in one,
+/// one spare, and nothing left to put in it.
+///
+/// So the count stays two and `root-mount` says what the image may do,
+/// not how much it may keep. A board that genuinely carries a root and
+/// two removable volumes can raise this, with the RAM measured to back
+/// it.
+pub const SLOTS: usize = 2;
 const NAME_MAX: usize = 12;
 
 /// The table name of the volume mounted at `/`.
@@ -255,12 +272,19 @@ pub struct Mounts {
     slots: [Option<Entry>; SLOTS],
 }
 
-static MOUNTS: Mutex<Mounts> = Mutex::new(Mounts { slots: [None, None] });
+impl Mounts {
+    /// How many volumes this image can hold at once.
+    pub const fn capacity() -> usize {
+        SLOTS
+    }
+}
+
+static MOUNTS: Mutex<Mounts> = Mutex::new(Mounts { slots: [const { None }; SLOTS] });
 
 /// The littlefs buffers, one set per slot: a mount in slot `i` uses
 /// `LFS_BUFFERS[i]`, and the formatter, which runs with nothing
 /// mounted, uses the first.
-static LFS_BUFFERS: [thyra_lfs::Buffers; SLOTS] = [thyra_lfs::Buffers::new(), thyra_lfs::Buffers::new()];
+static LFS_BUFFERS: [thyra_lfs::Buffers; SLOTS] = [const { thyra_lfs::Buffers::new() }; SLOTS];
 
 /// Buffers for a littlefs format: the set belonging to a slot nothing
 /// is mounted in.
@@ -435,7 +459,7 @@ impl Mounts {
     /// Drop every mount (a formatter calls this: a stale mount would
     /// read the old world).
     pub fn unmount_all(&mut self) {
-        self.slots = [None, None];
+        self.slots = [const { None }; SLOTS];
     }
 
     /// Where `dev` is mounted, and since which tick, if it is.

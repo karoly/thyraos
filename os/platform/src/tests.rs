@@ -2,7 +2,7 @@
 //! devices, formatted through the same `RegistryDisk` the boards use.
 
 use crate::mounts::At;
-use crate::mounts::{mounts, MountError, RegistryFlash, Vol};
+use crate::mounts::{mounts, MountError, Mounts, RegistryFlash, Vol};
 use crate::RegistryDisk;
 use core::cell::UnsafeCell;
 use std::sync::{Mutex, MutexGuard, Once};
@@ -199,7 +199,18 @@ fn mount_refuses_what_it_cannot_take() {
     m.mount(&DEV0, At::Mnt).expect("first");
     assert!(matches!(m.mount(&DEV0, At::Mnt), Err(MountError::AlreadyMounted)));
     m.mount(&DEV1, At::Mnt).expect("second");
-    assert!(matches!(m.mount(&DEV2, At::Mnt), Err(MountError::TableFull)), "two slots, both taken");
+    // The ceiling is asked for rather than assumed, so raising it for
+    // a board that needs it does not silently make this test vacuous.
+    for (i, d) in [&FLASH0].into_iter().enumerate() {
+        if 2 + i < Mounts::capacity() {
+            m.mount(d, At::Mnt).expect("filling to the ceiling");
+        }
+    }
+    assert!(
+        matches!(m.mount(&DEV2, At::Mnt), Err(MountError::TableFull)),
+        "{} slots, all taken",
+        Mounts::capacity()
+    );
     m.unmount("ram1");
     assert!(matches!(m.mount(&DEV2, At::Mnt), Err(MountError::Fs(_))), "a device that never answers");
 }
@@ -259,10 +270,10 @@ fn a_root_volume_answers_for_paths_outside_the_reserved_names() {
     assert_eq!(inner, "development/notes");
 
     // Writing through the root volume works, and reads back.
-    mounts().with("/etc", |v, i| v.mkdir(i)).unwrap().unwrap();
-    mounts().with("/etc/hosts", |v, i| v.write_all(i, b"127.0.0.1")).unwrap().unwrap();
+    mounts().with("/rootdir", |v, i| v.mkdir(i)).unwrap().unwrap();
+    mounts().with("/rootdir/hosts", |v, i| v.write_all(i, b"127.0.0.1")).unwrap().unwrap();
     let back = mounts()
-        .with("/etc/hosts", |v, i| {
+        .with("/rootdir/hosts", |v, i| {
             let mut got = std::vec::Vec::new();
             v.read_with(i, |c| {
                 got.extend_from_slice(c);
@@ -281,14 +292,17 @@ fn a_root_volume_answers_for_paths_outside_the_reserved_names() {
 fn the_root_listing_and_completion_show_the_reserved_names_over_the_volume() {
     let _h = harness();
     mounts().mount(&DEV0, At::Root).expect("mount at root");
-    mounts().with("/etc", |v, i| v.mkdir(i)).unwrap().unwrap();
-    mounts().with("/hosts", |v, i| v.write_all(i, b"x")).unwrap().unwrap();
+    // Names of this test's own, because the disk under DEV0 is a
+    // static that outlives any one test: two tests writing the same
+    // path is an ordering bug waiting for a busy machine.
+    mounts().with("/lsdir", |v, i| v.mkdir(i)).unwrap().unwrap();
+    mounts().with("/lsfile", |v, i| v.write_all(i, b"x")).unwrap().unwrap();
 
     // `/` is a directory, and so is a directory on the root volume.
     assert_eq!(crate::check_dir("/"), Ok(()));
-    assert_eq!(crate::check_dir("/etc"), Ok(()));
+    assert_eq!(crate::check_dir("/lsdir"), Ok(()));
     assert_eq!(crate::check_dir("/nope"), Err("no such directory"));
-    assert_eq!(crate::check_dir("/hosts"), Err("not a directory"));
+    assert_eq!(crate::check_dir("/lsfile"), Err("not a directory"));
     // The reserved names stay what they are.
     for p in ["/dev", "/sys", "/mnt", "/rom"] {
         assert_eq!(crate::check_dir(p), Ok(()), "{p}");
@@ -296,7 +310,7 @@ fn the_root_listing_and_completion_show_the_reserved_names_over_the_volume() {
 
     let mut got = std::vec::Vec::new();
     crate::complete_path("ls", "/", &mut |c| got.push(std::string::String::from(c)));
-    for want in ["/dev/", "/sys/", "/mnt/", "/rom/", "/etc/", "/hosts"] {
+    for want in ["/dev/", "/sys/", "/mnt/", "/rom/", "/lsdir/", "/lsfile"] {
         assert!(got.iter().any(|g| g == want), "completing / should offer {want}, got {got:?}");
     }
 }
