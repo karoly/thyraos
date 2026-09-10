@@ -14,8 +14,10 @@
 //! ```
 //!
 //! Builtins: help, echo, uptime, ps, stacks, lscore, lsmem, kill,
-//! heartbeat, reboot and exit. `help` is the authority for a given
-//! build, since a command exists exactly when its crate is linked.
+//! heartbeat, reboot and exit. A command exists exactly when its crate
+//! is linked, so the registry is the authority on those; a word can
+//! also name a program on the search path, which the registry cannot
+//! see. `help` asks both, and so does completing a first word.
 
 use thyra_cmd::{command, registry};
 use thyra_kernel::hook::AtomicHook;
@@ -28,10 +30,23 @@ use thyra_kernel::{console, kprint, kprintln, sched, timer};
 
 // ---- builtins --------------------------------------------------------------
 
-command!("help", "list commands", |_| {
+command!("help", "list commands and programs", |_| {
     kprintln!("commands:");
     for c in registry() {
         kprintln!("  {:<10} {}", c.name, c.help);
+    }
+    // Programs are the other half of what a word can mean, and a
+    // listing that shows only half of it is worse than no listing:
+    // it reads as "that is everything" when it is not.
+    if let Some(list) = PROGRAMS.get() {
+        let mut headed = false;
+        list(&mut |name, from| {
+            if !headed {
+                kprintln!("programs:");
+                headed = true;
+            }
+            kprintln!("  {:<10} {from}", name);
+        });
     }
 });
 
@@ -533,6 +548,17 @@ fn candidates(line: &str, word_start: usize, f: &mut dyn FnMut(&str)) {
                 f(c.name);
             }
         }
+        // Programs complete like commands, because they are typed
+        // like commands. Without this a command that moved to `/bin`
+        // would still run and simply stop being discoverable, which
+        // is the worse half of both worlds.
+        if let Some(list) = PROGRAMS.get() {
+            list(&mut |name, _| {
+                if name.starts_with(word) {
+                    f(name);
+                }
+            });
+        }
         // A first word with a '/' is a program path (the exec
         // fallback runs those), so paths complete there too.
         if word.contains('/') {
@@ -924,6 +950,20 @@ static BOOT: AtomicHook<fn()> = AtomicHook::new();
 /// bring-up, so it is in place before this one wakes.
 pub fn set_boot_hook(f: fn()) {
     BOOT.set(f);
+}
+
+/// Lists the programs a bare word could name, as `(name, where)`.
+///
+/// A hook because the search path is the platform's: this crate knows
+/// what is linked into it and nothing about what is on a volume.
+pub type ProgramLister = fn(&mut dyn FnMut(&str, &str));
+
+static PROGRAMS: AtomicHook<ProgramLister> = AtomicHook::new();
+
+/// Publish how to enumerate programs, for `help` and for completing a
+/// first word.
+pub fn set_program_lister(f: ProgramLister) {
+    PROGRAMS.set(f);
 }
 
 fn shell_main(_: usize) {

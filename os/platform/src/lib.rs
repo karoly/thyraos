@@ -614,6 +614,36 @@ fn join<'a>(parts: &[&str], out: &'a mut [u8; PATH_MAX]) -> Option<&'a str> {
     core::str::from_utf8(&out[..n]).ok()
 }
 
+/// Every program a bare word could name, `/bin` first because it wins.
+///
+/// A name in `/bin` shadows the image's program of the same name, so
+/// the image's is not listed: what `help` shows and what would run
+/// have to be the same thing, or the listing is a trap.
+fn list_programs(emit: &mut dyn FnMut(&str, &str)) {
+    let readable = with_volume(BIN, |vol, inner| {
+        vol.list(inner, |e| {
+            if !e.is_dir {
+                emit(e.name(), BIN);
+            }
+        })
+    });
+    for (name, _) in ROM_FILES {
+        let mut buf = [0u8; PATH_MAX];
+        let shadowed = bin_path(name, &mut buf).is_some_and(is_file);
+        if !shadowed {
+            emit(name, "/rom");
+        }
+    }
+    // `/bin` missing is ordinary on a board with no storage, and a
+    // symptom on a board that should have some. Only the second is
+    // worth a word.
+    #[cfg(feature = "root-mount")]
+    if board_current::ROOT_NODE.is_some() && matches!(readable, Err(_) | Ok(Err(_))) {
+        kprintln!("  ({BIN} could not be read: is the root mounted?)");
+    }
+    let _ = readable;
+}
+
 /// Whether `path` names a readable file on a mounted volume.
 ///
 /// The read stops at the first chunk: this asks whether a program is
@@ -1084,6 +1114,9 @@ fn tabcomp(_: usize) {
     // live on it, including a board's own commands, which cannot see
     // this crate.
     thyra_kernel::dev::set_storage_lookup(mounts::storage_lookup);
+    // What `help` lists and what a first-word Tab offers: the search
+    // path is this crate's, so the shell asks rather than assuming.
+    thyra_shell::set_program_lister(list_programs);
     // Install this image's filesystem behind the application ABI, so a
     // loaded app can open/read/write files (ADR 0002).
     crate::fsabi::install();
