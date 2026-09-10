@@ -42,7 +42,17 @@ use crate::waitset::WaitSet;
 /// [`READY_MASK`] rather than the table. It still costs the static
 /// footprint of one `Tcb` per slot, and the mask is a `usize`, so
 /// going past 64 slots needs a wider representation.
-pub const MAX_THREADS: usize = 16;
+/// Thread-control blocks, and so the most threads that can exist at
+/// once on one core.
+///
+/// Twenty-four, not the sixteen it began with. Sixteen was chosen when
+/// an image was a kernel and an example; one that also carries the file
+/// and device userland, the cross-core plane and a loaded program uses
+/// most of them before an application spawns anything. MEASURED on the
+/// QEMU aarch64 image with the platform linked: three slots free of
+/// sixteen, which the suite's own exhaustion test noticed. A TCB is 60
+/// bytes, so the eight extra cost 480.
+pub const MAX_THREADS: usize = 24;
 const IDLE: usize = 0;
 pub const IDLE_PRIO: u8 = u8::MAX;
 
