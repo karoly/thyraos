@@ -243,16 +243,15 @@ struct LsEntry<'a> {
     size: Option<u64>,
     since: Option<u32>,
     name: &'a str,
-    dir: bool,
     tail: &'a str,
 }
 
 impl<'a> LsEntry<'a> {
     fn dir(name: &'a str) -> Self {
-        LsEntry { kind: 'd', mode: "rwx", owner: None, size: None, since: None, name, dir: true, tail: "" }
+        LsEntry { kind: 'd', mode: "rwx", owner: None, size: None, since: None, name, tail: "" }
     }
     fn file(name: &'a str, mode: &'a str) -> Self {
-        LsEntry { kind: '-', mode, owner: None, size: None, since: None, name, dir: false, tail: "" }
+        LsEntry { kind: '-', mode, owner: None, size: None, since: None, name, tail: "" }
     }
 }
 
@@ -299,16 +298,21 @@ fn ls_line(e: LsEntry) {
         }
     }
     // With a tail the name is a column too, so the tails line up.
+    //
+    // No trailing slash on a directory: the `d` in the mode column has
+    // already said so, and a name printed with something that is not
+    // part of it is a name you cannot copy back to the prompt. Tab
+    // completion still appends one, where it saves typing a separator
+    // rather than decorating a listing.
     if e.tail.is_empty() {
         kprintln!(
-            "  {}{} {:<12} {} {} {}{}",
+            "  {}{} {:<12} {} {} {}",
             e.kind,
             e.mode,
             e.owner.as_ref().map(Holder::as_str).unwrap_or("-"),
             Size(e.size),
             Stamp(e.since),
             e.name,
-            if e.dir { "/" } else { "" }
         );
     } else {
         kprintln!(
@@ -573,7 +577,7 @@ fn rom_file(path: &str) -> Option<&'static [u8]> {
 /// disk ARE commands. Foreground by default (the app owns the console
 /// until it exits); a trailing `&` backgrounds it. Paths resolve
 /// against the working directory, so `cd /mnt/emmc0` then `top` works.
-/// Where a bare word is looked for after the working directory.
+/// Where a bare word is looked for.
 ///
 /// Two places, in this order, and the order is the whole design:
 /// `/bin` is what a board was given, `/rom` is what its image was
@@ -585,6 +589,15 @@ fn rom_file(path: &str) -> Option<&'static [u8]> {
 /// the same bytes in two places, and the expensive one is the image:
 /// internal flash is a megabyte a core, while the volume `/bin` lives
 /// on is eight.
+///
+/// The working directory is NOT on it, and that was learned the hard
+/// way. It used to be searched first, on the reasoning that a program
+/// you just built beside you should win. What happened instead: a
+/// months-old copy of `hello` left at the root of a volume shadowed
+/// both the installed one and the image's, and typing `hello` there
+/// ran the stale binary with no indication that it had. This is why
+/// Unix keeps `.` off the path. A file beside you runs as `./name`,
+/// where saying so is the point.
 const BIN: &str = "/bin";
 
 /// `/rom/<word>`, written into `out`. `None` if it would not fit.
@@ -678,12 +691,11 @@ fn exec_fallback(line: &str) -> bool {
             ld.feed(data).map_err(FeedError::Load)
         });
     }
-    // A bare word is looked for beside the user first, then on the
-    // path, so a program in the current directory still wins and
-    // nothing that used to run stops running. An explicit path is
-    // itself and is not searched for.
+    // A bare word is looked for on the path, and nowhere else. An
+    // explicit path, which is anything containing a '/', is itself and
+    // is not searched for: `./name` runs the file beside you.
     let mut binbuf = [0u8; PATH_MAX];
-    let path = if explicit || is_file(path) {
+    let path = if explicit {
         path
     } else if let Some(p) = bin_path(word, &mut binbuf).filter(|p| is_file(p)) {
         p
@@ -1026,7 +1038,7 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
         }
         "/dev" => thyra_kernel::dev::for_each(|d| push(d.name, false)),
         "/mnt" => {
-            for name in mounts().names() {
+            for name in mounts().names().filter(|n| *n != mounts::ROOT) {
                 push(name, true);
             }
         }
@@ -1236,7 +1248,12 @@ thyra_cmd::command!("install", "install: copy the image's built-in programs into
         Ok(Err(thyra_fs::FsError::Unsupported("already exists"))) | Ok(Ok(())) => {}
         Ok(Err(e)) => return kprintln!("install: {BIN}: {}", copy_err(e)),
     }
-    let (mut done, mut failed) = (0u32, 0u32);
+    // Repeatable on purpose, and this is what makes it useful rather
+    // than a one-time step: it is how a stale `/bin` is refreshed
+    // after the image is rebuilt. It says which programs it replaced
+    // so that "several times" is a fact on the screen and not a
+    // question.
+    let (mut added, mut replaced, mut failed) = (0u32, 0u32, 0u32);
     for (name, data) in ROM_FILES {
         let mut buf = [0u8; PATH_MAX];
         let Some(path) = bin_path(name, &mut buf) else {
@@ -1244,8 +1261,10 @@ thyra_cmd::command!("install", "install: copy the image's built-in programs into
             failed += 1;
             continue;
         };
+        let existed = is_file(path);
         match with_volume(path, |vol, inner| vol.write_all(inner, data)) {
-            Ok(Ok(_)) => done += 1,
+            Ok(Ok(_)) if existed => replaced += 1,
+            Ok(Ok(_)) => added += 1,
             Ok(Err(e)) => {
                 kprintln!("install: {name}: {}", copy_err(e));
                 failed += 1;
@@ -1257,7 +1276,7 @@ thyra_cmd::command!("install", "install: copy the image's built-in programs into
         }
     }
     kprintln!(
-        "installed {done} program(s) into {BIN}{}",
+        "{BIN}: {added} added, {replaced} replaced{}",
         if failed > 0 { ", some failed" } else { "" }
     );
 });
@@ -1757,7 +1776,7 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
                 };
                 let len = w.len;
                 let tail = core::str::from_utf8(&tail[..len]).unwrap_or("?");
-                ls_line(LsEntry { kind, mode, owner: holder_name(d), size, since, name: d.name, dir: false, tail });
+                ls_line(LsEntry { kind, mode, owner: holder_name(d), size, since, name: d.name, tail });
             }
             if n == 0 {
                 kprintln!("  (no devices registered on this core)");
@@ -1766,7 +1785,10 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
         "/mnt" => {
             let mut n = 0;
             ls_header("");
-            for name in mounts().names() {
+            // The root volume is mounted at `/`, so it is not here.
+            // Listing it under `/mnt` would name a directory that does
+            // not exist, and `cd` into it would fail.
+            for name in mounts().names().filter(|n| *n != mounts::ROOT) {
                 ls_line(LsEntry::dir(name));
                 n += 1;
             }
