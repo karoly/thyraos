@@ -184,6 +184,38 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
         regions.join(", ")
     ));
 
+    // Which device holds the filesystem mounted at `/`, when the board
+    // says one does. A node path rather than a device name: the
+    // registry entry already carries the node it bound, names are only
+    // twelve bytes wide, and a device renamed later should not silently
+    // stop being the root.
+    //
+    // `thyra,export` cannot carry this. It is one string per node, the
+    // storage nodes already spend it, and it generates a register base
+    // rather than anything the mount table could match on.
+    //
+    // Emitted on every board, `None` where the tree says nothing, so
+    // that the images which read it compile everywhere.
+    let roots: Vec<&str> = root
+        .children
+        .iter()
+        .filter(|n| n.flag("thyra,root"))
+        .map(|n| n.name.as_str())
+        .collect();
+    if roots.len() > 1 {
+        return Err(err(format!(
+            "more than one node carries thyra,root ({}); a board has one root",
+            roots.join(", ")
+        )));
+    }
+    out.push_str(&format!(
+        "\n/// The node whose device carries the filesystem mounted at `/`,\n/// when this board declares one.\npub const ROOT_NODE: Option<&str> = {};\n",
+        match roots.first() {
+            Some(n) => format!("Some(\"/{n}\")"),
+            None => "None".to_string(),
+        }
+    ));
+
     // Everything the board contributes to the registry: its own
     // `devices.rs`, then the tree's LEDs and buttons. The chip image
     // calls this once, after registering the chip's own devices.

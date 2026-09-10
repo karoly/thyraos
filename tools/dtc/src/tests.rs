@@ -83,6 +83,34 @@ fn generates_expected_consts() {
     }
 }
 
+/// A board names its root by node, or names none, and never two.
+#[test]
+fn a_board_declares_at_most_one_root_node() {
+    // Absent is the common case: nine of the eleven boards say nothing,
+    // and the const still has to exist for the images that read it.
+    let root = parse(MINI).unwrap();
+    let code = codegen::board_consts(&root).unwrap();
+    assert!(
+        code.contains("pub const ROOT_NODE: Option<&str> = None;"),
+        "a tree with no root must still emit the const:\n{code}"
+    );
+
+    let dts = "/ { flash@400c8000 { thyra,root; }; };";
+    let root = parse(dts).unwrap();
+    let code = codegen::board_consts(&root).unwrap();
+    assert!(
+        code.contains("pub const ROOT_NODE: Option<&str> = Some(\"/flash@400c8000\");"),
+        "the node path is what the registry matches on:\n{code}"
+    );
+
+    // Two is a board that cannot say where it boots from.
+    let dts = "/ { flash@1 { thyra,root; }; sd@2 { thyra,root; }; };";
+    let root = parse(dts).unwrap();
+    let e = codegen::board_consts(&root).expect_err("two roots must be refused");
+    let msg = format!("{e:?}");
+    assert!(msg.contains("flash@1") && msg.contains("sd@2"), "the refusal names both: {msg}");
+}
+
 #[test]
 fn pin_syntax_errors() {
     for bad in ["QA1", "P9", "PA99", "PA8.x", "pa8"] {

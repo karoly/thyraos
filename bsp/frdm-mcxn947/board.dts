@@ -43,6 +43,11 @@
      * not use). 8 MiB, 256-byte pages, 4 KiB sectors. */
     flash@400c8000 {
         label = "W25Q64 8 MiB QSPI flash";
+        /* The board's root: the part the filesystem at `/` lives on.
+         * The external flash rather than the chip's own, because a
+         * write to internal flash stalls the whole array and the core
+         * fetching from it. */
+        thyra,root;
         pins = "P3.0.8", "P3.7.8", "P3.6.8", "P3.8.8", "P3.9.8", "P3.10.8", "P3.11.8";
         thyra,export = "QSPI";
         thyra,pin-exports = "QSPI_SS0", "QSPI_SCLK", "QSPI_DQS", "QSPI_D0", "QSPI_D1", "QSPI_D2", "QSPI_D3";
