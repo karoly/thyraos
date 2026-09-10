@@ -910,9 +910,28 @@ pub fn serve(prompt: &str, read: fn() -> u8, try_read: fn() -> Option<u8>) -> ! 
     }
 }
 
+/// Work an image wants done before the first prompt, on this task's
+/// stack.
+///
+/// It exists because of the stack, not the timing. Mounting a
+/// filesystem runs the same deep generic code the note below this
+/// function describes, and a task of its own would need thousands of
+/// bytes that the tightest images do not have spare. This one already
+/// has them, and is idle until someone types.
+static BOOT: AtomicHook<fn()> = AtomicHook::new();
+
+/// Register that work. Installed from a higher-priority task at
+/// bring-up, so it is in place before this one wakes.
+pub fn set_boot_hook(f: fn()) {
+    BOOT.set(f);
+}
+
 fn shell_main(_: usize) {
     // Small grace so AMP peers' boot lines land above the first prompt.
     sched::sleep_ms(300);
+    if let Some(f) = BOOT.get() {
+        f();
+    }
     kprintln!("ThyraOS shell, type 'help'");
     serve("thyra> ", console::stdin_read, console::stdin_try_read);
 }

@@ -600,17 +600,15 @@ fn exec_fallback(line: &str) -> bool {
             ld.feed(data).map_err(FeedError::Load)
         });
     }
+    // On a volume, or nowhere. This subsumes the check that used to
+    // ask whether the working directory looked like `/mnt/...`: a bare
+    // word resolves through the cwd, so if the result is on a volume
+    // then the cwd was too, and if the cwd is stale or is `/dev` the
+    // resolved path is not on a volume and never reaches a loader.
+    // The old spelling also refused a program sitting on the root
+    // volume, which is where programs are going to live.
     if mounts::split(path).is_none() {
         return false;
-    }
-    if !explicit {
-        // The word resolved through the cwd; only run it if the cwd
-        // actually is a volume directory (i.e. the file sits beside
-        // the user, not somewhere a stale cwd points).
-        let cwd_ok = CWD.lock().as_str().starts_with("/mnt/");
-        if !cwd_ok {
-            return false;
-        }
     }
     let name = name_full.split('.').next().unwrap_or(name_full);
     run_image(word, name, explicit, background, |ld| {
@@ -950,6 +948,45 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Mount the board's root filesystem, once, before the first prompt is
+/// likely to be typed into.
+///
+/// A task rather than part of boot: littlefs's mount walks the whole
+/// tree to rebuild its free-block map, and a board should reach a
+/// prompt whether or not its flash answers. If this fails the shell is
+/// still there, `/` is still the four reserved names, and the reason
+/// is on the console rather than in a hang.
+///
+/// From here on the root device is one nothing may quietly destroy:
+/// `mkfs` and a board's own bench commands ask the mount table before
+/// they erase, which until now was a guard over a mount nobody had
+/// made.
+#[cfg(feature = "root-mount")]
+fn mount_root() {
+    use board_current as board;
+    // A board that declares no root simply has none: `/` is the four
+    // reserved names, which is what every board had before this.
+    let Some(node) = board::ROOT_NODE else { return };
+    let Some(dev) = thyra_kernel::dev::by_node(node) else {
+        // The tree named a node and no driver bound it. Worth saying:
+        // it means the board's own registration is missing or failed,
+        // not that the flash is empty.
+        return kprintln!("root: the tree names {node}, but no device registered it");
+    };
+    let mut table = mounts();
+    match table.mount(dev, mounts::At::Root) {
+        Ok(vol) => {
+            let kind = vol.kind().as_str();
+            let cluster = fmt_size(vol.cluster_bytes() as u64);
+            kprintln!("root: {} mounted at / ({kind}, {cluster} clusters)", dev.name);
+        }
+        Err(mounts::MountError::Fs(thyra_fs::FsError::NoFilesystem)) => {
+            kprintln!("root: {} has no filesystem (`mkfs {} yes`, then reboot)", dev.name, dev.name)
+        }
+        Err(e) => kprintln!("root: {} would not mount ({e:?}); / has no volume", dev.name),
+    }
+}
+
 /// Install the completer on whichever core this image runs, so the
 /// M4's remote shell completes too.
 #[task(name = "tabcomp", prio = 1, stack = 2048, on = cores(0, 1))]
@@ -963,6 +1000,19 @@ fn tabcomp(_: usize) {
     // Install this image's filesystem behind the application ABI, so a
     // loaded app can open/read/write files (ADR 0002).
     crate::fsabi::install();
+    // The board's root, mounted on the shell's stack rather than a
+    // task of its own. A littlefs mount peaks at 7,716 bytes in a
+    // debug build, MEASURED here, which is more than the tightest
+    // image on this board has spare; the shell already carries 24 KiB
+    // for exactly this class of deep generic code and is asleep until
+    // someone types. This task is higher priority than the shell, so
+    // the hook is in place before it wakes.
+    //
+    // An image running the ABI-only shell instead mounts what it wants
+    // itself and has no root; it is a demonstration, not a board's
+    // usual init.
+    #[cfg(feature = "root-mount")]
+    thyra_shell::set_boot_hook(mount_root);
 }
 
 thyra_cmd::command!("mount", "mount [dev]: mount a storage device under /mnt", |args| {
