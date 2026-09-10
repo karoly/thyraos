@@ -216,9 +216,35 @@ static MOUNTS: Mutex<Mounts> = Mutex::new(Mounts { slots: [None, None] });
 /// mounted, uses the first.
 static LFS_BUFFERS: [thyra_lfs::Buffers; SLOTS] = [thyra_lfs::Buffers::new(), thyra_lfs::Buffers::new()];
 
-/// Buffers for a littlefs format; call with nothing mounted.
-pub fn format_buffers() -> &'static thyra_lfs::Buffers {
-    &LFS_BUFFERS[0]
+/// Buffers for a littlefs format: the set belonging to a slot nothing
+/// is mounted in.
+///
+/// A format needs a `Buffers` of its own, and the obvious choice, the
+/// first slot's, is wrong the moment formatting stops unmounting
+/// everything first: a volume mounted in slot 0 is still using them.
+/// `None` means every slot is taken, which is a reason to refuse
+/// rather than to borrow.
+pub fn format_buffers() -> Option<&'static thyra_lfs::Buffers> {
+    let table = mounts();
+    let i = table.slots.iter().position(|s| s.is_none())?;
+    Some(&LFS_BUFFERS[i])
+}
+
+/// Answer [`thyra_kernel::dev::mounted_at`] from this table: the
+/// platform's half of the seam the kernel publishes, installed once at
+/// bring-up so a board's own commands can ask a question whose answer
+/// lives in a crate they cannot see.
+pub fn mount_lookup(dev: &dev::Device, out: &mut [u8; dev::MOUNT_PATH_MAX]) -> Option<usize> {
+    let table = mounts();
+    let (name, _) = table.mount_of(dev)?;
+    let mut n = 0;
+    for part in ["/mnt/", name] {
+        let room = out.len() - n;
+        let take = part.len().min(room);
+        out[n..n + take].copy_from_slice(&part.as_bytes()[..take]);
+        n += take;
+    }
+    Some(n)
 }
 
 /// The table, locked. Do not call anything that locks it again from

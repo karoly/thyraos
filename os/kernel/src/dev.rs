@@ -16,6 +16,7 @@
 
 use thyra_hal::{BlockDevice, BlockError, BusError};
 
+use crate::hook::AtomicHook;
 use crate::sched::{self, ThreadId};
 use crate::sync::Mutex;
 
@@ -333,4 +334,47 @@ pub fn release_thread(id: ThreadId) {
 /// Who holds `dev`, if anyone.
 pub fn owner(dev: &Device) -> Option<Owner> {
     with_owners(|t| t.iter().flatten().find(|h| core::ptr::eq(h.dev, dev)).map(|h| h.owner))
+}
+
+// ---- what has a filesystem on it -------------------------------------------
+//
+// A device can be busy in a second way that has nothing to do with the
+// owner table: something mounted a filesystem on it. That table lives
+// in the platform crate, because it is made of volumes, and the
+// commands that must not run over a live filesystem are spread wider
+// still: `mkfs` is the platform's, but a board's own bench command
+// that erases a sector to time the erase is the board's, and a board
+// crate cannot see the platform (the dependency runs the other way).
+//
+// So the question is asked here, where every one of them can reach:
+// the platform publishes how to answer it, and anything holding a
+// `&Device` can ask before it destroys something.
+
+/// The longest mount path [`mounted_at`] reports.
+pub const MOUNT_PATH_MAX: usize = 24;
+
+/// Fills `out` with where `dev` is mounted and returns how many bytes,
+/// or `None` when nothing has a filesystem on it.
+pub type MountLookup = fn(&Device, &mut [u8; MOUNT_PATH_MAX]) -> Option<usize>;
+
+static MOUNT_LOOKUP: AtomicHook<MountLookup> = AtomicHook::new();
+
+/// Publish how to answer [`mounted_at`]. The platform installs this
+/// once at bring-up; an image without a filesystem installs nothing
+/// and every device reads as unmounted.
+pub fn set_mount_lookup(f: MountLookup) {
+    MOUNT_LOOKUP.set(f);
+}
+
+/// Where `dev` is mounted, if anything has a filesystem on it.
+///
+/// Ask this before erasing, programming or formatting a device: a
+/// command that would have destroyed a live volume can then say which
+/// one, instead of being discovered afterwards.
+///
+/// The lookup takes the mount table's lock, so this must not be called
+/// while already holding it.
+pub fn mounted_at<'a>(dev: &Device, out: &'a mut [u8; MOUNT_PATH_MAX]) -> Option<&'a str> {
+    let n = MOUNT_LOOKUP.get()?(dev, out)?;
+    core::str::from_utf8(out.get(..n)?).ok()
 }

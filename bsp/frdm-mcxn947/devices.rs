@@ -228,6 +228,14 @@ static QSPI_DEVICE: dev::Device = dev::Device {
 static mut QSPI_BUF: [u8; 256] = [0; 256];
 
 thyra_cmd::command!("qspitest", "qspitest: erase, program and read back the flash's last sector", |_| {
+    // This erases a real sector of the real part. That was harmless
+    // while the flash only ever held a volume somebody had mounted by
+    // hand; it stops being harmless the moment a board mounts a root
+    // from it at boot, so ask before destroying.
+    let mut at = [0u8; dev::MOUNT_PATH_MAX];
+    if let Some(path) = dev::mounted_at(&QSPI_DEVICE, &mut at) {
+        return kprintln!("qspitest: flash0 is mounted at {path}. `umount flash0` first");
+    }
     if let Err(e) = qspi_up() {
         return kprintln!("qspitest: controller did not come up ({e:?})");
     }

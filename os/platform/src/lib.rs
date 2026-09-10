@@ -937,6 +937,10 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
 fn tabcomp(_: usize) {
     thyra_shell::set_completer(path_complete);
     thyra_shell::set_command_fallback(exec_fallback);
+    // Let anything holding a `&Device` ask whether a filesystem is
+    // live on it, including a board's own commands, which cannot see
+    // this crate.
+    thyra_kernel::dev::set_mount_lookup(mounts::mount_lookup);
     // Install this image's filesystem behind the application ABI, so a
     // loaded app can open/read/write files (ADR 0002).
     crate::fsabi::install();
@@ -1052,12 +1056,23 @@ thyra_cmd::command!("mkfs", "mkfs <dev> yes [littlefs|fat16|fat32|exfat]: format
         Some(thyra_fs::Kind::LittleFs) => true,
         Some(_) => false,
     };
-    mounts().unmount_all(); // a stale mount would read the old world
+    // Refuse the device that is mounted, rather than unmounting every
+    // device that is. The blunt version was safe while a mount was
+    // always something a human had just asked for; it stops being safe
+    // once a board mounts a root at boot, because formatting an SD card
+    // would take the running system's filesystem down with it.
+    let mut where_buf = [0u8; thyra_kernel::dev::MOUNT_PATH_MAX];
+    if let Some(at) = thyra_kernel::dev::mounted_at(dev, &mut where_buf) {
+        return kprintln!("mkfs {}: mounted at {at}. `umount {}` first", dev.name, dev.name);
+    }
     if littlefs {
         let Some(flash) = dev.flash else {
             return kprintln!("mkfs {}: littlefs needs a flash device (this one has no erase blocks)", dev.name);
         };
-        return match thyra_lfs::mkfs::mkfs(mounts::RegistryFlash(flash), mounts::format_buffers()) {
+        let Some(bufs) = mounts::format_buffers() else {
+            return kprintln!("mkfs {}: every mount slot is in use; `umount` something first", dev.name);
+        };
+        return match thyra_lfs::mkfs::mkfs(mounts::RegistryFlash(flash), bufs) {
             Err(e) => kprintln!("mkfs {}: failed ({e:?})", dev.name),
             Ok(v) => kprintln!(
                 "empty littlefs volume on {} ({} blocks of {}); `mount {}`, then `cp /rom/...` to populate",

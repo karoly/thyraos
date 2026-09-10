@@ -150,7 +150,8 @@ fn harness() -> MutexGuard<'static, ()> {
             dev::register(d);
         }
         let flash: &'static dyn dev::Flash = &NORDEV;
-        thyra_lfs::mkfs::mkfs(RegistryFlash(flash), crate::mounts::format_buffers()).expect("format flash");
+        let bufs = crate::mounts::format_buffers().expect("a free mount slot for the format");
+        thyra_lfs::mkfs::mkfs(RegistryFlash(flash), bufs).expect("format flash");
         for d in [&DISK0, &DISK1] {
             let block: &'static dyn dev::Block = d;
             thyra_fs::mkfs::mkfs(&mut RegistryDisk(block), BLOCKS as u32).expect("format");
