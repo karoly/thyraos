@@ -215,7 +215,7 @@ const NAME_MAX: usize = 12;
 pub const ROOT: &str = "root";
 
 /// The namespace roots a volume can never answer for.
-const RESERVED: [&str; 4] = ["/dev", "/sys", "/mnt", "/rom"];
+const RESERVED: [&str; 3] = ["/dev", "/sys", "/mnt"];
 
 /// Whether `path` is one of the reserved roots, or inside one.
 pub fn reserved(path: &str) -> bool {

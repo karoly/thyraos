@@ -167,6 +167,7 @@ dependencies = [
  "thyra-dtc",
  "thyra-examples",
  "thyra-kernel",
+ "thyra-platform",
 ]
 
 [[package]]
@@ -449,5 +450,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "thyra-api",
+ "thyra-hal",
+ "thyra-lfs",
  "thyra-suite-report",
 ]

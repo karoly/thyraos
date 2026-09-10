@@ -8,4 +8,7 @@ authors.workspace = true
 [dependencies]
 # The app ABI version, stamped into every built app image as its minimum.
 thyra-api = { path = "../../os/api" }
+# Building the romdisk image: the same filesystem the board mounts.
+thyra-lfs = { path = "../../os/fs/lfs" }
+thyra-hal = { path = "../../os/hal" }
 thyra-suite-report = { path = "../suite-report" }

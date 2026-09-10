@@ -13,6 +13,16 @@
         thyra,export = "CONSOLE";
     };
 
+    /* No storage on this machine, so its programs travel with the
+     * image: a read-only littlefs volume the build links in, mounted
+     * at `/` like any other root. */
+    romdisk {
+        compatible = "thyra,romdisk";
+        thyra,export = "ROMDISK";
+        thyra,read-only;
+        thyra,root;
+    };
+
     /* RAM as launched (-m 512M). */
     memory-map {
         m-ram { label = "RAM"; kind = "dram"; reg = <0x40000000 0x20000000>; };

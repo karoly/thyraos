@@ -256,7 +256,7 @@ fn a_root_volume_answers_for_paths_outside_the_reserved_names() {
     // Reserved even with a root mounted: this is the whole point, since
     // a root that could answer for /dev would shadow the listing you
     // reach for when a mount has gone wrong.
-    for p in ["/dev", "/sys", "/mnt", "/rom", "/dev/ram0", "/sys/soc"] {
+    for p in ["/dev", "/sys", "/mnt", "/dev/ram0", "/sys/soc"] {
         assert!(crate::mounts::split(p).is_none(), "{p} must not resolve to a volume");
         assert_eq!(
             mounts().with(p, |_, _| ()).unwrap_err(),
@@ -304,13 +304,13 @@ fn the_root_listing_and_completion_show_the_reserved_names_over_the_volume() {
     assert_eq!(crate::check_dir("/nope"), Err("no such directory"));
     assert_eq!(crate::check_dir("/lsfile"), Err("not a directory"));
     // The reserved names stay what they are.
-    for p in ["/dev", "/sys", "/mnt", "/rom"] {
+    for p in ["/dev", "/sys", "/mnt"] {
         assert_eq!(crate::check_dir(p), Ok(()), "{p}");
     }
 
     let mut got = std::vec::Vec::new();
     crate::complete_path("ls", "/", &mut |c| got.push(std::string::String::from(c)));
-    for want in ["/dev/", "/sys/", "/mnt/", "/rom/", "/lsdir/", "/lsfile"] {
+    for want in ["/dev/", "/sys/", "/mnt/", "/lsdir/", "/lsfile"] {
         assert!(got.iter().any(|g| g == want), "completing / should offer {want}, got {got:?}");
     }
 }

@@ -216,6 +216,22 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
         }
     ));
 
+    // The node of a read-only volume the image carries, when a board
+    // with no storage of its own declares one. Emitted on every board,
+    // `None` where the tree says nothing, like the root above.
+    let romdisk = root
+        .children
+        .iter()
+        .find(|n| n.str_prop("compatible") == Some("thyra,romdisk"))
+        .map(|n| n.name.as_str());
+    out.push_str(&format!(
+        "\n/// The node of the read-only volume this image carries, when\n/// this board declares one.\npub const ROMDISK_NODE: Option<&str> = {};\n",
+        match romdisk {
+            Some(n) => format!("Some(\"/{n}\")"),
+            None => "None".to_string(),
+        }
+    ));
+
     // Everything the board contributes to the registry: its own
     // `devices.rs`, then the tree's LEDs and buttons. The chip image
     // calls this once, after registering the chip's own devices.

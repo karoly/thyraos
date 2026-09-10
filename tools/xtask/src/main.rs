@@ -464,13 +464,23 @@ fn build_tapp(p: &Platform, release: bool, package: &str, stem: &str) -> PathBuf
 }
 
 fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool) {
-    // Built, but not built in: the image carries no programs, and
-    // `cargo xtask apps <board>` puts them on the board's filesystem.
-    // The suite is the one exception and embeds a single app of its
-    // own to exercise the loader, because it must keep working on a
-    // board with no storage at all.
+    // Built, and built in only where the board asked for it. A board
+    // with storage gets its programs from `cargo xtask apps <board>`;
+    // a board with none says `thyra,romdisk` in its tree and carries
+    // the same filesystem, read-only, in its own flash.
+    //
+    // The suite embeds a single app of its own either way, to exercise
+    // the loader on a board that has neither.
     let tapp_dir = build_tapps(p, release);
     let hello_tapp = tapp_dir.join("hello");
+    let romdisk = if board_wants_romdisk(p) {
+        let img = build_romdisk(&tapp_dir);
+        let path = PathBuf::from(format!("target/romdisk-{}.img", p.arch));
+        std::fs::write(&path, &img).expect("write romdisk image");
+        Some(std::fs::canonicalize(&path).expect("romdisk path"))
+    } else {
+        None
+    };
     let mut packages = vec![p.package];
     if matches!(p.run, Run::DiscoFlash) {
         packages.push("stm32h745-m4"); // both AMP images stay in lockstep
@@ -484,6 +494,9 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     let m4_image = if p.arch == "pico" {
         let mut c = Command::new("cargo");
         c.env("THYRA_TAPP", &hello_tapp);
+        if let Some(img) = &romdisk {
+            c.env("THYRA_ROMDISK", img);
+        }
         c.args(["build", "-p", "imx7d-m4", "--target", "thumbv7em-none-eabi", "-F", p.board]);
         if let Some(e) = example {
             c.args(["--no-default-features", "-F", "examples"]);
@@ -505,6 +518,9 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     for package in packages {
         let mut c = Command::new("cargo");
         c.env("THYRA_TAPP", &hello_tapp);
+        if let Some(img) = &romdisk {
+            c.env("THYRA_ROMDISK", img);
+        }
         if let Some(m4) = &m4_image {
             c.env("THYRA_M4_IMAGE", m4);
         }
@@ -1619,6 +1635,106 @@ fn stty(tty: &str, baud: u32) {
 
 /// Find the tty where a ThyraOS shell answers a newline with its prompt;
 /// a board with a known probe is only looked for on that probe's port.
+/// Whether this board's tree asks for a romdisk.
+///
+/// Read from the board's own `board.dts` rather than a list here: the
+/// tree is where a board says what it has, and a list in the build tool
+/// would be a second place to keep in step.
+fn board_wants_romdisk(p: &Platform) -> bool {
+    std::fs::read_to_string(format!("bsp/{}/board.dts", p.board))
+        .map(|t| t.contains("thyra,romdisk"))
+        .unwrap_or(false)
+}
+
+/// The romdisk's block size, in bytes.
+///
+/// Small, because the whole image is linked into the board's flash and
+/// littlefs rounds everything up to a block. The device is read-only,
+/// so the usual reason for a large block (matching a NOR's erase size)
+/// does not apply.
+const ROMDISK_BLOCK: u32 = 512;
+
+/// A RAM-backed flash with NOR semantics, for building an image the
+/// board will only ever read.
+struct RamFlash {
+    data: Vec<u8>,
+}
+
+impl thyra_hal::Flash for RamFlash {
+    fn block_size(&self) -> u32 {
+        ROMDISK_BLOCK
+    }
+    fn block_count(&self) -> u32 {
+        self.data.len() as u32 / ROMDISK_BLOCK
+    }
+    fn read(&mut self, block: u32, off: u32, buf: &mut [u8]) -> Result<(), thyra_hal::BusError> {
+        let s = (block * ROMDISK_BLOCK + off) as usize;
+        buf.copy_from_slice(&self.data[s..s + buf.len()]);
+        Ok(())
+    }
+    fn program(&mut self, block: u32, off: u32, src: &[u8]) -> Result<(), thyra_hal::BusError> {
+        let s = (block * ROMDISK_BLOCK + off) as usize;
+        // NOR: programming clears bits, it never sets them.
+        for (d, &b) in self.data[s..s + src.len()].iter_mut().zip(src) {
+            *d &= b;
+        }
+        Ok(())
+    }
+    fn erase(&mut self, block: u32) -> Result<(), thyra_hal::BusError> {
+        let s = (block * ROMDISK_BLOCK) as usize;
+        self.data[s..s + ROMDISK_BLOCK as usize].fill(0xFF);
+        Ok(())
+    }
+}
+
+/// Build a littlefs image holding every program, for a board with no
+/// storage of its own to put them on.
+///
+/// The same filesystem the board mounts anywhere else, so there is one
+/// on-disk format in the system and not a second read-only one. Sized
+/// by trying: littlefs's own overhead depends on what is written, so
+/// the image grows until the writes fit rather than being calculated.
+fn build_romdisk(dir: &std::path::Path) -> Vec<u8> {
+    let files: Vec<(String, Vec<u8>)> = ROM_APPS
+        .iter()
+        .map(|(_, stem)| {
+            let bytes = std::fs::read(dir.join(stem)).expect("read staged program");
+            ((*stem).to_string(), bytes)
+        })
+        .collect();
+    let payload: usize = files.iter().map(|(_, b)| b.len()).sum();
+    let mut blocks = (payload as u32 / ROMDISK_BLOCK) + 8;
+    loop {
+        let flash = RamFlash { data: vec![0xFF; (blocks * ROMDISK_BLOCK) as usize] };
+        // Leaked on purpose: this process builds one image and exits,
+        // and the filesystem wants buffers that outlive the volume.
+        let bufs: &'static thyra_lfs::Buffers = Box::leak(Box::new(thyra_lfs::Buffers::new()));
+        match thyra_lfs::mkfs::mkfs(flash, bufs).and_then(|mut v| {
+            // Into `/bin`, where a bare word is looked for. A program
+            // at the volume's root would be visible in `ls /` and not
+            // runnable by name, which is the worst of both.
+            v.mkdir("bin")?;
+            for (name, bytes) in &files {
+                let mut path = String::from("bin/");
+                path.push_str(name);
+                v.write_all(&path, bytes)?;
+            }
+            Ok(v)
+        }) {
+            Ok(v) => {
+                let img = v.into_device().data;
+                println!("+ romdisk ({} bytes, {} programs)", img.len(), files.len());
+                return img;
+            }
+            Err(_) if blocks < 4096 => blocks += 8,
+            Err(e) => {
+                eprintln!("romdisk: will not fit ({e:?})");
+                exit(1);
+            }
+        }
+    }
+}
+
 /// Send every program to the board's `/bin`, over its console.
 ///
 /// The board does the receiving with its `recv` command; this drives
