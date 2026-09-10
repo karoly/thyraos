@@ -52,7 +52,7 @@ fn mount_boot_volume() {
     use thyra_kernel::dev::{self, Class};
     let dev = dev::by_name("flash0").or_else(|| dev::first(Class::Block));
     if let Some(d) = dev {
-        let _ = thyra_platform::mounts::mounts().mount(d);
+        let _ = thyra_platform::mounts::mounts().mount(d, thyra_platform::mounts::At::Mnt);
     }
 }
 

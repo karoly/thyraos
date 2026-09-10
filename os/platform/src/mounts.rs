@@ -189,6 +189,50 @@ impl Vol {
 const SLOTS: usize = 2;
 const NAME_MAX: usize = 12;
 
+/// The table name of the volume mounted at `/`.
+///
+/// Reserved: a device called `root` would collide, which is why this
+/// is a name no device may have rather than a flag on the entry. It
+/// keeps `Entry` at its current width and keeps the "a volume has a
+/// name" contract that the copy and move commands compare on.
+pub const ROOT: &str = "root";
+
+/// The namespace roots a volume can never answer for.
+const RESERVED: [&str; 4] = ["/dev", "/sys", "/mnt", "/rom"];
+
+/// Whether `path` is one of the reserved roots, or inside one.
+pub fn reserved(path: &str) -> bool {
+    RESERVED
+        .iter()
+        .any(|r| path == *r || (path.starts_with(r) && path.as_bytes().get(r.len()) == Some(&b'/')))
+}
+
+const NO_VOLUME: &str = "no mounted volume holds that path (see `mount`)";
+
+/// Where a volume with this table name is reachable: `/` for the root
+/// volume, `/mnt/<name>` for the rest. Writes into `out` and returns
+/// how many bytes, so a caller with no allocator can print it.
+pub fn mount_path(name: &str, out: &mut [u8]) -> usize {
+    let mut n = 0;
+    let parts: [&str; 2] = if name == ROOT { ["/", ""] } else { ["/mnt/", name] };
+    for part in parts {
+        let take = part.len().min(out.len() - n);
+        out[n..n + take].copy_from_slice(&part.as_bytes()[..take]);
+        n += take;
+    }
+    n
+}
+
+/// Which path a mount is made at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// `/mnt/<device name>`, where every mount went before there was a
+    /// root.
+    Mnt,
+    /// `/`, the root volume. One at a time, by name.
+    Root,
+}
+
 struct Entry {
     name: [u8; NAME_MAX],
     len: usize,
@@ -242,14 +286,7 @@ pub fn storage_lookup(dev: &dev::Device, out: &mut [u8; dev::MOUNT_PATH_MAX]) ->
     {
         let table = mounts();
         if let Some((name, _)) = table.mount_of(dev) {
-            let mut n = 0;
-            for part in ["/mnt/", name] {
-                let room = out.len() - n;
-                let take = part.len().min(room);
-                out[n..n + take].copy_from_slice(&part.as_bytes()[..take]);
-                n += take;
-            }
-            return dev::Storage::Mounted(n);
+            return dev::Storage::Mounted(mount_path(name, out));
         }
     }
     // Not mounted, so ask the device itself: the same probe `mount`
@@ -278,6 +315,37 @@ pub fn storage_lookup(dev: &dev::Device, out: &mut [u8; dev::MOUNT_PATH_MAX]) ->
     dev::Storage::Blank
 }
 
+/// A volume's table name, owned, so a caller can compare two of them
+/// without holding the table's lock while it works.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Name {
+    buf: [u8; NAME_MAX],
+    len: usize,
+}
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("?")
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.as_str() == ROOT
+    }
+}
+
+/// The volume `path` is on and the path inside it, for callers outside
+/// the table's lock. `None` when no mounted volume holds it.
+///
+/// The name comes back owned: borrowing it would tie the caller to the
+/// lock for as long as it held the name, and the callers that want a
+/// name want it precisely to compare two paths before doing work.
+pub fn split(path: &str) -> Option<(Name, &str)> {
+    let table = mounts();
+    let (i, inner) = table.locate(path)?;
+    let e = table.slots[i].as_ref().expect("located");
+    Some((Name { buf: e.name, len: e.len }, inner))
+}
+
 /// The table, locked. Do not call anything that locks it again from
 /// inside a closure handed to it.
 pub fn mounts() -> MutexGuard<'static, Mounts> {
@@ -290,6 +358,8 @@ pub enum MountError {
     AlreadyMounted,
     TableFull,
     NameTooLong,
+    /// A device named like the root volume, which would be ambiguous.
+    NameReserved,
     Fs(FsError),
 }
 
@@ -298,14 +368,25 @@ impl Mounts {
     /// caller can describe what it found. A flash device is tried as
     /// littlefs first and falls back to its block view (a NOR someone
     /// formatted FAT still mounts).
-    pub fn mount(&mut self, dev: &'static dev::Device) -> Result<&mut Vol, MountError> {
+    pub fn mount(&mut self, dev: &'static dev::Device, at: At) -> Result<&mut Vol, MountError> {
         if dev.block.is_none() && dev.flash.is_none() {
             return Err(MountError::NotABlockDevice);
         }
-        if dev.name.len() > NAME_MAX {
+        // The table name is where it is mounted: the device's own for
+        // `/mnt/<name>`, the reserved one for `/`. A device actually
+        // called `root` would be ambiguous, so it is refused rather
+        // than quietly shadowing the root volume.
+        let name = match at {
+            At::Mnt if dev.name == ROOT => return Err(MountError::NameReserved),
+            At::Mnt => dev.name,
+            At::Root => ROOT,
+        };
+        if name.len() > NAME_MAX {
             return Err(MountError::NameTooLong);
         }
-        if self.slots.iter().flatten().any(|e| e.name() == dev.name) {
+        // Already mounted here, or already mounted elsewhere: one
+        // volume per device, one device per place.
+        if self.slots.iter().flatten().any(|e| e.name() == name || core::ptr::eq(e.dev, dev)) {
             return Err(MountError::AlreadyMounted);
         }
         let i = self.slots.iter().position(|s| s.is_none()).ok_or(MountError::TableFull)?;
@@ -331,10 +412,10 @@ impl Mounts {
             (None, Some(block)) => Vol::Block(thyra_fs::Volume::mount(RegistryDisk(block)).map_err(MountError::Fs)?),
             (None, None) => return Err(MountError::NotABlockDevice),
         };
-        let mut name = [0u8; NAME_MAX];
-        name[..dev.name.len()].copy_from_slice(dev.name.as_bytes());
+        let mut buf = [0u8; NAME_MAX];
+        buf[..name.len()].copy_from_slice(name.as_bytes());
         let slot = &mut self.slots[i];
-        *slot = Some(Entry { name, len: dev.name.len(), vol, dev, since: thyra_kernel::timer::ticks() });
+        *slot = Some(Entry { name: buf, len: name.len(), vol, dev, since: thyra_kernel::timer::ticks() });
         Ok(&mut slot.as_mut().expect("just filled").vol)
     }
 
@@ -373,13 +454,29 @@ impl Mounts {
         }
     }
 
-    /// Volume name and inner path of an `/mnt/...` path.
-    pub fn split(path: &str) -> Option<(&str, &str)> {
-        let rest = path.strip_prefix("/mnt/")?;
-        Some(match rest.split_once('/') {
-            Some((n, i)) => (n, i),
-            None => (rest, ""),
-        })
+    /// The slot `path` lives on, and the path inside that volume.
+    ///
+    /// Two shapes reach a volume. `/mnt/<name>/...` names it, as it
+    /// always has. Anything else absolute belongs to the root volume,
+    /// when one is mounted, whole: `/etc/hosts` is `etc/hosts` on it.
+    ///
+    /// The four reserved names are never a volume's, whatever is
+    /// mounted. `/dev` is the device registry and `/sys` the board
+    /// tree; a root that could answer for them would shadow the two
+    /// listings a person reaches for when a mount has gone wrong.
+    fn locate<'p>(&self, path: &'p str) -> Option<(usize, &'p str)> {
+        if let Some(rest) = path.strip_prefix("/mnt/") {
+            let (name, inner) = match rest.split_once('/') {
+                Some((n, i)) => (n, i),
+                None => (rest, ""),
+            };
+            return self.index_of(name).map(|i| (i, inner));
+        }
+        if reserved(path) {
+            return None;
+        }
+        let inner = path.strip_prefix('/')?;
+        self.index_of(ROOT).map(|i| (i, inner))
     }
 
     fn index_of(&self, name: &str) -> Option<usize> {
@@ -388,8 +485,7 @@ impl Mounts {
 
     /// Run `f` on the volume `path` is on, with the path inside it.
     pub fn with<R>(&mut self, path: &str, f: impl FnOnce(&mut Vol, &str) -> R) -> Result<R, &'static str> {
-        let (name, inner) = Self::split(path).ok_or("not under /mnt")?;
-        let i = self.index_of(name).ok_or("no such mount (try `mount`)")?;
+        let (i, inner) = self.locate(path).ok_or(NO_VOLUME)?;
         Ok(f(&mut self.slots[i].as_mut().expect("indexed").vol, inner))
     }
 
@@ -401,10 +497,8 @@ impl Mounts {
         dst: &str,
         f: impl FnOnce(&mut Vol, &str, &mut Vol, &str) -> R,
     ) -> Result<R, &'static str> {
-        let (sname, sinner) = Self::split(src).ok_or("source must be under /mnt")?;
-        let (dname, dinner) = Self::split(dst).ok_or("destination must be under /mnt")?;
-        let si = self.index_of(sname).ok_or("source volume is not mounted (see `mount`)")?;
-        let di = self.index_of(dname).ok_or("destination volume is not mounted (see `mount`)")?;
+        let (si, sinner) = self.locate(src).ok_or("source is not on a mounted volume (see `mount`)")?;
+        let (di, dinner) = self.locate(dst).ok_or("destination is not on a mounted volume (see `mount`)")?;
         if si == di {
             return Err("source and destination are on the same volume");
         }

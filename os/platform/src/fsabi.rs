@@ -27,8 +27,9 @@ use crate::mounts::{mounts, Mounts, Vol, Writer};
 const NREAD: usize = 12;
 /// Write handles: each holds a `FileWriter`, so there are few.
 const NWRITE: usize = 4;
-/// A full `/mnt/<vol>/...` path, the longest the ABI stores per handle.
-const PMAX: usize = 128;
+/// The longest path the ABI stores per handle: the namespace's own
+/// limit, shared with the shell's working directory.
+use crate::PATH_MAX as PMAX;
 
 struct Path {
     buf: [u8; PMAX],
@@ -140,7 +141,7 @@ fn done(r: Result<Result<(), FsError>, &'static str>) -> i32 {
 /// other path is found by listing its parent and matching the last
 /// component (the filesystem layer has no direct stat).
 fn stat_of(path: &str, out: &mut AbiStat) -> i32 {
-    let Some((_, inner)) = Mounts::split(path) else {
+    let Some((_, inner)) = crate::mounts::split(path) else {
         return ecode(AbiError::Inval);
     };
     if inner.is_empty() {
@@ -390,7 +391,7 @@ fn remove(path: &str) -> i32 {
 }
 
 fn rename(from: &str, to: &str) -> i32 {
-    let (Some((fvol, _)), Some((tvol, tinner))) = (Mounts::split(from), Mounts::split(to)) else {
+    let (Some((fvol, _)), Some((tvol, tinner))) = (crate::mounts::split(from), crate::mounts::split(to)) else {
         return ecode(AbiError::Inval);
     };
     if fvol != tvol {

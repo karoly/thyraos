@@ -714,7 +714,13 @@ fn fdt() -> Option<thyra_fdt::Fdt<'static>> {
 
 // ---- the working directory --------------------------------------------------
 
-const PATH_MAX: usize = 96;
+/// The longest path anything in the namespace stores.
+///
+/// One constant, because the shell's working directory and the
+/// application ABI's per-handle path now describe the same namespace:
+/// they disagreed at 96 and 128 while every path began `/mnt/`, and a
+/// root volume makes the difference reachable.
+pub const PATH_MAX: usize = 128;
 
 pub struct Cwd {
     buf: [u8; PATH_MAX],
@@ -979,7 +985,7 @@ thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>"
 fn mount_one(dev: &'static thyra_kernel::dev::Device, quiet: bool) -> bool {
     use mounts::MountError;
     let mut table = mounts();
-    let r = table.mount(dev);
+    let r = table.mount(dev, mounts::At::Mnt);
     if quiet && r.is_err() {
         return false;
     }
@@ -990,6 +996,9 @@ fn mount_one(dev: &'static thyra_kernel::dev::Device, quiet: bool) -> bool {
         }
         Err(MountError::TableFull) => kprintln!("mount table full"),
         Err(MountError::NameTooLong) => kprintln!("mount {}: name too long", dev.name),
+        Err(MountError::NameReserved) => {
+            kprintln!("mount {}: `{}` is the root volume's name", dev.name, mounts::ROOT)
+        }
         // An absent card answers nothing, which reaches us as a bus
         // timeout; say so plainly instead of printing the raw error.
         Err(MountError::Fs(thyra_fs::FsError::Io(thyra_hal::BusError::Timeout))) => {
@@ -1216,7 +1225,7 @@ fn do_cp(src: &str, dst: &str, recursive: bool) -> Result<tree::Count, &'static 
     } else {
         dst
     };
-    let (dname, dinner) = mounts::Mounts::split(dst).ok_or("destination must be under /mnt")?;
+    let (dname, dinner) = mounts::split(dst).ok_or("destination is not on a mounted volume")?;
 
     if let Some(rom) = rom_file(src) {
         let bytes = mounts().with(dst, |vol, inner| vol.write_all(inner, rom).map_err(copy_err))??;
@@ -1248,7 +1257,7 @@ fn do_cp(src: &str, dst: &str, recursive: bool) -> Result<tree::Count, &'static 
         })??;
         return Ok(n);
     }
-    let (sname, sinner) = mounts::Mounts::split(src).ok_or("source must be under /mnt or /rom")?;
+    let (sname, sinner) = mounts::split(src).ok_or("source is not on a mounted volume or /rom")?;
     if sname == dname {
         if sinner.eq_ignore_ascii_case(dinner) {
             return Err("source and destination are the same file");
@@ -1354,7 +1363,7 @@ thyra_cmd::command!("mv", "mv [-r] <src> <dst>: move or rename; -r moves a tree"
     };
     let (src, dst) = (src.as_str(), dst.as_str());
     let (Some((sname, _)), Some((dname, din))) =
-        (mounts::Mounts::split(src), mounts::Mounts::split(dst))
+        (mounts::split(src), mounts::split(dst))
     else {
         return kprintln!("mv: both paths must be under /mnt");
     };
@@ -1405,7 +1414,7 @@ thyra_cmd::command!("rm", "rm [-r] <path>: delete a file, or a tree with -r", |a
     if recursive {
         // A volume root is not a directory anyone can remove, and
         // emptying one wholesale is what `mkfs` is for.
-        if mounts::Mounts::split(p).is_some_and(|(_, inner)| inner.is_empty()) {
+        if mounts::split(p).is_some_and(|(_, inner)| inner.is_empty()) {
             return kprintln!("rm: refusing to empty a whole volume (use mkfs)");
         }
         return match with_volume(p, |vol, inner| tree::remove_tree(vol, inner)) {

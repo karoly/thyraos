@@ -1,6 +1,7 @@
 //! Host tests for the mounted-volume namespace: RAM-backed registry
 //! devices, formatted through the same `RegistryDisk` the boards use.
 
+use crate::mounts::At;
 use crate::mounts::{mounts, MountError, Mounts, RegistryFlash, Vol};
 use crate::RegistryDisk;
 use core::cell::UnsafeCell;
@@ -184,7 +185,7 @@ fn a_block_device_mounts_under_its_registry_name() {
     let _h = harness();
     {
         let mut m = mounts();
-        let vol = m.mount(&DEV0).expect("mount");
+        let vol = m.mount(&DEV0, At::Mnt).expect("mount");
         assert_eq!(vol.kind(), thyra_fs::Kind::Fat16);
     }
     assert_eq!(names(), ["ram0"]);
@@ -194,31 +195,35 @@ fn a_block_device_mounts_under_its_registry_name() {
 fn mount_refuses_what_it_cannot_take() {
     let _h = harness();
     let mut m = mounts();
-    assert!(matches!(m.mount(&CONSOLE), Err(MountError::NotABlockDevice)));
-    m.mount(&DEV0).expect("first");
-    assert!(matches!(m.mount(&DEV0), Err(MountError::AlreadyMounted)));
-    m.mount(&DEV1).expect("second");
-    assert!(matches!(m.mount(&DEV2), Err(MountError::TableFull)), "two slots, both taken");
+    assert!(matches!(m.mount(&CONSOLE, At::Mnt), Err(MountError::NotABlockDevice)));
+    m.mount(&DEV0, At::Mnt).expect("first");
+    assert!(matches!(m.mount(&DEV0, At::Mnt), Err(MountError::AlreadyMounted)));
+    m.mount(&DEV1, At::Mnt).expect("second");
+    assert!(matches!(m.mount(&DEV2, At::Mnt), Err(MountError::TableFull)), "two slots, both taken");
     m.unmount("ram1");
-    assert!(matches!(m.mount(&DEV2), Err(MountError::Fs(_))), "a device that never answers");
+    assert!(matches!(m.mount(&DEV2, At::Mnt), Err(MountError::Fs(_))), "a device that never answers");
 }
 
 #[test]
 fn with_splits_the_path_into_volume_and_inner() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount");
+    mounts().mount(&DEV0, At::Mnt).expect("mount");
     let inner = mounts().with("/mnt/ram0/a/b.txt", |_, inner| std::string::String::from(inner)).unwrap();
     assert_eq!(inner, "a/b.txt");
     let root = mounts().with("/mnt/ram0", |_, inner| inner.is_empty()).unwrap();
     assert!(root, "the volume root has an empty inner path");
-    assert_eq!(mounts().with("/mnt/nope/x", |_, _| ()).unwrap_err(), "no such mount (try `mount`)");
-    assert_eq!(mounts().with("/dev/ram0", |_, _| ()).unwrap_err(), "not under /mnt");
+    let no_volume = "no mounted volume holds that path (see `mount`)";
+    assert_eq!(mounts().with("/mnt/nope/x", |_, _| ()).unwrap_err(), no_volume);
+    // A reserved root is never a volume's, and with no root mounted an
+    // ordinary absolute path is nobody's either.
+    assert_eq!(mounts().with("/dev/ram0", |_, _| ()).unwrap_err(), no_volume);
+    assert_eq!(mounts().with("/etc/hosts", |_, _| ()).unwrap_err(), no_volume);
 }
 
 #[test]
 fn files_written_through_one_path_read_back_through_it() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount");
+    mounts().mount(&DEV0, At::Mnt).expect("mount");
     let n = mounts()
         .with("/mnt/ram0/hello.txt", |vol, inner| vol.write_all(inner, b"hello, volume"))
         .unwrap()
@@ -231,12 +236,12 @@ fn files_written_through_one_path_read_back_through_it() {
 #[test]
 fn with_two_borrows_two_distinct_volumes_and_names_a_missing_one() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount 0");
+    mounts().mount(&DEV0, At::Mnt).expect("mount 0");
     assert_eq!(
         mounts().with_two("/mnt/ram0/a", "/mnt/ram1/b", |_, _, _, _| ()).unwrap_err(),
-        "destination volume is not mounted (see `mount`)"
+        "destination is not on a mounted volume (see `mount`)"
     );
-    mounts().mount(&DEV1).expect("mount 1");
+    mounts().mount(&DEV1, At::Mnt).expect("mount 1");
     assert_eq!(
         mounts().with_two("/mnt/ram0/a", "/mnt/ram0/b", |_, _, _, _| ()).unwrap_err(),
         "source and destination are on the same volume"
@@ -262,8 +267,8 @@ fn with_two_borrows_two_distinct_volumes_and_names_a_missing_one() {
 #[test]
 fn unmount_forgets_one_and_unmount_all_forgets_everything() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount 0");
-    mounts().mount(&DEV1).expect("mount 1");
+    mounts().mount(&DEV0, At::Mnt).expect("mount 0");
+    mounts().mount(&DEV1, At::Mnt).expect("mount 1");
     assert!(mounts().unmount("ram0"));
     assert!(!mounts().unmount("ram0"), "already gone");
     assert_eq!(names(), ["ram1"]);
@@ -273,9 +278,24 @@ fn unmount_forgets_one_and_unmount_all_forgets_everything() {
 
 #[test]
 fn split_is_the_one_definition_of_an_mnt_path() {
-    assert_eq!(Mounts::split("/mnt/emmc0/docs/a.txt"), Some(("emmc0", "docs/a.txt")));
-    assert_eq!(Mounts::split("/mnt/emmc0"), Some(("emmc0", "")));
-    assert_eq!(Mounts::split("/dev/emmc0"), None);
+    // It resolves against the table now, so this test needs the
+    // harness's exclusive hold on it like every other.
+    let _h = harness();
+    // A path resolves against the table now, so a volume has to be
+    // mounted for one to split.
+    {
+        let mut t = mounts();
+        t.mount(&DEV0, At::Mnt).expect("mount");
+    }
+    let (name, inner) = crate::mounts::split("/mnt/ram0/docs/a.txt").expect("under its mount");
+    assert_eq!((name.as_str(), inner), ("ram0", "docs/a.txt"));
+    let (name, inner) = crate::mounts::split("/mnt/ram0").expect("the mount itself");
+    assert_eq!((name.as_str(), inner), ("ram0", ""));
+    // The reserved roots are never a volume's, and with no root
+    // mounted nothing else resolves either.
+    assert!(crate::mounts::split("/dev/ram0").is_none());
+    assert!(crate::mounts::split("/etc/hosts").is_none());
+    mounts().unmount_all();
 }
 
 #[test]
@@ -283,14 +303,14 @@ fn a_flash_device_mounts_as_littlefs_and_copies_both_ways_with_fat() {
     let _h = harness();
     {
         let mut m = mounts();
-        let vol = m.mount(&FLASH0).expect("mount flash");
+        let vol = m.mount(&FLASH0, At::Mnt).expect("mount flash");
         assert!(matches!(vol, Vol::Flash(_)));
         assert_eq!(vol.kind(), thyra_fs::Kind::LittleFs);
         assert_eq!(vol.cluster_bytes(), FBS as u32);
         assert_eq!(vol.total_data_clusters(), FBLOCKS as u32);
         assert_eq!(vol.free_clusters().unwrap(), FBLOCKS as u32 - 2);
     }
-    mounts().mount(&DEV0).expect("mount fat");
+    mounts().mount(&DEV0, At::Mnt).expect("mount fat");
     mounts().with("/mnt/flash0/dir", |vol, inner| vol.mkdir(inner)).unwrap().unwrap();
     let payload: Vec<u8> = (0..20_000u32).map(|i| (i * 7 % 251) as u8).collect();
     mounts().with("/mnt/flash0/dir/a.bin", |vol, inner| vol.write_all(inner, &payload)).unwrap().unwrap();
@@ -316,8 +336,8 @@ fn a_flash_device_mounts_as_littlefs_and_copies_both_ways_with_fat() {
     assert_eq!(listed, ["a.bin", "moved.bin"]);
     // A remount finds the same files: the log on "flash" is the truth.
     mounts().unmount_all();
-    mounts().mount(&FLASH0).expect("remount");
-    mounts().mount(&DEV0).expect("remount fat");
+    mounts().mount(&FLASH0, At::Mnt).expect("remount");
+    mounts().mount(&DEV0, At::Mnt).expect("remount fat");
     assert_eq!(read_all("/mnt/flash0/dir/moved.bin"), payload);
     for p in ["/mnt/flash0/dir/a.bin", "/mnt/flash0/dir/moved.bin", "/mnt/ram0/a.bin"] {
         mounts().with(p, |vol, inner| vol.remove(inner)).unwrap().unwrap();
@@ -401,7 +421,7 @@ fn tree_paths(root: &str) -> Vec<std::string::String> {
 #[test]
 fn a_tree_copies_within_one_volume() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount");
+    mounts().mount(&DEV0, At::Mnt).expect("mount");
     wipe("/mnt/ram0");
     make_tree("/mnt/ram0/src");
 
@@ -421,8 +441,8 @@ fn a_tree_copies_within_one_volume() {
 #[test]
 fn a_tree_copies_across_volumes() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount 0");
-    mounts().mount(&DEV1).expect("mount 1");
+    mounts().mount(&DEV0, At::Mnt).expect("mount 0");
+    mounts().mount(&DEV1, At::Mnt).expect("mount 1");
     wipe("/mnt/ram0");
     wipe("/mnt/ram1");
     make_tree("/mnt/ram0/src");
@@ -443,7 +463,7 @@ fn a_tree_copies_across_volumes() {
 #[test]
 fn removing_a_tree_takes_every_level_with_it() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount");
+    mounts().mount(&DEV0, At::Mnt).expect("mount");
     wipe("/mnt/ram0");
     let free_before = mounts().with("/mnt/ram0", |vol, _| vol.free_clusters().unwrap()).unwrap();
     make_tree("/mnt/ram0/src");
@@ -461,7 +481,7 @@ fn removing_a_tree_takes_every_level_with_it() {
 #[test]
 fn removing_a_plain_file_needs_no_walk() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount");
+    mounts().mount(&DEV0, At::Mnt).expect("mount");
     wipe("/mnt/ram0");
     mounts().with("/mnt/ram0/one.txt", |vol, inner| vol.write_all(inner, b"x")).unwrap().unwrap();
     let n = mounts()
@@ -474,7 +494,7 @@ fn removing_a_plain_file_needs_no_walk() {
 #[test]
 fn a_copy_into_its_own_subtree_is_refused_before_it_starts() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount");
+    mounts().mount(&DEV0, At::Mnt).expect("mount");
     wipe("/mnt/ram0");
     make_tree("/mnt/ram0/src");
     assert_eq!(
@@ -492,8 +512,8 @@ fn a_copy_into_its_own_subtree_is_refused_before_it_starts() {
 #[test]
 fn a_tree_copies_from_fat_onto_littlefs() {
     let _h = harness();
-    mounts().mount(&DEV0).expect("mount fat");
-    mounts().mount(&FLASH0).expect("mount flash");
+    mounts().mount(&DEV0, At::Mnt).expect("mount fat");
+    mounts().mount(&FLASH0, At::Mnt).expect("mount flash");
     wipe("/mnt/ram0");
     wipe("/mnt/flash0");
     make_tree("/mnt/ram0/src");
