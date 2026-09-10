@@ -214,10 +214,75 @@ fn with_splits_the_path_into_volume_and_inner() {
     assert!(root, "the volume root has an empty inner path");
     let no_volume = "no mounted volume holds that path (see `mount`)";
     assert_eq!(mounts().with("/mnt/nope/x", |_, _| ()).unwrap_err(), no_volume);
-    // A reserved root is never a volume's, and with no root mounted an
-    // ordinary absolute path is nobody's either.
-    assert_eq!(mounts().with("/dev/ram0", |_, _| ()).unwrap_err(), no_volume);
+    // A reserved root is refused as what it is, not as a missing
+    // mount: the two are different mistakes and deserve different
+    // sentences.
+    assert_eq!(
+        mounts().with("/dev/ram0", |_, _| ()).unwrap_err(),
+        "a namespace root, not a place on a volume"
+    );
+    // With no root mounted an ordinary absolute path is nobody's.
     assert_eq!(mounts().with("/etc/hosts", |_, _| ()).unwrap_err(), no_volume);
+}
+
+/// The root volume answers for everything the four reserved names do
+/// not, and cannot be talked into answering for those.
+#[test]
+fn a_root_volume_answers_for_paths_outside_the_reserved_names() {
+    let _h = harness();
+    mounts().mount(&DEV0, At::Root).expect("mount at root");
+
+    let (name, inner) = crate::mounts::split("/etc/hosts").expect("root holds it");
+    assert!(name.is_root());
+    assert_eq!(inner, "etc/hosts");
+
+    // The volume's own top level, and the volume itself.
+    let (_, inner) = crate::mounts::split("/hello").expect("root holds it");
+    assert_eq!(inner, "hello");
+    let (_, inner) = crate::mounts::split("/").expect("root itself");
+    assert_eq!(inner, "");
+
+    // Reserved even with a root mounted: this is the whole point, since
+    // a root that could answer for /dev would shadow the listing you
+    // reach for when a mount has gone wrong.
+    for p in ["/dev", "/sys", "/mnt", "/rom", "/dev/ram0", "/sys/soc"] {
+        assert!(crate::mounts::split(p).is_none(), "{p} must not resolve to a volume");
+        assert_eq!(
+            mounts().with(p, |_, _| ()).unwrap_err(),
+            "a namespace root, not a place on a volume",
+            "{p}"
+        );
+    }
+
+    // A name that merely starts like a reserved one is not reserved.
+    let (_, inner) = crate::mounts::split("/development/notes").expect("not /dev");
+    assert_eq!(inner, "development/notes");
+
+    // Writing through the root volume works, and reads back.
+    mounts().with("/etc", |v, i| v.mkdir(i)).unwrap().unwrap();
+    mounts().with("/etc/hosts", |v, i| v.write_all(i, b"127.0.0.1")).unwrap().unwrap();
+    let back = mounts()
+        .with("/etc/hosts", |v, i| {
+            let mut got = std::vec::Vec::new();
+            v.read_with(i, |c| {
+                got.extend_from_slice(c);
+                true
+            })
+            .map(|_| got)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(back, b"127.0.0.1");
+}
+
+/// One device, one place: a root mount is not also an `/mnt` mount.
+#[test]
+fn a_device_mounted_at_root_is_not_mounted_again_under_mnt() {
+    let _h = harness();
+    mounts().mount(&DEV0, At::Root).expect("mount at root");
+    assert!(matches!(mounts().mount(&DEV0, At::Mnt), Err(MountError::AlreadyMounted)));
+    // And its own name is free again once it is not there.
+    assert!(crate::mounts::split("/mnt/ram0/x").is_none());
 }
 
 #[test]

@@ -208,6 +208,8 @@ pub fn reserved(path: &str) -> bool {
 }
 
 const NO_VOLUME: &str = "no mounted volume holds that path (see `mount`)";
+const IS_RESERVED: &str = "a namespace root, not a place on a volume";
+const NOT_ABSOLUTE: &str = "a path must start at /";
 
 /// Where a volume with this table name is reachable: `/` for the root
 /// volume, `/mnt/<name>` for the rest. Writes into `out` and returns
@@ -341,7 +343,7 @@ impl Name {
 /// name want it precisely to compare two paths before doing work.
 pub fn split(path: &str) -> Option<(Name, &str)> {
     let table = mounts();
-    let (i, inner) = table.locate(path)?;
+    let (i, inner) = table.locate(path).ok()?;
     let e = table.slots[i].as_ref().expect("located");
     Some((Name { buf: e.name, len: e.len }, inner))
 }
@@ -464,19 +466,24 @@ impl Mounts {
     /// mounted. `/dev` is the device registry and `/sys` the board
     /// tree; a root that could answer for them would shadow the two
     /// listings a person reaches for when a mount has gone wrong.
-    fn locate<'p>(&self, path: &'p str) -> Option<(usize, &'p str)> {
+    fn locate<'p>(&self, path: &'p str) -> Result<(usize, &'p str), &'static str> {
         if let Some(rest) = path.strip_prefix("/mnt/") {
             let (name, inner) = match rest.split_once('/') {
                 Some((n, i)) => (n, i),
                 None => (rest, ""),
             };
-            return self.index_of(name).map(|i| (i, inner));
+            return self.index_of(name).map(|i| (i, inner)).ok_or(NO_VOLUME);
         }
+        // Refused here rather than in each command, so one check covers
+        // the shell's `mkdir` and the application ABI's, and every
+        // other way of creating something: nothing can put a `dev` or a
+        // `sys` at the top of the root volume, because nothing can
+        // resolve a path there to write to.
         if reserved(path) {
-            return None;
+            return Err(IS_RESERVED);
         }
-        let inner = path.strip_prefix('/')?;
-        self.index_of(ROOT).map(|i| (i, inner))
+        let inner = path.strip_prefix('/').ok_or(NOT_ABSOLUTE)?;
+        self.index_of(ROOT).map(|i| (i, inner)).ok_or(NO_VOLUME)
     }
 
     fn index_of(&self, name: &str) -> Option<usize> {
@@ -485,7 +492,7 @@ impl Mounts {
 
     /// Run `f` on the volume `path` is on, with the path inside it.
     pub fn with<R>(&mut self, path: &str, f: impl FnOnce(&mut Vol, &str) -> R) -> Result<R, &'static str> {
-        let (i, inner) = self.locate(path).ok_or(NO_VOLUME)?;
+        let (i, inner) = self.locate(path)?;
         Ok(f(&mut self.slots[i].as_mut().expect("indexed").vol, inner))
     }
 
@@ -497,8 +504,14 @@ impl Mounts {
         dst: &str,
         f: impl FnOnce(&mut Vol, &str, &mut Vol, &str) -> R,
     ) -> Result<R, &'static str> {
-        let (si, sinner) = self.locate(src).ok_or("source is not on a mounted volume (see `mount`)")?;
-        let (di, dinner) = self.locate(dst).ok_or("destination is not on a mounted volume (see `mount`)")?;
+        let (si, sinner) = self.locate(src).map_err(|e| match e {
+            IS_RESERVED => "the source is a namespace root, not a place on a volume",
+            _ => "source is not on a mounted volume (see `mount`)",
+        })?;
+        let (di, dinner) = self.locate(dst).map_err(|e| match e {
+            IS_RESERVED => "the destination is a namespace root, not a place on a volume",
+            _ => "destination is not on a mounted volume (see `mount`)",
+        })?;
         if si == di {
             return Err("source and destination are on the same volume");
         }
