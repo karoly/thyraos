@@ -76,9 +76,9 @@ pub extern "C" fn app_main(raw: *const ThyraApi) -> i32 {
     // the loader reclaims the memory on the next load.
     let has_led = api.led_set(LED_INDEX, true).is_ok();
     api.print(if has_led {
-        "app(hello): blinking LED 1; kill my thread to stop\n"
+        "app(hello): staying resident, blinking LED 1. `kill <id>` stops it\n"
     } else {
-        "app(hello): no LED here, idling; kill my thread to stop\n"
+        "app(hello): staying resident, no LED to blink. `kill <id>` stops it\n"
     });
     let mut on = false;
     loop {

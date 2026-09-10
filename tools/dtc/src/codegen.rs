@@ -222,7 +222,7 @@ pub fn board_consts(root: &Node) -> Result<String, CodegenError> {
     let family = root.str_prop("thyra,driver-family").is_some();
     out.push_str("\n/// Register the board's devices, and reserve the spans its tree set\n/// aside: the regions first, so a driver registering below cannot\n/// take one over.\npub fn register_devices() {\n    for (name, base, len) in REGIONS {\n        let _ = thyra_kernel::mem::reserve(base, len, name);\n    }\n    crate::devices::register();\n");
     if family && has_leds {
-        out.push_str("    for d in LED_DEVICES.iter() {\n        let _ = thyra_kernel::dev::register(d);\n    }\n");
+        out.push_str("    for d in LED_DEVICES.iter() {\n        let _ = thyra_kernel::dev::register(d);\n    }\n    thyra_kernel::api::set_led_hook(__thyra_led_set);\n");
     }
     if family && has_buttons {
         out.push_str("    for d in BUTTON_DEVICES.iter() {\n        let _ = thyra_kernel::dev::register(d);\n    }\n");
@@ -250,6 +250,17 @@ fn gen_ownership(family: &str, leds: bool, buttons: bool, out: &mut String) {
     if leds {
         out.push_str(
             "\n/// Claim the LED at silkscreen index `i` ([`LED_NAMES`]); `None` if it\n/// does not exist or is already owned.\npub fn take_led(i: usize) -> Option<Led> {\n    (i < LED_NAMES.len() && thyra_kernel::dev::claim(&LED_DEVICES[i]))\n        .then(|| Led::bind_registered(LED_NODES[i], &LED_DEVICES[i], &__THYRA_LED_STATE[i]))\n}\n",
+        );
+        // The application ABI's LED backend. Generated here, and
+        // installed by `register_devices`, because a board's LEDs are
+        // registered on every image that has the board: an app asking
+        // for one should not depend on which example the image was
+        // built with. It binds the pin for the poke instead of
+        // claiming the device, which is what `take_led` is for: a
+        // program blinking an LED should not take it from whoever
+        // holds it, and the `state` file is kept in step either way.
+        out.push_str(
+            "\n/// `api.led_set(i, on)`: drive a board LED from an application.\nfn __thyra_led_set(i: u32, on: bool) -> bool {\n    let i = i as usize;\n    if i >= LED_NAMES.len() {\n        return false;\n    }\n    let mut led = Led::bind(LED_NODES[i]);\n    if on {\n        led.on();\n    } else {\n        led.off();\n    }\n    __THYRA_LED_STATE[i].store(\n        if on { thyra_board_devices::LED_STATE_ON } else { thyra_board_devices::LED_STATE_OFF },\n        core::sync::atomic::Ordering::Relaxed,\n    );\n    true\n}\n",
         );
     }
     if buttons {
