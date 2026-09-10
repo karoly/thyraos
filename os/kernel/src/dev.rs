@@ -350,31 +350,66 @@ pub fn owner(dev: &Device) -> Option<Owner> {
 // the platform publishes how to answer it, and anything holding a
 // `&Device` can ask before it destroys something.
 
-/// The longest mount path [`mounted_at`] reports.
+/// The longest mount path [`storage_on`] reports.
 pub const MOUNT_PATH_MAX: usize = 24;
 
-/// Fills `out` with where `dev` is mounted and returns how many bytes,
-/// or `None` when nothing has a filesystem on it.
-pub type MountLookup = fn(&Device, &mut [u8; MOUNT_PATH_MAX]) -> Option<usize>;
-
-static MOUNT_LOOKUP: AtomicHook<MountLookup> = AtomicHook::new();
-
-/// Publish how to answer [`mounted_at`]. The platform installs this
-/// once at bring-up; an image without a filesystem installs nothing
-/// and every device reads as unmounted.
-pub fn set_mount_lookup(f: MountLookup) {
-    MOUNT_LOOKUP.set(f);
+/// What a storage device is holding, for a command about to destroy
+/// some of it.
+///
+/// The three cases want different answers, which is why this is not a
+/// bool. `mkfs` exists to replace a filesystem, so it minds only
+/// whether one is live. A bench command that erases a sector to time
+/// the erase minds any filesystem at all: a volume nobody has mounted
+/// still owns every block on the device, and the sector it is about to
+/// destroy is one of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Storage {
+    /// Probed, and nothing a filesystem recognises is there. Safe to
+    /// erase.
+    Blank,
+    /// A filesystem is on it, and nothing has it open.
+    Formatted,
+    /// A mounted filesystem. The path is in the caller's buffer, this
+    /// many bytes of it.
+    Mounted(usize),
 }
 
-/// Where `dev` is mounted, if anything has a filesystem on it.
+/// Answers [`storage_on`]. Returning [`Storage::Formatted`] when the
+/// question cannot be answered is the right way to fail: the cost of
+/// refusing a blank device is a puzzled user, and the cost of the
+/// opposite is somebody's filesystem.
+pub type StorageLookup = fn(&Device, &mut [u8; MOUNT_PATH_MAX]) -> Storage;
+
+static STORAGE_LOOKUP: AtomicHook<StorageLookup> = AtomicHook::new();
+
+/// Publish how to answer [`storage_on`]. The platform installs this
+/// once at bring-up; an image with no filesystem layer installs
+/// nothing, and every device reads as blank, which is what it is.
+pub fn set_storage_lookup(f: StorageLookup) {
+    STORAGE_LOOKUP.set(f);
+}
+
+/// What `dev` is holding.
 ///
-/// Ask this before erasing, programming or formatting a device: a
-/// command that would have destroyed a live volume can then say which
-/// one, instead of being discovered afterwards.
+/// Ask before erasing, programming or formatting: a command that would
+/// have destroyed a filesystem can then say so, instead of being found
+/// out afterwards.
 ///
-/// The lookup takes the mount table's lock, so this must not be called
-/// while already holding it.
+/// The lookup takes the mount table's lock and may read the device, so
+/// this must not be called while holding that lock or from interrupt
+/// context.
+pub fn storage_on(dev: &Device, out: &mut [u8; MOUNT_PATH_MAX]) -> Storage {
+    match STORAGE_LOOKUP.get() {
+        Some(f) => f(dev, out),
+        None => Storage::Blank,
+    }
+}
+
+/// Where `dev` is mounted, when it is. A convenience over
+/// [`storage_on`] for the callers that mind only about a live mount.
 pub fn mounted_at<'a>(dev: &Device, out: &'a mut [u8; MOUNT_PATH_MAX]) -> Option<&'a str> {
-    let n = MOUNT_LOOKUP.get()?(dev, out)?;
-    core::str::from_utf8(out.get(..n)?).ok()
+    match storage_on(dev, out) {
+        Storage::Mounted(n) => core::str::from_utf8(out.get(..n)?).ok(),
+        _ => None,
+    }
 }

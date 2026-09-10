@@ -230,21 +230,52 @@ pub fn format_buffers() -> Option<&'static thyra_lfs::Buffers> {
     Some(&LFS_BUFFERS[i])
 }
 
-/// Answer [`thyra_kernel::dev::mounted_at`] from this table: the
-/// platform's half of the seam the kernel publishes, installed once at
-/// bring-up so a board's own commands can ask a question whose answer
-/// lives in a crate they cannot see.
-pub fn mount_lookup(dev: &dev::Device, out: &mut [u8; dev::MOUNT_PATH_MAX]) -> Option<usize> {
-    let table = mounts();
-    let (name, _) = table.mount_of(dev)?;
-    let mut n = 0;
-    for part in ["/mnt/", name] {
-        let room = out.len() - n;
-        let take = part.len().min(room);
-        out[n..n + take].copy_from_slice(&part.as_bytes()[..take]);
-        n += take;
+/// Answer [`thyra_kernel::dev::storage_on`]: the platform's half of the
+/// seam the kernel publishes, installed once at bring-up so a board's
+/// own commands can ask a question whose answer lives in a crate they
+/// cannot see.
+///
+/// A live mount is a table lookup. "Formatted but nobody has it open"
+/// is not: it means reading the device and seeing whether a superblock
+/// is there.
+pub fn storage_lookup(dev: &dev::Device, out: &mut [u8; dev::MOUNT_PATH_MAX]) -> dev::Storage {
+    {
+        let table = mounts();
+        if let Some((name, _)) = table.mount_of(dev) {
+            let mut n = 0;
+            for part in ["/mnt/", name] {
+                let room = out.len() - n;
+                let take = part.len().min(room);
+                out[n..n + take].copy_from_slice(&part.as_bytes()[..take]);
+                n += take;
+            }
+            return dev::Storage::Mounted(n);
+        }
     }
-    Some(n)
+    // Not mounted, so ask the device itself: the same probe `mount`
+    // does, minus keeping the result. It needs the buffers of a slot
+    // nothing is using, and no free slot means no way to look.
+    let Some(bufs) = format_buffers() else {
+        return dev::Storage::Formatted;
+    };
+    if let Some(flash) = dev.flash {
+        match thyra_lfs::Volume::mount(RegistryFlash(flash), bufs) {
+            Ok(_) => return dev::Storage::Formatted,
+            // Only "there is no filesystem here" clears a device. An
+            // I/O error means the question went unanswered, which is
+            // not the same as a no.
+            Err(FsError::NoFilesystem) => {}
+            Err(_) => return dev::Storage::Formatted,
+        }
+    }
+    if let Some(block) = dev.block {
+        return match thyra_fs::Volume::mount(RegistryDisk(block)) {
+            Ok(_) => dev::Storage::Formatted,
+            Err(FsError::NoFilesystem) => dev::Storage::Blank,
+            Err(_) => dev::Storage::Formatted,
+        };
+    }
+    dev::Storage::Blank
 }
 
 /// The table, locked. Do not call anything that locks it again from

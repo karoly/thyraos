@@ -228,13 +228,23 @@ static QSPI_DEVICE: dev::Device = dev::Device {
 static mut QSPI_BUF: [u8; 256] = [0; 256];
 
 thyra_cmd::command!("qspitest", "qspitest: erase, program and read back the flash's last sector", |_| {
-    // This erases a real sector of the real part. That was harmless
-    // while the flash only ever held a volume somebody had mounted by
-    // hand; it stops being harmless the moment a board mounts a root
-    // from it at boot, so ask before destroying.
+    // This erases and reprograms the flash's last sector, which a
+    // filesystem on this part owns like any other: littlefs is
+    // formatted across the whole device, so there is no spare corner
+    // to test in. Whether anything has it mounted is beside the point,
+    // so refuse on any filesystem at all, not just a live one.
     let mut at = [0u8; dev::MOUNT_PATH_MAX];
-    if let Some(path) = dev::mounted_at(&QSPI_DEVICE, &mut at) {
-        return kprintln!("qspitest: flash0 is mounted at {path}. `umount flash0` first");
+    match dev::storage_on(&QSPI_DEVICE, &mut at) {
+        dev::Storage::Blank => {}
+        dev::Storage::Mounted(n) => {
+            let path = core::str::from_utf8(&at[..n]).unwrap_or("?");
+            return kprintln!("qspitest: flash0 is mounted at {path}. `umount flash0` first");
+        }
+        dev::Storage::Formatted => {
+            return kprintln!(
+                "qspitest: flash0 holds a filesystem, and this test erases a sector of it. `mkfs flash0 yes` first if the contents are expendable"
+            );
+        }
     }
     if let Err(e) = qspi_up() {
         return kprintln!("qspitest: controller did not come up ({e:?})");

@@ -940,7 +940,7 @@ fn tabcomp(_: usize) {
     // Let anything holding a `&Device` ask whether a filesystem is
     // live on it, including a board's own commands, which cannot see
     // this crate.
-    thyra_kernel::dev::set_mount_lookup(mounts::mount_lookup);
+    thyra_kernel::dev::set_storage_lookup(mounts::storage_lookup);
     // Install this image's filesystem behind the application ABI, so a
     // loaded app can open/read/write files (ADR 0002).
     crate::fsabi::install();
