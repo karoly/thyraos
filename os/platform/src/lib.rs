@@ -583,8 +583,16 @@ fn exec_fallback(line: &str) -> bool {
         Some(p) => (p.trim_end(), true),
         None => (line, false),
     };
-    if word.is_empty() || word.contains(' ') {
-        return false; // apps take no arguments yet
+    // The first word names the program; the rest is its argument
+    // string, handed over whole rather than split into an argv. A
+    // program that wants words splits them itself, and the ABI stays
+    // one pull instead of an array of pointers into the loader's span.
+    let (word, args) = match word.split_once(' ') {
+        Some((w, rest)) => (w, rest.trim()),
+        None => (word, ""),
+    };
+    if word.is_empty() {
+        return false;
     }
     // A bare word means "a file in the CURRENT directory", nothing
     // else: no search path, no surprises. Anything with a '/' is an
@@ -596,7 +604,7 @@ fn exec_fallback(line: &str) -> bool {
     let name_full = path.rsplit('/').next().unwrap_or("app");
     if let Some(data) = rom_file(path) {
         // A built-in app runs straight from the image, no volume needed.
-        return run_image(word, name_full, true, background, |ld| {
+        return run_image(word, name_full, args, true, background, |ld| {
             ld.feed(data).map_err(FeedError::Load)
         });
     }
@@ -611,7 +619,7 @@ fn exec_fallback(line: &str) -> bool {
         return false;
     }
     let name = name_full.split('.').next().unwrap_or(name_full);
-    run_image(word, name, explicit, background, |ld| {
+    run_image(word, name, args, explicit, background, |ld| {
         let mut ferr = None;
         let streamed = with_volume(path, |vol, inner| {
             vol.read_with(inner, |chunk| match ld.feed(chunk) {
@@ -647,6 +655,7 @@ enum FeedError {
 fn run_image(
     word: &str,
     name: &str,
+    args: &str,
     explicit: bool,
     background: bool,
     feed: impl FnOnce(&mut thyra_kernel::loader::Loader) -> Result<(), FeedError>,
@@ -682,7 +691,7 @@ fn run_image(
     // Daemons (self-declared in the header) never hold the console;
     // interactive apps do, unless '&' backgrounds.
     let daemon = ld.is_daemon();
-    match ld.finish(name, 2) {
+    match ld.finish_with_args(name, 2, args) {
         Ok(tid) => {
             if daemon || background {
                 // Let the app's start-up output land first, so the
@@ -691,7 +700,14 @@ fn run_image(
                 kprintln!("{name}: running in the background, thread {}", tid.index());
             } else {
                 sched::join(tid);
+                // The status has to be read before the span is reaped,
+                // which is where it lives. Nothing is printed for zero:
+                // a program that worked should be silent about it.
+                let status = thyra_kernel::loader::status_of(tid);
                 thyra_kernel::loader::reap();
+                if let Some(code) = status.filter(|&c| c != 0) {
+                    kprintln!("{name}: exit {code}");
+                }
             }
             true
         }

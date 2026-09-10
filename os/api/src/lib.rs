@@ -19,7 +19,7 @@
 
 #![no_std]
 
-pub const API_VERSION: u32 = 6;
+pub const API_VERSION: u32 = 7;
 
 /// Everything an application may call; versioned, append-only.
 #[repr(C)]
@@ -127,6 +127,11 @@ pub struct ThyraApi {
         to: *const u8,
         to_len: usize,
     ) -> i32,
+    /// This program's argument string, copied into `out`: the length
+    /// written, or a negative [`AbiError`]. A pull rather than a second
+    /// entry-point parameter, so the TAP2 header keeps its shape and an
+    /// app that wants no arguments need not mention them.
+    pub args: extern "C" fn(out: *mut u8, cap: usize) -> i32,
 }
 
 /// Open flags for [`ThyraApi::fs_open`], combined with OR.
@@ -354,8 +359,12 @@ impl AbiThreadInfo {
     }
 }
 
-/// The application entry point signature the loader will call.
-pub type AppEntry = extern "C" fn(api: *const ThyraApi);
+/// The application entry point signature the loader calls.
+///
+/// The return value is the exit status, in the Unix sense: zero for
+/// success, anything else a failure the caller may act on. A program
+/// that cannot say whether it worked is a program a script cannot use.
+pub type AppEntry = extern "C" fn(api: *const ThyraApi) -> i32;
 
 /// Safe wrappers, so application code reads like kernel-side code.
 #[derive(Clone, Copy)]
@@ -508,6 +517,20 @@ impl Api {
         match (self.raw.key_read)() {
             k if (0..=255).contains(&k) => Some(k as u8),
             _ => None,
+        }
+    }
+
+    /// The rest of the command line, everything after this program's
+    /// own name, trimmed. Empty when it was invoked with none.
+    ///
+    /// The caller lends the buffer, so an app decides for itself what
+    /// it is willing to receive; a longer argument string is truncated
+    /// rather than refused.
+    pub fn args<'a>(&self, out: &'a mut [u8]) -> &'a str {
+        let n = (self.raw.args)(out.as_mut_ptr(), out.len());
+        match usize::try_from(n) {
+            Ok(n) => core::str::from_utf8(&out[..n.min(out.len())]).unwrap_or(""),
+            Err(_) => "",
         }
     }
 

@@ -524,10 +524,23 @@ static TABLE: ThyraApi = ThyraApi {
     fs_rmdir: api_fs_rmdir,
     fs_remove: api_fs_remove,
     fs_rename: api_fs_rename,
+    args: api_args,
 };
 
 /// The table a loader (or a built-in proof app) hands to an
 /// application's entry point.
+/// The calling program's argument string. Zero for anything that is
+/// not a loaded program, which is the honest answer: the kernel's own
+/// tasks were not invoked with a command line.
+extern "C" fn api_args(out: *mut u8, cap: usize) -> i32 {
+    if out.is_null() || cap == 0 {
+        return 0;
+    }
+    // SAFETY: the caller lends `cap` writable bytes at `out`.
+    let buf = unsafe { core::slice::from_raw_parts_mut(out, cap) };
+    crate::loader::args_of(buf) as i32
+}
+
 pub fn table() -> &'static ThyraApi {
     &TABLE
 }

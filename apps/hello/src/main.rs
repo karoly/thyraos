@@ -29,10 +29,12 @@ fn square(x: u32) -> u32 {
 }
 
 #[no_mangle]
-pub extern "C" fn app_main(raw: *const ThyraApi) {
+pub extern "C" fn app_main(raw: *const ThyraApi) -> i32 {
     // SAFETY: the loader passes the kernel's live table.
     let Ok(api) = (unsafe { Api::from_raw(raw) }) else {
-        return;
+        // A kernel too old to run this: the one failure it can report
+        // before it has anything to report with.
+        return 1;
     };
     api.print(GREETING);
 
@@ -59,6 +61,15 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
     } else {
         "app(hello): FAIL\n"
     });
+
+    // Proof that a program is given what followed its name.
+    let mut argbuf = [0u8; 64];
+    let args = api.args(&mut argbuf);
+    if !args.is_empty() {
+        api.print("app(hello): args '");
+        api.print(args);
+        api.print("'\n");
+    }
 
     // Then stay resident: blink a board LED if there is one (LD7 on
     // the DISCO), otherwise just idle. `kill <id>` ends the task and

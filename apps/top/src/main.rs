@@ -95,10 +95,10 @@ fn row(f: &mut Frame, i: usize, t: &AbiThreadInfo, share_pm: u32) {
 }
 
 #[no_mangle]
-pub extern "C" fn app_main(raw: *const ThyraApi) {
+pub extern "C" fn app_main(raw: *const ThyraApi) -> i32 {
     // SAFETY: the loader passes the kernel's live table.
     let Ok(api) = (unsafe { Api::from_raw(raw) }) else {
-        return;
+        return 1;
     };
     let sys = api.sys_info();
     let hz = sys.tick_hz.max(1);
@@ -116,7 +116,7 @@ pub extern "C" fn app_main(raw: *const ThyraApi) {
         while let Some(k) = api.key() {
             if matches!(k, b'q' | b'Q' | 0x1b | 0x03) {
                 api.print("\x1b[?25h\x1b[2J\x1b[Htop: bye\n");
-                return;
+                return 0;
             }
         }
 

@@ -82,6 +82,13 @@ unsafe fn arena_slice(off: usize, len: usize) -> &'static mut [u8] {
 /// its task yet.
 const LOADING: usize = usize::MAX;
 
+/// The longest argument string a program can be given.
+///
+/// Short on purpose: a command line, not a document. What does not fit
+/// is truncated rather than refused, because a program that is handed
+/// eighty characters of a hundred should say so itself.
+pub const ARGS_MAX: usize = 64;
+
 #[derive(Clone, Copy)]
 struct Span {
     off: usize,
@@ -89,6 +96,14 @@ struct Span {
     /// The owning thread once spawned, or [`LOADING`] while a `Loader`
     /// still holds the span.
     tid: usize,
+    /// What the caller passed after the program's name, and how much of
+    /// it. Kept beside the span rather than in a global, because up to
+    /// [`MAX_APPS`] programs run at once and each has its own.
+    args: [u8; ARGS_MAX],
+    args_len: usize,
+    /// The exit status once the program has returned, `None` while it
+    /// is still running. Read after a join, before the span is reaped.
+    status: Option<i32>,
 }
 
 static SPANS: Mutex<[Option<Span>; MAX_APPS]> = Mutex::new([None; MAX_APPS]);
@@ -313,7 +328,14 @@ impl Loader {
                 })
             }
         };
-        spans[slot] = Some(Span { off, len: needed, tid: LOADING });
+        spans[slot] = Some(Span {
+            off,
+            len: needed,
+            tid: LOADING,
+            args: [0; ARGS_MAX],
+            args_len: 0,
+            status: None,
+        });
         drop(spans);
         self.off = off;
         self.len = needed;
@@ -390,7 +412,13 @@ impl Loader {
 
     /// Validate completeness, make the code executable, spawn the app
     /// under `name` (truncated to 15 bytes; shown by ps and top).
-    pub fn finish(mut self, name: &str, prio: u8) -> Result<sched::ThreadId, LoadError> {
+    pub fn finish(self, name: &str, prio: u8) -> Result<sched::ThreadId, LoadError> {
+        self.finish_with_args(name, prio, "")
+    }
+
+    /// As [`finish`](Self::finish), giving the program the rest of the
+    /// command line. It reads this back through the ABI's `args`.
+    pub fn finish_with_args(mut self, name: &str, prio: u8, args: &str) -> Result<sched::ThreadId, LoadError> {
         if !matches!(self.state, State::Complete) {
             return Err(LoadError::Truncated);
         }
@@ -434,7 +462,17 @@ impl Loader {
         .map_err(|_| LoadError::Spawn)?;
         // Hand the span to the running task; clear `slot` so Drop does
         // not free it.
-        SPANS.lock()[slot] = Some(Span { off: self.off, len: self.len, tid: tid.index() });
+        let mut argbuf = [0u8; ARGS_MAX];
+        let n = args.len().min(ARGS_MAX);
+        argbuf[..n].copy_from_slice(&args.as_bytes()[..n]);
+        SPANS.lock()[slot] = Some(Span {
+            off: self.off,
+            len: self.len,
+            tid: tid.index(),
+            args: argbuf,
+            args_len: n,
+            status: None,
+        });
         self.slot = None;
         Ok(tid)
     }
@@ -461,7 +499,57 @@ impl Default for Loader {
 extern "C" fn app_trampoline(entry: usize) {
     // SAFETY: `entry` is the relocated entry point of a validated app.
     let entry: thyra_api::AppEntry = unsafe { core::mem::transmute(entry) };
-    entry(api::table());
+    let status = entry(api::table());
+    // Recorded against the span, which outlives the thread until it is
+    // reaped, so a caller that joined can still ask how it went. Found
+    // by this stack's address rather than by thread id: see
+    // `span_containing`.
+    let addr = core::ptr::addr_of!(status) as usize;
+    let mut spans = SPANS.lock();
+    if let Some(span) = span_containing(&mut spans, addr) {
+        span.status = Some(status);
+    }
+}
+
+/// The span whose memory contains `addr`.
+///
+/// Callers running *as* a program find their span this way rather than
+/// by thread id, and the difference is not cosmetic: a program can run
+/// to completion before `finish` has written its id into the span. A
+/// 52-byte app that only returns a status did exactly that, and its
+/// status went nowhere. A stack address is inside the span from the
+/// moment the span is reserved, which is before anything can run.
+fn span_containing(spans: &mut [Option<Span>; MAX_APPS], addr: usize) -> Option<&mut Span> {
+    let base = arena_base();
+    spans.iter_mut().flatten().find(|s| {
+        let start = base + s.off;
+        addr >= start && addr < start + s.len
+    })
+}
+
+/// The exit status of the program that ran as `tid`, once it has
+/// returned. `None` while it runs, and after its span is reaped.
+///
+/// By thread id, because the asker is not the program: the shell has
+/// joined it and is standing on its own stack.
+pub fn status_of(tid: sched::ThreadId) -> Option<i32> {
+    SPANS.lock().iter().flatten().find(|s| s.tid == tid.index())?.status
+}
+
+/// The calling program's argument string, copied into `out`; how many
+/// bytes were written. Zero for a caller that is not a loaded program.
+pub fn args_of(out: &mut [u8]) -> usize {
+    // A local, so its address is on the caller's stack: inside the
+    // program's own span when a program is asking.
+    let probe = 0u8;
+    let addr = core::ptr::addr_of!(probe) as usize;
+    let mut spans = SPANS.lock();
+    let Some(span) = span_containing(&mut spans, addr) else {
+        return 0;
+    };
+    let n = span.args_len.min(out.len());
+    out[..n].copy_from_slice(&span.args[..n]);
+    n
 }
 
 /// Free the arena spans of apps whose tasks have exited and been reaped.
