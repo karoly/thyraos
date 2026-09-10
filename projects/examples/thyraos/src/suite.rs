@@ -1420,6 +1420,24 @@ fn timing_tests() {
         let mut worst = 0u32;
         let mut sum = 0u64;
         const N: u32 = 64;
+        // Warm the path first, untimed. These parts fetch from flash
+        // with wait states and no instruction cache, so the first trip
+        // through the vector, the dispatch and the handler pays for
+        // filling the prefetch buffers, and it is the one trip a
+        // steady-state latency figure should not include. Measured on
+        // the FRDM-MCXN947 the cold sample ran 1811 cycles against
+        // 1016 warm, so leaving it in reported an 80 % worst case that
+        // moved whenever an unrelated static changed size and pushed
+        // this code along in flash.
+        for _ in 0..4 {
+            IRQ_STAMP.store(0, Ordering::Release);
+            unsafe { core::ptr::write_volatile(ispr, bit) };
+            for _ in 0..1_000_000 {
+                if IRQ_STAMP.load(Ordering::Acquire) != 0 {
+                    break;
+                }
+            }
+        }
         for _ in 0..N {
             IRQ_STAMP.store(0, Ordering::Release);
             let t0 = cyc::now();
