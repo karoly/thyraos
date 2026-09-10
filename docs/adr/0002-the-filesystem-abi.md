@@ -36,8 +36,15 @@ kernel, which must not depend on `platform`.
   The filesystem layer writes whole files (`create` replaces, then
   `finish`) and reads sequentially, so there is no seek and no append;
   `open` for write is create-or-replace and `close` is the commit point.
-  Paths are absolute `/mnt/<vol>/...` strings; there is no cwd in the
-  ABI. Formatting and mounting stay shell commands, not app calls.
+  Paths are absolute strings and there is no cwd in the ABI. Formatting
+  and mounting stay shell commands, not app calls.
+
+  Amended by ADR 0007: the paths were `/mnt/<vol>/...` and no other
+  shape. They now also include the root volume, so an app reaches
+  `/bin` and `/etc` on a board that has one. What did not change is the
+  ceiling: the ABI resolves paths on mounted volumes, never `/dev` or
+  `/sys`, which stay behind the linked commands where the driver status
+  callbacks live.
 
 - **The handle pool lives in `platform`, reclaimed by owner liveness.**
   The pool holds `Vol` cursors and writers, so it cannot live in the
