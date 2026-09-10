@@ -61,21 +61,3 @@ pub fn up(
     // M33 has no data cache, so the DMA needs no maintenance.
     unsafe { Eth::up(ENET_BASE, dwmac::COHERENT, ram, mac, speed100, full_duplex) }
 }
-
-/// A locally-administered MAC address for this part.
-///
-/// The STM32H7's copy of this function hashes the die's unique
-/// identifier, so every board gets its own address. This part exposes
-/// no such number: `SYSCON`'s `DEVICE_ID0` is the part type and the
-/// ROM revision, the same on every MCXN947, and the die's real serial
-/// lives in flash information the memory unit has to be commanded for.
-/// So the address below is FIXED, and two of these boards on one
-/// segment would collide. `cat /dev/eth0` prints it, which is how that
-/// would be recognised rather than puzzled over. The fitted QSPI
-/// flash carries a 64-bit serial of its own (command 0x4B), which is
-/// the obvious source once the FlexSPI driver has a sequence for it.
-pub fn board_mac() -> [u8; 6] {
-    // Locally administered, unicast; "z" for ThyraOS; then this
-    // part's own type, so it is at least not the STM32's range.
-    [0x02, 0x7A, 0x4D, 0x43, 0x58, 0x4E]
-}

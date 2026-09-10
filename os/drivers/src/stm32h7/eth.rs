@@ -10,7 +10,7 @@
 //! are stack guards), so coherence is explicit and passed to the
 //! shared driver as the two operations below.
 
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::write_volatile;
 
 use super::rcc;
 use crate::dwmac;
@@ -85,24 +85,3 @@ pub fn up(
     unsafe { Eth::up(ETH_BASE, COHERENCE, ram, mac, speed100, full_duplex) }
 }
 
-/// A locally-administered MAC address seeded from the die's unique id
-/// (UID at 0x1FF1_E800, RM0399): stable per board, colliding with
-/// nothing manufactured.
-pub fn board_mac() -> [u8; 6] {
-    let uid = unsafe {
-        [
-            read_volatile(0x1FF1_E800usize as *const u32),
-            read_volatile(0x1FF1_E804usize as *const u32),
-            read_volatile(0x1FF1_E808usize as *const u32),
-        ]
-    };
-    let h = uid[0] ^ uid[1].rotate_left(11) ^ uid[2].rotate_left(22);
-    [
-        0x02, // locally administered, unicast
-        0x7A, // "z" for ThyraOS
-        (h >> 24) as u8,
-        (h >> 16) as u8,
-        (h >> 8) as u8,
-        h as u8,
-    ]
-}

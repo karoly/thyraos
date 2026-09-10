@@ -118,7 +118,8 @@ pub const SEQ_ERASE_SECTOR: u32 = 5;
 pub const SEQ_PAGE_PROGRAM: u32 = 7;
 pub const SEQ_READ_STATUS2: u32 = 10;
 pub const SEQ_READ_SINGLE: u32 = 11;
-const SEQUENCES: usize = 12;
+pub const SEQ_READ_UNIQUE_ID: u32 = 12;
+const SEQUENCES: usize = 13;
 
 /// The table, four words a sequence.
 const fn table() -> [u32; SEQUENCES * 4] {
@@ -146,6 +147,11 @@ const fn table() -> [u32; SEQUENCES * 4] {
     let rs = (SEQ_READ_SINGLE * 4) as usize;
     t[rs] = seq(instr(CMD_SDR, PAD1, 0x03), instr(CMD_RADDR_SDR, PAD1, 0x18));
     t[rs + 1] = seq(instr(CMD_READ_SDR, PAD1, 0x00), instr(CMD_STOP, PAD1, 0));
+    let u = (SEQ_READ_UNIQUE_ID * 4) as usize;
+    // 0x4B: the command, then four dummy bytes, then the eight-byte
+    // factory serial. All single-pad, so the dummy is 32 clocks.
+    t[u] = seq(instr(CMD_SDR, PAD1, 0x4B), instr(CMD_DUMMY_SDR, PAD1, 0x20));
+    t[u + 1] = seq(instr(CMD_READ_SDR, PAD1, 0x00), instr(CMD_STOP, PAD1, 0));
     t
 }
 
@@ -341,6 +347,16 @@ pub fn write(seq_index: u32, addr: u32, data: &[u8]) -> Result<(), Error> {
 pub fn jedec_id() -> Result<[u8; 3], Error> {
     let mut id = [0u8; 3];
     read(SEQ_READ_ID, 0, &mut id)?;
+    Ok(id)
+}
+
+/// The flash chip's 64-bit factory serial (`0x4B`). Every W25Q part
+/// leaves the factory with a different one, which makes it the only
+/// number on this board that is this board's alone: the MCXN947 itself
+/// has no die serial to read.
+pub fn unique_id() -> Result<[u8; 8], Error> {
+    let mut id = [0u8; 8];
+    read(SEQ_READ_UNIQUE_ID, 0, &mut id)?;
     Ok(id)
 }
 

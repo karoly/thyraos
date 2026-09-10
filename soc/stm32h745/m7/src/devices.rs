@@ -7,6 +7,7 @@
 use board_current as board;
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
+use thyra_kernel::machine;
 
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
@@ -32,6 +33,11 @@ static RNG_DEVICE: dev::Device = dev::Device {
 /// Put the chip's devices in the registry. Called once from the
 /// M7's `platform_tasks`, before the board's own.
 pub fn register() {
+    // Where this board's identity comes from, and so its MAC address:
+    // the die serial, which every part in the family carries and no
+    // two of them share. A board with something better registers over
+    // this afterwards.
+    machine::set_id_source(thyra_drivers::stm32h7::id::machine_id);
     for d in [&CONSOLE_DEVICE, &RNG_DEVICE] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);

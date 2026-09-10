@@ -21,6 +21,7 @@ const CMD_RDSR: u8 = 0x05;
 const CMD_WREN: u8 = 0x06;
 const CMD_PP: u8 = 0x02;
 const CMD_SSE_4K: u8 = 0x20;
+const CMD_RUID: u8 = 0x4B;
 
 const SR_WIP: u8 = 1 << 0;
 
@@ -56,6 +57,24 @@ impl<B: SpiBus, CS: OutputPin> SpiNor<B, CS> {
         nor.size = 1usize << id[2];
         nor.id = id;
         Some((nor, id))
+    }
+
+    /// The chip's 64-bit factory serial (`0x4B`, four dummy bytes and
+    /// then eight out), when the fitted part has one.
+    ///
+    /// Not every NOR implements it: Winbond and Macronix parts do,
+    /// several others ignore the command and clock out a constant.
+    /// A run of all-zero or all-one bytes is therefore read as "this
+    /// chip has no serial" rather than as a serial, because a board
+    /// that took the constant for an identity would give every board
+    /// like it the same one.
+    pub fn unique_id(&mut self) -> Option<[u8; 8]> {
+        let mut id = [0u8; 8];
+        self.txn(&[CMD_RUID, 0, 0, 0, 0], &mut id).ok()?;
+        if id == [0; 8] || id == [0xFF; 8] {
+            return None;
+        }
+        Some(id)
     }
 
     /// The (manufacturer, type, capacity) triple `probe` read.

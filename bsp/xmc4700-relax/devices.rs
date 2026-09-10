@@ -11,6 +11,7 @@ use thyra_drivers::xmc4::{gpio, sdmmc};
 use thyra_hal::{NoDevice, OutputPin};
 use thyra_kernel::dev::{self, Block, LazyBlock};
 use thyra_kernel::kprintln;
+use thyra_kernel::machine;
 
 // ---- microSD slot ----------------------------------------------------------
 
@@ -312,7 +313,32 @@ thyra_cmd::command!("erutest", "erutest: prove ERU0 sees an edge on a pin", |_| 
     );
 });
 
+/// What this board answers "which board are you?" with.
+///
+/// The XMC4700 publishes a chip id that names the part and its step,
+/// not the individual die, so there is no serial to read out of the
+/// microcontroller. The NOR next to it may have one: the JEDEC serial
+/// command is answered by some makers' parts and ignored by others,
+/// and the fitted Micron is in the second group as often as not. So
+/// this asks, and if the chip has nothing to say, falls back to a
+/// constant that is this board model's rather than this board's.
+///
+/// The difference matters when two Relax Kits share a segment: on the
+/// constant they collide, and `cat /dev/eth0` is where that shows up,
+/// because it prints which of the two answers it got.
+const MODEL_ID: &[u8] = b"xmc4700-relax";
+
+fn machine_id(out: &mut [u8; 16]) -> Option<(usize, machine::Source)> {
+    if let Ok(Some(id)) = FLASH.with(|f| Ok(f.nor().unique_id())) {
+        out[..8].copy_from_slice(&id);
+        return Some((8, machine::Source::Board));
+    }
+    out[..MODEL_ID.len()].copy_from_slice(MODEL_ID);
+    Some((MODEL_ID.len(), machine::Source::Model))
+}
+
 pub fn register() {
+    machine::set_id_source(machine_id);
     for d in [&SD_DEVICE, &QFLASH_DEVICE, &PWM_DEVICE] {
         if !dev::register(d) {
             kprintln!("devreg: could not register {}", d.name);

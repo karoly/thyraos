@@ -304,6 +304,27 @@ command!("lscore", "cores of this SoC, arch and clock", |_| {
     }
 });
 
+command!("machine", "this board's identity and the MAC it gives", |_| {
+    let p = thyra_kernel::platform();
+    kprintln!("  board   {}", p.platform);
+    let mut buf = [0u8; 16];
+    let (n, source) = thyra_kernel::machine::id(&mut buf);
+    kprint!("  id      ");
+    for b in &buf[..n] {
+        kprint!("{b:02x}");
+    }
+    kprintln!("");
+    kprintln!("  source  {}", source.as_str());
+    let (m, _) = thyra_kernel::machine::mac_address();
+    kprintln!(
+        "  mac     {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        m[0], m[1], m[2], m[3], m[4], m[5]
+    );
+    if !source.unique() {
+        kprintln!("  two of these on one segment would answer to the same address");
+    }
+});
+
 command!("lsmem", "memory map: kind, size and speed", |_| {
     let p = thyra_kernel::platform();
     if p.memories.is_empty() {

@@ -20,6 +20,7 @@ pub mod fmc;
 pub mod gpio;
 pub mod hsem;
 pub mod i2c;
+pub mod id;
 pub mod iwdg;
 pub mod ltdc;
 pub mod pins;

@@ -361,11 +361,3 @@ impl thyra_hal::EthDevice for Eth {
         Eth::recv(self, out)
     }
 }
-
-/// A locally-administered MAC address. Unlike the H7 there is no
-/// documented per-die unique id on this part (Zephyr resorts to a
-/// random MAC here), so this is a constant: fine for one board on a
-/// LAN, and the 0x02 bit keeps it out of every manufactured range.
-pub fn board_mac() -> [u8; 6] {
-    [0x02, 0x7A, 0xC4, 0x70, 0x0E, 0x01] // "z", "C4700E"-ish
-}

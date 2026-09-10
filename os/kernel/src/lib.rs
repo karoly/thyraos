@@ -21,6 +21,7 @@ pub mod init;
 pub mod ipc;
 pub mod irq;
 pub mod loader;
+pub mod machine;
 pub mod mem;
 pub mod pool;
 pub mod queue;

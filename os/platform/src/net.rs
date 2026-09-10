@@ -25,13 +25,14 @@ use thyra_kernel::sync::Mutex;
 use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpEnd};
 
 /// What differs per board: pad routing, the MDIO bus and MAC device
-/// types, the MAC address source, and whether an RTC is wired.
+/// types, and whether an RTC is wired. The MAC address is not in here:
+/// it is derived from the machine's identity, which the kernel keeps
+/// and the board registers a source for.
 #[cfg(feature = "eth-stm32h7")]
 mod glue {
     use board_current as board;
     use thyra_drivers::stm32h7::{eth, gpio, rtc};
 
-    pub use eth::board_mac;
     pub use eth::RAM_CLAIM;
     pub type Dev = eth::Eth;
 
@@ -68,7 +69,6 @@ mod glue {
     use board_current as board;
     use thyra_drivers::xmc4::{eth, gpio};
 
-    pub use eth::board_mac;
     pub use eth::RAM_CLAIM;
     pub type Dev = eth::Eth;
 
@@ -130,7 +130,6 @@ mod glue {
     use board_current as board;
     use thyra_drivers::mcxn::{eth, port, rtc};
 
-    pub use eth::board_mac;
     pub use eth::RAM_CLAIM;
     pub type Dev = eth::Eth;
 
@@ -240,7 +239,7 @@ mod link {
             return Err("no link (cable?)");
         }
         let (speed100, full_duplex) = phy::negotiated(&mut mdio, addr);
-        let mac = glue::board_mac();
+        let (mac, _) = thyra_kernel::machine::mac_address();
         let dev = glue::dev_up(&mac, speed100, full_duplex).ok_or("MAC DMA reset stuck")?;
         Ok((dev, mac))
     }
@@ -272,10 +271,11 @@ mod link {
             if full { "full" } else { "half" },
             if bmsr & phy::BMSR_ANEG_DONE != 0 { ", negotiated" } else { "" }
         );
-        let m = glue::board_mac();
+        let (m, source) = thyra_kernel::machine::mac_address();
         thyra_kernel::kprintln!(
-            "  mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (`net` brings IP up over it)",
-            m[0], m[1], m[2], m[3], m[4], m[5]
+            "  mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, from {}",
+            m[0], m[1], m[2], m[3], m[4], m[5],
+            source.as_str()
         );
     }
 

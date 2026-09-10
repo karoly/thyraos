@@ -7,6 +7,7 @@ use thyra_drivers::mcxn::{ctimer, flexspi, gpio, gpioirq, i3c, port, syscon};
 use thyra_hal::NoDevice;
 use thyra_kernel::dev;
 use thyra_kernel::dev::LazyBlock;
+use thyra_kernel::machine;
 use thyra_kernel::kprintln;
 
 // ---- PWM on the red LED ------------------------------------------------------------
@@ -274,7 +275,28 @@ thyra_cmd::command!("qspitest", "qspitest: erase, program and read back the flas
     }
 });
 
+/// What this board answers "which board are you?" with.
+///
+/// The MCXN947 has no die serial: NXP's part gives a device id that
+/// says which part it is, not which one of them this is. The flash
+/// soldered next to it does have one, 64 bits programmed at the
+/// Winbond factory, so the board's identity is the flash's. It is
+/// read lazily, the first time anything asks, because that is later
+/// than boot and the controller is up by then anyway.
+fn machine_id(out: &mut [u8; 16]) -> Option<(usize, machine::Source)> {
+    qspi_up().ok()?;
+    let id = flexspi::unique_id().ok()?;
+    // A part that ignored the command clocks out a constant; that is
+    // the same on every board and so is not an identity.
+    if id == [0; 8] || id == [0xFF; 8] {
+        return None;
+    }
+    out[..8].copy_from_slice(&id);
+    Some((8, machine::Source::Board))
+}
+
 pub fn register() {
+    machine::set_id_source(machine_id);
     for d in [&PWM_DEVICE, &TEMP_DEVICE, &QSPI_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
