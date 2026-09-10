@@ -1429,14 +1429,31 @@ fn timing_tests() {
         // 1016 warm, so leaving it in reported an 80 % worst case that
         // moved whenever an unrelated static changed size and pushed
         // this code along in flash.
+        // Let the boot settle first. The samples are otherwise identical
+        // to the cycle, except for a burst early in the run: on a
+        // dual-core board the peer's own boot lines arrive over the
+        // doorbell and are pumped to the console, and an interrupt
+        // taken while that is happening is a measurement of the pump,
+        // not of the dispatch. MEASURED: six consecutive samples at
+        // ~1800 cycles inside an otherwise flat 970.
+        sched::sleep_ms(100);
+        // The warm-up runs the measured body exactly, results
+        // discarded. Warming only the handler is not enough: the
+        // caller's own `cyc::now()` is a second call site at its own
+        // address, and leaving that one cold put a single 1865-cycle
+        // sample into an otherwise 970-cycle run.
         for _ in 0..4 {
             IRQ_STAMP.store(0, Ordering::Release);
+            let t0 = cyc::now();
             unsafe { core::ptr::write_volatile(ispr, bit) };
+            let mut stamp = 0;
             for _ in 0..1_000_000 {
-                if IRQ_STAMP.load(Ordering::Acquire) != 0 {
+                stamp = IRQ_STAMP.load(Ordering::Acquire);
+                if stamp != 0 {
                     break;
                 }
             }
+            let _ = stamp.wrapping_sub(t0);
         }
         for _ in 0..N {
             IRQ_STAMP.store(0, Ordering::Release);
