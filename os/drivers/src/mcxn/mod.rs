@@ -24,6 +24,7 @@ pub mod adc;
 pub mod crc;
 pub mod ctimer;
 pub mod dma;
+pub mod eth;
 pub mod flexspi;
 pub mod freqme;
 pub mod gpio;

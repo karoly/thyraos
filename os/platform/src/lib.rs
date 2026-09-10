@@ -55,6 +55,7 @@ static ANCHOR_AMP: fn(u8) -> Option<thyra_shell::PeerState> = amp::probe_peer;
 #[cfg(any(
     feature = "eth-stm32h7",
     feature = "eth-xmc4",
+    feature = "eth-mcxn",
     feature = "eth-imx7",
     feature = "wifi-bcm43xx"
 ))]
@@ -62,6 +63,7 @@ mod net;
 #[cfg(any(
     feature = "eth-stm32h7",
     feature = "eth-xmc4",
+    feature = "eth-mcxn",
     feature = "eth-imx7",
     feature = "wifi-bcm43xx"
 ))]
@@ -75,7 +77,12 @@ pub use net::attach_wifi;
 // give. See ADR 0003.
 #[cfg(feature = "wifi-bcm43xx")]
 pub use net::wlan_status;
-#[cfg(feature = "eth-imx7")]
+#[cfg(any(
+    feature = "eth-stm32h7",
+    feature = "eth-xmc4",
+    feature = "eth-mcxn",
+    feature = "eth-imx7"
+))]
 pub use net::eth_status;
 
 // ---- device tree (firmware-passed FDT) -------------------------------------

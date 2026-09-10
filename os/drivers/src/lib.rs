@@ -10,6 +10,7 @@ pub mod bitbang_spi;
 pub mod ft5336;
 pub mod nrf53;
 pub mod pfuze3000;
+pub mod dwmac;
 pub mod phy;
 pub mod rtt;
 pub mod gicv2;

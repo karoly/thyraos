@@ -120,6 +120,17 @@
         thyra,export = "ADC0";
     };
 
+    /* ENET, the Ethernet MAC: a Synopsys EQOS, the same IP ST ships
+     * on the STM32H7, so it is driven by the shared `dwmac` layer. Its
+     * NVIC line is ETHERNET_IRQn, 139. The PHY, its address and the
+     * nine RMII pins are the board's. */
+    ethernet@40100000 {
+        label = "ENET0";
+        compatible = "nxp,enet-qos";
+        reg = <0x40100000 0x2000>;
+        interrupts = <139>;
+    };
+
     /* The PowerQUAD, NXP's DSP accelerator, the same block the
      * LPC55S69 carries. Five engines behind one control register:
      * a scalar coprocessor reached by ARM coprocessor instructions on
@@ -167,8 +178,10 @@
     /* 2 MiB of flash in two 1 MiB blocks. The main SRAM at
      * 0x2000_0000 is 416 KiB (readable to 0x2006_8000 on silicon, a
      * FAULT above it). Flash and RAM are split between the two
-     * kernels: core 0 owns the first flash block and the first 224 KiB
+     * kernels: core 0 owns the first flash block and the first 176 KiB
      * of the main SRAM (its suite image needs 130, the shell 119),
+     * with the 48 KiB above it set aside for the Ethernet DMA's rings
+     * and buffers and the network daemon's scratch and stack,
      * core 1 the second flash block and the 160 KiB above that, up to
      * RAMH; NXP's own split (0x2004_E000, core 1 running from RAM)
      * is too small for a kernel with the peer services, which is
@@ -186,7 +199,8 @@
     memory-map {
         m-flash  { label = "FLASH";  kind = "flash"; reg = <0x00000000 0x100000>; };
         m-flash1 { label = "FLASH1"; kind = "flash"; reg = <0x00100000 0x100000>; };
-        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x38000>; speed = "system"; };
+        m-ram    { label = "RAM";    kind = "sram";  reg = <0x20000000 0x2c000>; speed = "system"; };
+        m-ethram { label = "ETHRAM"; kind = "sram";  reg = <0x2002c000 0xc000>; speed = "system"; };
         m-ram1   { label = "RAM1";   kind = "sram";  reg = <0x20038000 0x28000>; speed = "system"; };
         m-ramh   { label = "RAMH";   kind = "sram";  reg = <0x20060000 0x8000>; speed = "system"; };
         m-sramx  { label = "SRAMX";  kind = "sram";  reg = <0x04000000 0x18000>; speed = "code"; };

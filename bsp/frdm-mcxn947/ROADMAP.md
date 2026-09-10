@@ -341,7 +341,18 @@ is marked DNP on NXP's board page.
 **Verification**: look at the board first. If a slot is fitted:
 `mount /dev/sd0`, `ls /mnt/sd0`, the shared `sd` layer's soak.
 
-## Phase 11: Ethernet
+## Phase 11: Ethernet (done 2026-09-10)
+
+Done and verified, and further than the phase asked: not a raw frame
+but the whole stack. DHCP leased in 1000 ms, `ntp` set the calendar
+from the pool, `http` fetched example.com and closed cleanly, and
+`cat /dev/eth0` reports the LAN8741A and the negotiated link. The MAC
+is a Synopsys EQOS, the same IP the STM32H7 carries, so the core of
+the driver moved to a shared `os/drivers/src/dwmac.rs` that both
+boards now use, and the platform gained an `eth-mcxn` link so the IP
+stack came with it. Three traps are in the README: the PHY interface
+selector resetting to MII, both MAC queues resetting disabled, and the
+absence of any per-die unique identifier for a MAC address.
 
 **What**: the LAN8741 PHY and a frame on the wire.
 

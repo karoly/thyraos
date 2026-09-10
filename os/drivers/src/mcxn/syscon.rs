@@ -212,6 +212,9 @@ pub const NEUTRON: Periph = Periph { set: 3, bit: 1 << 21 };
 /// The PowerQUAD DSP accelerator: `AHBCLKCTRL2` and `PRESETCTRL2`
 /// bit 19, NXP's `kCLOCK_PowerQuad` and `kPOWERQUAD_RST_SHIFT_RSTn`.
 pub const POWERQUAD: Periph = Periph { set: 2, bit: 1 << 19 };
+/// The Ethernet MAC: `AHBCLKCTRL2` and `PRESETCTRL2` bit 2, NXP's
+/// `kCLOCK_Enet` and `kENET_RST_SHIFT_RSTn`.
+pub const ENET: Periph = Periph { set: 2, bit: 1 << 2 };
 pub const PORT2: Periph = Periph { set: 0, bit: 1 << 15 };
 pub const PORT3: Periph = Periph { set: 0, bit: 1 << 16 };
 pub const PORT4: Periph = Periph { set: 0, bit: 1 << 17 };
@@ -643,6 +646,30 @@ pub fn adc_clock(div: u32) {
     set(ADC0CLKDIV, CLKDIV_RESET | CLKDIV_HALT);
     set(ADC0CLKSEL, ADC0CLK_FRO_HF);
     set(ADC0CLKDIV, div.max(1) - 1);
+}
+
+/// `ENETRMIICLKSEL` at 0x5B0 picks where the Ethernet block's RMII
+/// reference clock comes from. Zero is "no clock", which is what a
+/// board wants when the PHY drives the reference into `ENET0_TX_CLK`
+/// instead, and is what NXP's own example selects for this board
+/// (`kNONE_to_ENETRMII`).
+const ENETRMIICLKSEL: usize = SYSCON + 0x5B0;
+
+pub fn enet_rmii_clock_external() {
+    set(ENETRMIICLKSEL, 0);
+}
+
+/// `ENET_PHY_INTF_SEL` at 0x5C0, bit 2: which physical interface the
+/// MAC drives. It resets to MII, and a board wired for RMII leaves the
+/// MAC with no receive clock until this is set: the symptom is that
+/// the station-management bus works, the PHY negotiates a link, and
+/// then the MAC's DMA soft reset never completes, because that reset
+/// needs the interface's clock (MEASURED on the FRDM-MCXN947).
+const ENET_PHY_INTF_SEL: usize = SYSCON + 0x5C0;
+const PHY_SEL_RMII: u32 = 1 << 2;
+
+pub fn enet_rmii_mode() {
+    set(ENET_PHY_INTF_SEL, reg(ENET_PHY_INTF_SEL) | PHY_SEL_RMII);
 }
 
 /// Feed FlexSPI from FRO_HF through `div`.

@@ -44,6 +44,7 @@ pub fn id(bus: &mut impl MdioBus, addr: u8) -> (u16, u16) {
 pub fn known_name(id1: u16, id2: u16) -> &'static str {
     match ((id1 as u32) << 16 | id2 as u32) & 0xFFFF_FFF0 {
         0x0007_C110 => " (LAN8740A)",
+        0x0007_C120 => " (LAN8741A)",  // MEASURED on the FRDM-MCXN947
         0x0007_C130 => " (LAN8742A)",
         0x2000_5C90 => " (DP83848)",
         0x004D_D070 => " (AR8035)",

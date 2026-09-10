@@ -352,6 +352,22 @@ thyra_cmd::command!("dmatest", "dmatest: copy 4 KiB of flash into RAM through DM
     }
 });
 
+// ---- the wired link -------------------------------------------------------
+// The controller and its pads are the chip's; what the link is
+// currently doing is the platform's, which owns the IP stack and is
+// what `net` runs on. So the entry is here and the hook points there.
+
+static ETH_DEVICE: dev::Device = dev::Device {
+    name: "eth0",
+    class: dev::Class::Other("net"),
+    info: "EQOS MAC over RMII; `net` brings IP up, `ntp` and `http` use it",
+    node: Some(board::ETH_PATH),
+    block: None,
+    flash: None,
+    reserved: 0,
+    status: Some(thyra_platform::eth_status),
+};
+
 // ---- the DSP accelerator ---------------------------------------------------
 
 /// SAFETY: the address is the board tree's.
@@ -613,7 +629,7 @@ pub fn register() {
     if rtc::init() {
         kprintln!("rtc: calendar kept across the reset");
     }
-    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE, &PQ_DEVICE, &NPU_DEVICE] {
+    for d in [&CONSOLE_DEVICE, &CLK_DEVICE, &TIMER_DEVICE, &WDT_DEVICE, &RTC_DEVICE, &CRC_DEVICE, &ADC_DEVICE, &DMA_DEVICE, &ETH_DEVICE, &PQ_DEVICE, &NPU_DEVICE] {
         if !dev::register(d) {
             kprintln!("dev: no slot for {}", d.name);
         }

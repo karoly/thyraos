@@ -1251,7 +1251,7 @@ mod hw {
                 gpio::Pin::from_ref(p).into_alternate(p.af);
             }
         }
-        eth::Mdio::new()
+        eth::mdio()
     }
 
     thyra_cmd::command!("eth", "PHY over MDIO: id, link, negotiated mode", |_| {

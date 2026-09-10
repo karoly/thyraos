@@ -208,6 +208,32 @@ an LPUART inside each LP_FLEXCOMM).
   2026-09-08 it was 36 us, 6 us, 4 us and 0 us; at 48 MHz on FRO_HF
   context switch 92 us (4452 cycles), IRQ latency 15 us, critical
   section 12 us.
+- **Ethernet** (phase 11): the on-board LAN8741A over RMII, nine lines
+  on port 1 function 9, the PHY at management address 0. The MAC is a
+  Synopsys EQOS, the same IP ST ships on the STM32H7, so it is driven
+  by the shared `dwmac` layer and this part contributes only its
+  clocks, its reset pulse and two selectors. The reference clock comes
+  FROM the PHY into `ENET0_TX_CLK`, so the SoC's own RMII selector
+  stays at no clock. MEASURED end to end: DHCP leased in 1000 ms,
+  `ntp` set the calendar from `pool.ntp.org`, and `http` fetched 827
+  bytes from example.com and closed cleanly. `cat /dev/eth0` reports
+  the PHY (id 0007:c121) and what the link negotiated.
+- **Three Ethernet traps, in the order they bite**. `ENET_PHY_INTF_SEL`
+  (SYSCON 0x5C0 bit 2) resets to MII: until it says RMII the MAC has
+  no receive clock, and the failure is misleading because everything
+  before it works, the management bus reads the PHY and the PHY
+  negotiates a link, and only then does the DMA's soft reset hang,
+  since that reset is clocked by the interface. Then both queues reset
+  DISABLED on this copy of the IP, `MAC_RXQ_CTRL0.RXQ0EN` and
+  `MTL_TXQ0_OPERATION_MODE.TXQEN`, and a disabled receive queue drops
+  every frame before the DMA sees it, which looks exactly like a
+  network with no DHCP server. The driver now sets both and sizes each
+  queue from the block's own feature register (2 KiB each here). Third
+  and unfixed: this part exposes no per-die unique identifier, so the
+  MAC address is FIXED and two of these boards on one segment would
+  collide; `cat /dev/eth0` prints it, and the fitted QSPI flash's own
+  64-bit serial is the obvious source once FlexSPI has a sequence for
+  it.
 - **The PowerQUAD** (phase 18): NXP's DSP accelerator, the same block
   the LPC55S69 carries. Its scalar engine is not memory-mapped at all:
   square root, reciprocal, reciprocal square root, logarithm, both

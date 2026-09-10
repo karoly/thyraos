@@ -50,11 +50,11 @@ mod glue {
                 gpio::Pin::from_ref(p).into_alternate(p.af);
             }
         }
-        eth::Mdio::new()
+        eth::mdio()
     }
 
     pub fn dev_up(mac: &[u8; 6], speed100: bool, full_duplex: bool) -> Option<Dev> {
-        eth::Eth::up(&board::ETH_SRAM, mac, speed100, full_duplex)
+        eth::up(&board::ETH_SRAM, mac, speed100, full_duplex)
     }
 
     /// The H7's RTC is driven: set it, report success.
@@ -125,10 +125,56 @@ mod glue {
     }
 }
 
+#[cfg(feature = "eth-mcxn")]
+mod glue {
+    use board_current as board;
+    use thyra_drivers::mcxn::{eth, port, rtc};
+
+    pub use eth::board_mac;
+    pub use eth::RAM_CLAIM;
+    pub type Dev = eth::Eth;
+
+    /// Route the nine RMII pads, then clock the MAC and pulse its
+    /// reset. Every pin is function 9 on port 1 and needs no pull:
+    /// the reference clock is an input the PHY drives, and the rest
+    /// are the MAC's own signals.
+    pub fn mdio_up() -> eth::Mdio {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static ROUTED: AtomicBool = AtomicBool::new(false);
+        if !ROUTED.swap(true, Ordering::AcqRel) {
+            for p in [
+                board::ETH_MDIO,
+                board::ETH_MDC,
+                board::ETH_TX_CLK,
+                board::ETH_TXEN,
+                board::ETH_TXD0,
+                board::ETH_TXD1,
+                board::ETH_RXDV,
+                board::ETH_RXD0,
+                board::ETH_RXD1,
+            ] {
+                port::function(p.port, p.pin, p.af);
+            }
+        }
+        eth::mdio()
+    }
+
+    pub fn dev_up(mac: &[u8; 6], speed100: bool, full_duplex: bool) -> Option<Dev> {
+        eth::up(&board::ETH_SRAM, mac, speed100, full_duplex)
+    }
+
+    /// The calendar is the IRTC in the VBAT domain, so `ntp` can set
+    /// it like any other board's.
+    pub fn rtc_set(y: u16, mo: u8, d: u8, h: u8, mi: u8, s: u8) -> Option<bool> {
+        rtc::init();
+        Some(rtc::set_now(rtc::unix(y, mo, d, h, mi, s)))
+    }
+}
+
 /// The layer below the IP stack, whatever carries frames on this
 /// board. An adapter says how its link comes up, where the frame
 /// scratch and netd's stack live, and what it cannot do.
-#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4"))]
+#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4", feature = "eth-mcxn"))]
 mod link {
     use super::glue;
     use board_current as board;
@@ -197,6 +243,40 @@ mod link {
         let mac = glue::board_mac();
         let dev = glue::dev_up(&mac, speed100, full_duplex).ok_or("MAC DMA reset stuck")?;
         Ok((dev, mac))
+    }
+
+    /// What the wire is doing, printed under `cat /dev/eth0`. The PHY
+    /// is asked rather than a cached flag read: a cable pulled after
+    /// the link came up is exactly the case worth reporting.
+    pub fn status() {
+        let mut mdio = glue::mdio_up();
+        let Some(addr) = phy::find(&mut mdio, board::ETH_PHY_ADDR) else {
+            return thyra_kernel::kprintln!("  no PHY answers on the management bus");
+        };
+        let (id1, id2) = phy::id(&mut mdio, addr);
+        thyra_kernel::kprintln!(
+            "  PHY at {addr}: id {id1:04x}:{id2:04x}{}",
+            phy::known_name(id1, id2)
+        );
+        // Twice: the link bit latches low across a drop, so one read
+        // reports "it went down at some point" and two report now.
+        let _ = phy::bmsr(&mut mdio, addr);
+        let bmsr = phy::bmsr(&mut mdio, addr);
+        if bmsr & phy::BMSR_LINK == 0 {
+            return thyra_kernel::kprintln!("  link down (cable?)");
+        }
+        let (speed100, full) = phy::negotiated(&mut mdio, addr);
+        thyra_kernel::kprintln!(
+            "  link up, {} Mbit {} duplex{}",
+            if speed100 { "100" } else { "10" },
+            if full { "full" } else { "half" },
+            if bmsr & phy::BMSR_ANEG_DONE != 0 { ", negotiated" } else { "" }
+        );
+        let m = glue::board_mac();
+        thyra_kernel::kprintln!(
+            "  mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (`net` brings IP up over it)",
+            m[0], m[1], m[2], m[3], m[4], m[5]
+        );
     }
 
     /// The frame scratch, taken exactly once (the caller holds `NET`
@@ -526,6 +606,8 @@ pub use link::attach as attach_wifi;
 pub use wireless::status as wlan_status;
 #[cfg(feature = "eth-imx7")]
 pub use wired::status as eth_status;
+#[cfg(any(feature = "eth-stm32h7", feature = "eth-xmc4", feature = "eth-mcxn"))]
+pub use link::status as eth_status;
 
 static NET: Mutex<Option<Netif<link::Dev>>> = Mutex::new(None);
 

@@ -48,6 +48,33 @@
         thyra,pin-exports = "QSPI_SS0", "QSPI_SCLK", "QSPI_DQS", "QSPI_D0", "QSPI_D1", "QSPI_D2", "QSPI_D3";
     };
 
+    /* ENET0 to the on-board LAN8741A over RMII, all nine lines on port
+     * 1 function 9 (NXP's enet example for this board): the reference
+     * clock comes FROM the PHY into ENET0_TX_CLK, so the SoC's own
+     * RMII selector stays at no clock. The PHY answers management
+     * address 0 (BOARD_ENET0_PHY_ADDRESS). */
+    ethernet@40100000 {
+        label = "LAN8741A over RMII";
+        pins = "P1.21.9", "P1.20.9",
+               "P1.4.9", "P1.5.9", "P1.6.9", "P1.7.9",
+               "P1.13.9", "P1.14.9", "P1.15.9";
+        thyra,export = "ETH";
+        thyra,pin-exports = "ETH_MDIO", "ETH_MDC",
+                            "ETH_TX_CLK", "ETH_TXEN", "ETH_TXD0", "ETH_TXD1",
+                            "ETH_RXDV", "ETH_RXD0", "ETH_RXD1";
+    };
+
+    /* The 48 KiB Ethernet owns: the DMA's descriptor rings and frame
+     * buffers in the first 32 KiB, then the network daemon's frame
+     * scratch and its stack. Kept out of core 0's linker script so
+     * nothing else is put there, and reserved by the kernel at boot
+     * (ADR 0005). */
+    eth-sram {
+        compatible = "thyra,region";
+        reg = <0x2002c000 0xc000>;
+        thyra,export = "ETH_SRAM";
+    };
+
     /* The RGB LED's three dies are separate lines, driven low to
      * light (board.h: LOGIC_LED_ON is 0; BOARD_LED_RED_GPIO_PIN 10 on
      * GPIO0, GREEN 27 on GPIO0, BLUE 2 on GPIO1). Labelled by colour,
@@ -80,5 +107,11 @@
         PWM_LED_CTIMER = <0>;
         PWM_LED_MATCH = <0>;
         PWM_LED_AF = <4>;
+    };
+
+    constants-u8 {
+        /* The LAN8741A answers here (BOARD_ENET0_PHY_ADDRESS); the
+         * shell still scans on a miss. */
+        ETH_PHY_ADDR = <0>;
     };
 };

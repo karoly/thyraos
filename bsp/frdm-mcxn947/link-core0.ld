@@ -1,6 +1,6 @@
 /* MCXN947 core 0: the first 1 MiB flash block (core 1's image is the
- * second block) and the first 224 KiB of the main SRAM; see the board
- * tree for the split. */
+ * second block) and the first 176 KiB of the main SRAM, the 48 KiB
+ * above it being the Ethernet's; see the board tree for the split. */
 ENTRY(reset)
 EXTERN(_reset_vector)
 EXTERN(_exception_vectors)
@@ -9,7 +9,7 @@ EXTERN(_irq_vectors)
 MEMORY
 {
     FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 0x100000
-    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x38000
+    RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x2C000
 }
 
 /* The RAM this image was linked into, for the kernel to reserve as
