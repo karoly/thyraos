@@ -227,10 +227,8 @@ fn holder_name(d: &'static thyra_kernel::dev::Device) -> Option<Holder> {
     }
     let table = mounts();
     let (name, _) = table.mount_of(d)?;
-    let mut h = Holder::of("/mnt/");
-    let n = name.len().min(h.buf.len() - h.len);
-    h.buf[h.len..h.len + n].copy_from_slice(&name.as_bytes()[..n]);
-    h.len += n;
+    let mut h = Holder::of("");
+    h.len = mounts::mount_path(name, &mut h.buf);
     Some(h)
 }
 
@@ -266,6 +264,17 @@ fn ls_header(tail: &str) {
         "  {:<4} {:<12} {:>12} {:<10} {:<10}  {}",
         "mode", "owner", "size", "since", "name", tail
     ));
+}
+
+/// One directory entry as a listing line. The same shape wherever a
+/// volume is reached from, so `/mnt/sd0` and the root volume cannot
+/// drift apart.
+fn entry_line(e: &thyra_fs::Entry) -> LsEntry<'_> {
+    if e.is_dir {
+        LsEntry::dir(e.name())
+    } else {
+        LsEntry { size: Some(e.size as u64), ..LsEntry::file(e.name(), "rw-") }
+    }
 }
 
 fn ls_line(e: LsEntry) {
@@ -591,7 +600,7 @@ fn exec_fallback(line: &str) -> bool {
             ld.feed(data).map_err(FeedError::Load)
         });
     }
-    if !path.starts_with("/mnt/") {
+    if mounts::split(path).is_none() {
         return false;
     }
     if !explicit {
@@ -791,16 +800,16 @@ fn check_dir(path: &str) -> Result<(), &'static str> {
                 Err(_) => Err("malformed tree"),
             }
         }
-        p if p.starts_with("/mnt/") => {
-            match with_volume(p, |vol, inner| vol.list(inner, |_| ())) {
-                Err(msg) => Err(msg),
-                Ok(Err(thyra_fs::FsError::NotADirectory)) => Err("not a directory"),
-                Ok(Err(thyra_fs::FsError::NotFound)) => Err("no such directory"),
-                Ok(Err(_)) => Err("volume error"),
-                Ok(Ok(())) => Ok(()),
-            }
-        }
-        _ => Err("no such path"),
+        // Anything else is a volume's, if a volume holds it: under
+        // `/mnt/<name>`, or on the root volume when one is mounted.
+        // `Mounts` decides which, and says so when neither.
+        p => match with_volume(p, |vol, inner| vol.list(inner, |_| ())) {
+            Err(msg) => Err(msg),
+            Ok(Err(thyra_fs::FsError::NotADirectory)) => Err("not a directory"),
+            Ok(Err(thyra_fs::FsError::NotFound)) => Err("no such directory"),
+            Ok(Err(_)) => Err("volume error"),
+            Ok(Ok(())) => Ok(()),
+        },
     }
 }
 
@@ -893,6 +902,11 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
             push("sys", true);
             push("mnt", true);
             push("rom", true);
+            // And what the root volume holds, so `/et<TAB>` completes
+            // to `/etc/` on a board that has one.
+            let _ = with_volume("/", |vol, inner| {
+                let _ = vol.list(inner, |e| push(e.name(), e.is_dir));
+            });
         }
         "/rom" => {
             for (name, _) in ROM_FILES {
@@ -928,12 +942,11 @@ fn complete_path(cmd: &str, word: &str, emit: &mut dyn FnMut(&str)) {
                 }
             }
         }
-        p if p.starts_with("/mnt/") => {
+        p => {
             let _ = with_volume(p, |vol, inner| {
                 let _ = vol.list(inner, |e| push(e.name(), e.is_dir));
             });
         }
-        _ => {}
     }
 }
 
@@ -952,7 +965,7 @@ fn tabcomp(_: usize) {
     crate::fsabi::install();
 }
 
-thyra_cmd::command!("mount", "mount [dev]: mount a storage device at /mnt/<dev>", |args| {
+thyra_cmd::command!("mount", "mount [dev]: mount a storage device under /mnt", |args| {
     use thyra_kernel::dev;
     // Bare `mount` takes the first storage device that mounts, not
     // the first one registered: a board can carry an empty NOR socket
@@ -992,7 +1005,7 @@ fn mount_one(dev: &'static thyra_kernel::dev::Device, quiet: bool) -> bool {
     match r {
         Err(MountError::NotABlockDevice) => kprintln!("{}: not a storage device", dev.name),
         Err(MountError::AlreadyMounted) => {
-            kprintln!("{} is already mounted at /mnt/{}", dev.name, dev.name)
+            kprintln!("{} is already mounted (see `df`)", dev.name)
         }
         Err(MountError::TableFull) => kprintln!("mount table full"),
         Err(MountError::NameTooLong) => kprintln!("mount {}: name too long", dev.name),
@@ -1009,12 +1022,17 @@ fn mount_one(dev: &'static thyra_kernel::dev::Device, quiet: bool) -> bool {
         }
         Err(MountError::Fs(e)) => kprintln!("mount {}: {e:?}", dev.name),
         Ok(vol) => {
+            let kind = vol.kind().as_str();
+            let label = vol.label();
+            let cluster = fmt_size(vol.cluster_bytes() as u64);
+            let mut buf = [0u8; 32];
+            let n = mounts::mount_path(dev.name, &mut buf);
             kprintln!(
-                "mounted {} '{}' at /mnt/{} ({} clusters)",
-                vol.kind().as_str(),
-                vol.label(),
-                dev.name,
-                fmt_size(vol.cluster_bytes() as u64)
+                "mounted {} '{}' at {} ({} clusters)",
+                kind,
+                label,
+                core::str::from_utf8(&buf[..n]).unwrap_or("?"),
+                cluster
             );
             return true;
         }
@@ -1022,7 +1040,7 @@ fn mount_one(dev: &'static thyra_kernel::dev::Device, quiet: bool) -> bool {
     false
 }
 
-thyra_cmd::command!("umount", "umount <name>: unmount /mnt/<name>", |args| {
+thyra_cmd::command!("umount", "umount <name>: unmount a volume by its name", |args| {
     let name = args.trim();
     let name = name.strip_prefix("/mnt/").unwrap_or(name).trim_end_matches('/');
     if mounts().unmount(name) {
@@ -1172,14 +1190,16 @@ thyra_cmd::command!("df", "df: free space on every mounted volume", |_| {
         };
         let used = total - free;
         let pct = if total > 0 { used * 100 / total } else { 0 };
+        let mut at = [0u8; 32];
+        let at_len = mounts::mount_path(name, &mut at);
         kprintln!(
-            "{:<10} {:>6} {:>6} {:>6} {:>3}%  /mnt/{}",
+            "{:<10} {:>6} {:>6} {:>6} {:>3}%  {}",
             name,
             fmt_size(total),
             fmt_size(used),
             fmt_size(free),
             pct,
-            name,
+            core::str::from_utf8(&at[..at_len]).unwrap_or("?"),
         );
         n += 1;
         tsize += total;
@@ -1365,7 +1385,7 @@ thyra_cmd::command!("mv", "mv [-r] <src> <dst>: move or rename; -r moves a tree"
     let (Some((sname, _)), Some((dname, din))) =
         (mounts::split(src), mounts::split(dst))
     else {
-        return kprintln!("mv: both paths must be under /mnt");
+        return kprintln!("mv: both paths must be on a mounted volume");
     };
     if sname == dname {
         // Same volume: a rename moves no data. Only a directory needs
@@ -1469,9 +1489,18 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
     match path.trim_end_matches('/') {
         "" => {
             ls_header("");
+            // The four reserved names first. They are not files: no
+            // size, no time, and nothing on the root volume can shadow
+            // them, which is why they can be printed without asking it.
             for name in ["dev", "sys", "mnt", "rom"] {
                 ls_line(LsEntry::dir(name));
             }
+            // Then the root volume's own entries, when a board has one.
+            // No error if it has none: `/` is a real place either way,
+            // and on a board without storage it is exactly these four.
+            let _ = with_volume("/", |vol, inner| {
+                vol.list(inner, |e| ls_line(entry_line(e)))
+            });
         }
         "/rom" => {
             ls_header("");
@@ -1542,29 +1571,36 @@ thyra_cmd::command!("ls", "ls [path]: list /dev, /sys, /mnt and files", |args| {
                 kprintln!("ls: malformed tree ({e:?})");
             }
         }
-        p if p.starts_with("/mnt/") => {
-            ls_header("");
-            match with_volume(p, |vol, inner| {
+        // Under `/mnt/<name>`, or anywhere on the root volume. The
+        // header waits until the path is known to resolve, so a
+        // mistyped path gets a sentence rather than a column heading
+        // over nothing.
+        p => {
+            let mut headed = false;
+            let r = with_volume(p, |vol, inner| {
                 vol.list(inner, |e| {
-                    if e.is_dir {
-                        ls_line(LsEntry::dir(e.name()));
-                    } else {
-                        ls_line(LsEntry { size: Some(e.size as u64), ..LsEntry::file(e.name(), "rw-") });
+                    if !headed {
+                        ls_header("");
+                        headed = true;
                     }
+                    ls_line(entry_line(e));
                 })
-            }) {
+            });
+            match r {
                 Err(msg) => kprintln!("ls: {msg}"),
                 Ok(Err(e)) => kprintln!("ls: {e:?}"),
+                // An empty directory is still a directory: say so with
+                // the heading it would have had.
+                Ok(Ok(())) if !headed => ls_header(""),
                 Ok(Ok(())) => {}
             }
         }
-        _ => kprintln!("ls: no such path (try /, /dev, /sys, /mnt, /rom)"),
     }
 });
 
 thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
     if args.trim().is_empty() {
-        return kprintln!("usage: cat </dev/x | /sys/node | /mnt/vol/file>");
+        return kprintln!("usage: cat </dev/x | /sys/node | a file on a volume>");
     }
     let Some(resolved) = resolve(args.trim()) else {
         return kprintln!("cat: path too long");
@@ -1583,7 +1619,9 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
                 if let Some(o) = thyra_kernel::dev::owner(d) {
                     kprintln!("  held by {} (thread {}) since {}", o.name, o.thread.index(), Since(o.since));
                 } else if let Some((m, since)) = mounts().mount_of(d) {
-                    kprintln!("  mounted at /mnt/{m} since {}", Since(since));
+                    let mut at = [0u8; 32];
+                    let n = mounts::mount_path(m, &mut at);
+                    kprintln!("  mounted at {} since {}", core::str::from_utf8(&at[..n]).unwrap_or("?"), Since(since));
                 }
                 // What it is, then what it is doing.
                 if let Some(status) = d.status {
@@ -1632,9 +1670,9 @@ thyra_cmd::command!("cat", "cat <path>: a file, a device, a tree node", |args| {
     }
 });
 
-thyra_cmd::command!("fsum", "fsum <file>: FNV-1a checksum (under /mnt)", |args| {
+thyra_cmd::command!("fsum", "fsum <file>: FNV-1a checksum of a file on a volume", |args| {
     if args.trim().is_empty() {
-        return kprintln!("usage: fsum /mnt/<vol>/<file>");
+        return kprintln!("usage: fsum <file> (a path on a mounted volume)");
     }
     let Some(resolved) = resolve(args.trim()) else {
         return kprintln!("fsum: path too long");

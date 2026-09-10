@@ -21,7 +21,7 @@ use thyra_kernel::api::{set_fs_hooks, FsHooks};
 use thyra_kernel::sched;
 use thyra_kernel::sync::Mutex;
 
-use crate::mounts::{mounts, Mounts, Vol, Writer};
+use crate::mounts::{mounts, Vol, Writer};
 
 /// Read and directory handles: cheap, so there are many.
 const NREAD: usize = 12;

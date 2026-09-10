@@ -2,7 +2,7 @@
 //! devices, formatted through the same `RegistryDisk` the boards use.
 
 use crate::mounts::At;
-use crate::mounts::{mounts, MountError, Mounts, RegistryFlash, Vol};
+use crate::mounts::{mounts, MountError, RegistryFlash, Vol};
 use crate::RegistryDisk;
 use core::cell::UnsafeCell;
 use std::sync::{Mutex, MutexGuard, Once};
@@ -273,6 +273,32 @@ fn a_root_volume_answers_for_paths_outside_the_reserved_names() {
         .unwrap()
         .unwrap();
     assert_eq!(back, b"127.0.0.1");
+}
+
+/// `/` lists the four reserved names over the root volume's own
+/// entries, and completion offers both.
+#[test]
+fn the_root_listing_and_completion_show_the_reserved_names_over_the_volume() {
+    let _h = harness();
+    mounts().mount(&DEV0, At::Root).expect("mount at root");
+    mounts().with("/etc", |v, i| v.mkdir(i)).unwrap().unwrap();
+    mounts().with("/hosts", |v, i| v.write_all(i, b"x")).unwrap().unwrap();
+
+    // `/` is a directory, and so is a directory on the root volume.
+    assert_eq!(crate::check_dir("/"), Ok(()));
+    assert_eq!(crate::check_dir("/etc"), Ok(()));
+    assert_eq!(crate::check_dir("/nope"), Err("no such directory"));
+    assert_eq!(crate::check_dir("/hosts"), Err("not a directory"));
+    // The reserved names stay what they are.
+    for p in ["/dev", "/sys", "/mnt", "/rom"] {
+        assert_eq!(crate::check_dir(p), Ok(()), "{p}");
+    }
+
+    let mut got = std::vec::Vec::new();
+    crate::complete_path("ls", "/", &mut |c| got.push(std::string::String::from(c)));
+    for want in ["/dev/", "/sys/", "/mnt/", "/rom/", "/etc/", "/hosts"] {
+        assert!(got.iter().any(|g| g == want), "completing / should offer {want}, got {got:?}");
+    }
 }
 
 /// One device, one place: a root mount is not also an `/mnt` mount.
