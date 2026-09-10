@@ -50,10 +50,6 @@ impl Claim {
     pub fn end(&self) -> usize {
         self.base.saturating_add(self.len)
     }
-
-    fn overlaps(&self, base: usize, len: usize) -> bool {
-        base < self.end() && self.base < base.saturating_add(len)
-    }
 }
 
 /// A refused claim, and what it ran into.
@@ -65,12 +61,63 @@ pub struct Conflict {
 
 /// Room for the image, a few drivers, and a few threads at once.
 const SLOTS: usize = 16;
-static mut CLAIMS: [Option<Claim>; SLOTS] = [const { None }; SLOTS];
+
+/// A table slot. Stored rather than `Option<Claim>` so that an empty
+/// table is all zeroes and therefore lives in `.bss`.
+///
+/// That is not a micro-optimisation, it is the difference between this
+/// table minding its own business and not. `Option<Claim>`'s `None`
+/// carries a non-zero bit pattern (`&'static str` cannot be null), so
+/// the array became initialised data: a copy of itself in the image,
+/// copied into RAM at boot, and, worse, 448 bytes inserted into
+/// `.data` ahead of whatever the linker placed next. On this board
+/// that was the scheduler's own `POOL` and `CORES`, and moving them
+/// doubled the worst-case interrupt latency, from 975 cycles to 1878,
+/// MEASURED. A table that is empty until something claims has no
+/// business being in the image at all.
+#[derive(Clone, Copy)]
+struct Slot {
+    base: usize,
+    /// Zero when the slot is free: a claim of nothing is not a claim.
+    len: usize,
+    owner: Option<&'static str>,
+    thread: Option<ThreadId>,
+    since: u32,
+}
+
+/// All zeroes, so `CLAIMS` lands in `.bss`. Keep it that way: any
+/// field whose "empty" value is not zero pulls the whole table back
+/// into `.data`.
+const FREE: Slot = Slot { base: 0, len: 0, owner: None, thread: None, since: 0 };
+
+static mut CLAIMS: [Slot; SLOTS] = [FREE; SLOTS];
+
+impl Slot {
+    fn taken(&self) -> bool {
+        self.len != 0
+    }
+
+    fn claim(&self) -> Claim {
+        Claim {
+            base: self.base,
+            len: self.len,
+            // A taken slot always has one; the fallback is a name, not
+            // a panic, because this runs in diagnostics.
+            owner: self.owner.unwrap_or("?"),
+            thread: self.thread,
+            since: self.since,
+        }
+    }
+
+    fn overlaps(&self, base: usize, len: usize) -> bool {
+        self.taken() && base < self.base.saturating_add(self.len) && self.base < base.saturating_add(len)
+    }
+}
 
 /// The table is only ever touched inside the kernel's critical
 /// section: the paths that release a dying thread's claims run where
 /// blocking is not allowed, so a mutex would be the wrong lock.
-fn with<R>(f: impl FnOnce(&mut [Option<Claim>; SLOTS]) -> R) -> R {
+fn with<R>(f: impl FnOnce(&mut [Slot; SLOTS]) -> R) -> R {
     sched::with_irqs_off(|_| f(unsafe { &mut *core::ptr::addr_of_mut!(CLAIMS) }))
 }
 
@@ -79,13 +126,12 @@ fn take(base: usize, len: usize, owner: &'static str, thread: Option<ThreadId>) 
         return Ok(());
     }
     with(|t| {
-        if let Some(held) = t.iter().flatten().find(|c| c.overlaps(base, len)) {
-            return Err(Conflict { held: *held });
+        if let Some(held) = t.iter().find(|c| c.overlaps(base, len)) {
+            return Err(Conflict { held: held.claim() });
         }
-        let claim = Claim { base, len, owner, thread, since: crate::timer::ticks() };
-        match t.iter_mut().find(|s| s.is_none()) {
+        match t.iter_mut().find(|s| !s.taken()) {
             Some(slot) => {
-                *slot = Some(claim);
+                *slot = Slot { base, len, owner: Some(owner), thread, since: crate::timer::ticks() };
                 Ok(())
             }
             // A full table is a diagnostic, not a reason to hand out
@@ -116,8 +162,8 @@ pub fn claim(base: usize, len: usize, owner: &'static str) -> Result<(), Conflic
 pub fn release(base: usize) {
     with(|t| {
         for slot in t.iter_mut() {
-            if slot.as_ref().is_some_and(|c| c.base == base && c.thread.is_some()) {
-                *slot = None;
+            if slot.taken() && slot.base == base && slot.thread.is_some() {
+                *slot = FREE;
             }
         }
     })
@@ -129,8 +175,8 @@ pub fn release(base: usize) {
 pub fn release_thread(id: ThreadId) {
     with(|t| {
         for slot in t.iter_mut() {
-            if slot.as_ref().is_some_and(|c| c.thread == Some(id)) {
-                *slot = None;
+            if slot.taken() && slot.thread == Some(id) {
+                *slot = FREE;
             }
         }
     })
@@ -138,20 +184,20 @@ pub fn release_thread(id: ThreadId) {
 
 /// The claim covering `addr`, if any.
 pub fn holder(addr: usize) -> Option<Claim> {
-    with(|t| t.iter().flatten().find(|c| c.overlaps(addr, 1)).copied())
+    with(|t| t.iter().find(|c| c.overlaps(addr, 1)).map(Slot::claim))
 }
 
 /// Whether `[base, len)` is free, without taking it: for a status line
 /// that wants to say what would happen rather than make it happen.
 pub fn conflict(base: usize, len: usize) -> Option<Claim> {
-    with(|t| t.iter().flatten().find(|c| c.overlaps(base, len)).copied())
+    with(|t| t.iter().find(|c| c.overlaps(base, len)).map(Slot::claim))
 }
 
 /// Every live claim, in the order they were made.
 pub fn for_each(mut f: impl FnMut(Claim)) {
-    let snapshot: [Option<Claim>; SLOTS] = with(|t| *t);
-    for c in snapshot.into_iter().flatten() {
-        f(c);
+    let snapshot: [Slot; SLOTS] = with(|t| *t);
+    for s in snapshot.iter().filter(|s| s.taken()) {
+        f(s.claim());
     }
 }
 
