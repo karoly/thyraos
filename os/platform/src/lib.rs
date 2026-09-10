@@ -579,16 +579,31 @@ fn rom_file(path: &str) -> Option<&'static [u8]> {
 /// against the working directory, so `cd /mnt/emmc0` then `top` works.
 /// Where a bare word is looked for after the working directory.
 ///
-/// One directory, not a list. A search path with several entries turns
-/// "which program ran" into a question about order, and the answer to
-/// that question is the sort of thing people discover during an
-/// incident rather than before one.
+/// Two places, in this order, and the order is the whole design:
+/// `/bin` is what a board was given, `/rom` is what its image was
+/// built with, and the first wins so that installing a program
+/// replaces the built-in one of the same name.
+///
+/// `/rom` is on the path so that a shipped program need not be copied
+/// onto the filesystem to be runnable by name. Copying it would put
+/// the same bytes in two places, and the expensive one is the image:
+/// internal flash is a megabyte a core, while the volume `/bin` lives
+/// on is eight.
 const BIN: &str = "/bin";
+
+/// `/rom/<word>`, written into `out`. `None` if it would not fit.
+fn rom_named<'a>(word: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a str> {
+    join(&["/rom", "/", word], out)
+}
 
 /// `/bin/<word>`, written into `out`. `None` if it would not fit.
 fn bin_path<'a>(word: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a str> {
+    join(&[BIN, "/", word], out)
+}
+
+fn join<'a>(parts: &[&str], out: &'a mut [u8; PATH_MAX]) -> Option<&'a str> {
     let mut n = 0;
-    for part in [BIN, "/", word] {
+    for part in parts.iter().copied() {
         let b = part.as_bytes();
         if n + b.len() > out.len() {
             return None;
@@ -637,16 +652,26 @@ fn exec_fallback(line: &str) -> bool {
             ld.feed(data).map_err(FeedError::Load)
         });
     }
-    // A bare word is looked for beside the user first and on the path
-    // second, so a program in the current directory still wins and
+    // A bare word is looked for beside the user first, then on the
+    // path, so a program in the current directory still wins and
     // nothing that used to run stops running. An explicit path is
     // itself and is not searched for.
     let mut binbuf = [0u8; PATH_MAX];
     let path = if explicit || is_file(path) {
         path
+    } else if let Some(p) = bin_path(word, &mut binbuf).filter(|p| is_file(p)) {
+        p
     } else {
-        match bin_path(word, &mut binbuf).filter(|p| is_file(p)) {
-            Some(p) => p,
+        // Last, the image's own programs, by name. A board that was
+        // just flashed runs them without being given anything first,
+        // and without a second copy of them on its filesystem.
+        let mut rombuf = [0u8; PATH_MAX];
+        match rom_named(word, &mut rombuf).and_then(rom_file) {
+            Some(data) => {
+                return run_image(word, word, args, false, background, |ld| {
+                    ld.feed(data).map_err(FeedError::Load)
+                })
+            }
             // Nowhere on the path either: an unknown word, which the
             // shell reports better than this can.
             None => return false,
