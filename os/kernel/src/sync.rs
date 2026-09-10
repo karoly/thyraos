@@ -84,6 +84,17 @@ impl<T> Mutex<T> {
         }
     }
 
+    /// Whether the calling thread already holds this lock.
+    ///
+    /// For the rare caller that must not block on itself and cannot
+    /// simply avoid the situation: the console, whose panic path prints
+    /// and may be doing so from inside a line it is already holding.
+    /// Taking the lock again there is a panic inside a panic, and a
+    /// board that hangs instead of printing why.
+    pub fn held_by_current(&self) -> bool {
+        sched::with_irqs_off(|_| self.raw.owner_idx() == Some(sched::current_idx()))
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, T> {
         self.raw.waiters.wait(None, |cs| unsafe {
             let me = sched::current_idx();

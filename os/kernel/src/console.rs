@@ -63,12 +63,42 @@ impl Write for Console {
     }
 }
 
+/// Held by a thread for the length of one line, so two threads cannot
+/// interleave mid-line.
+///
+/// A lock and not a critical section, because the difference is the
+/// difference between a working clock and a broken one. Masking
+/// interrupts for the length of a write means masking them for as long
+/// as the UART takes to accept it: a full `top` frame is thousands of
+/// characters, and MEASURED on the FRDM-MCXN947 the board lost 1.3
+/// seconds of its 100 Hz tick over twenty seconds of `top` refreshing.
+/// Sleeping threads then woke late by however much of a line had been
+/// in flight, which showed up as a program blinking an LED at visibly
+/// uneven intervals.
+///
+/// Interrupts stay on inside it. A thread writing a line can be
+/// preempted and the tick keeps counting; what it cannot be is
+/// interleaved with another thread's line.
+static LINE: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+
 pub fn print(args: fmt::Arguments) {
-    // Whole-line critical section: keeps thread and IRQ output from
-    // interleaving mid-line. Cheap at this stage; becomes a real lock in M5.
-    crate::sched::with_irqs_off(|_| {
-        let _ = Console.write_fmt(args);
-    });
+    // Interrupt context, a panic, or before the scheduler runs: there
+    // is no thread to block and nothing to block behind, so write
+    // straight out. Brief masking keeps it from landing inside a
+    // thread's character rather than between two.
+    // Interrupt context, a panic inside a line this thread is already
+    // writing, or before the scheduler runs: nothing to block on, and
+    // taking the lock would be a self-deadlock or a panic inside a
+    // panic. Brief masking keeps it from landing inside a character
+    // rather than between two.
+    if crate::sched::in_irq() || !crate::sched::started() || LINE.held_by_current() {
+        crate::sched::with_irqs_off(|_| {
+            let _ = Console.write_fmt(args);
+        });
+        return;
+    }
+    let _line = LINE.lock();
+    let _ = Console.write_fmt(args);
 }
 
 /// Emit pre-formatted bytes atomically (no newline translation), used by
@@ -77,11 +107,17 @@ pub fn emit_raw(bytes: &[u8]) {
     let Some(putc) = PUTC.get() else {
         return;
     };
-    crate::sched::with_irqs_off(|_| {
-        for &b in bytes {
-            putc(b);
-        }
-    });
+    if crate::sched::in_irq() || !crate::sched::started() || LINE.held_by_current() {
+        return crate::sched::with_irqs_off(|_| {
+            for &b in bytes {
+                putc(b);
+            }
+        });
+    }
+    let _line = LINE.lock();
+    for &b in bytes {
+        putc(b);
+    }
 }
 
 pub fn println(args: fmt::Arguments) {

@@ -340,6 +340,15 @@ pub fn exit_irq() {
 /// Whether this core is currently running IRQ-handler code (used by
 /// arch fault handlers to tell a thread fault from a fault inside an
 /// interrupt, which cannot be recovered by killing a thread).
+/// Whether the scheduler is running threads yet.
+///
+/// Before it is, there is nothing to block and no other thread to
+/// interleave with, so code that would otherwise take a lock writes
+/// straight out.
+pub fn started() -> bool {
+    INITED.load(Ordering::Acquire)
+}
+
 pub fn in_irq() -> bool {
     IN_IRQ[core_id()].load(Ordering::Relaxed) > 0
 }
