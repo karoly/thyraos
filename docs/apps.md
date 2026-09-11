@@ -7,7 +7,9 @@ through a versioned function table. Four ship: `apps/hello` (a
 background LED daemon), `apps/top` (the full-screen process monitor),
 `apps/echo` (the smallest thing that reads its arguments),
 `apps/led` (which asks the device registry what lights the board has and
-drives them) and `apps/uptime`. Everything below is how they work.
+drives them), `apps/uptime`, and `apps/ps`, `apps/stacks` and `apps/kill`,
+which are the commands a running system is actually driven with.
+Everything below is how they work.
 
 ## The model
 

@@ -296,6 +296,106 @@ extern "C" fn api_peer_thread_info(core: u32, index: u32, out: *mut AbiThreadInf
     }
 }
 
+/// Killing a thread on another core goes over the same board-specific
+/// transport its table comes over, so the hook lives here beside
+/// [`PEER_TABLE_HOOK`] and whoever owns that transport registers both.
+/// Unset = a peer cannot be reached, which is reported rather than
+/// silently succeeding.
+static PEER_KILL_HOOK: AtomicHook<fn(u8, u32) -> bool> = AtomicHook::new();
+
+pub fn set_peer_kill_hook(f: fn(u8, u32) -> bool) {
+    PEER_KILL_HOOK.set(f);
+}
+
+/// Whether a peer transport is registered, so a caller can say "no
+/// transport to that core in this image" instead of "refused".
+pub fn peer_kill_possible() -> bool {
+    PEER_KILL_HOOK.get().is_some()
+}
+
+/// Kill `id` on `core`, for callers that are not the app table: the
+/// shell's own `kill cN <id>` goes through here too, so there is one
+/// path to a peer's thread rather than two.
+pub fn peer_kill(core: u8, id: u32) -> bool {
+    PEER_KILL_HOOK.get().is_some_and(|f| f(core, id))
+}
+
+/// Whether this kernel schedules `core`, which decides whether a kill
+/// is a local one or has to cross a transport.
+///
+/// The test is the cluster, not "is this the core I am running on":
+/// under SMP the calling thread's core is whichever one the scheduler
+/// picked this instant, so comparing against it would send `kill c1 3`
+/// out over a transport on a four-core machine whose four cores are
+/// all this kernel's. A cluster is the set of cores one kernel
+/// schedules, which is the question actually being asked.
+fn schedules(core: u32) -> bool {
+    let p = crate::platform();
+    if core == p.core_id as u32 {
+        return true;
+    }
+    let cluster_of = |id: u32| p.cpus.iter().find(|c| c.id as u32 == id).and_then(|c| c.cluster);
+    match (cluster_of(p.core_id as u32), cluster_of(core)) {
+        // A core the board placed in no cluster shares its kernel with
+        // nobody: the `core_id` test above is the whole answer for it.
+        (Some(mine), Some(theirs)) => mine == theirs,
+        _ => false,
+    }
+}
+
+/// The core a thread is running on this instant. A thread that is not
+/// running is not anywhere in particular on a multi-core image, and is
+/// reported as such; on a single-core one every live thread belongs to
+/// the only core there is.
+///
+/// The number is the board's core id, the same one [`AbiCoreInfo`]
+/// carries, not the scheduler's own index. The two differ on an AMP
+/// secondary, whose scheduler counts its single core as 0 while the
+/// board calls it 1, and a program printing "c0" on the second core
+/// would be quietly wrong.
+extern "C" fn api_thread_core(index: u32) -> i32 {
+    if index as usize >= sched::MAX_THREADS {
+        return -1;
+    }
+    let single = sched::core_count() == 1;
+    let id = sched::ThreadId::from_index(index as usize);
+    match sched::thread_core(id) {
+        // A kernel that schedules one core knows which one it is; one
+        // that schedules several numbers them as its cluster does.
+        _ if single => crate::platform().core_id as i32,
+        Some(c) => c as i32,
+        None => -2,
+    }
+}
+
+/// Terminate a thread, on this core or a peer.
+///
+/// The kernel's own refusals do the protecting: the idle thread and
+/// the calling thread cannot be killed, so a program that kills the
+/// wrong number cannot take the system down and cannot silently take
+/// itself down either.
+extern "C" fn api_thread_kill(core: u32, index: u32) -> i32 {
+    if !schedules(core) {
+        return match PEER_KILL_HOOK.get() {
+            // No transport to that core in this image, which is a
+            // different thing from the peer saying no.
+            None => err(AbiError::Unsupported),
+            Some(f) if f(core as u8, index) => 0,
+            Some(_) => err(AbiError::Io),
+        };
+    }
+    // Bounds-check before `from_index`, which clamps: a clamped typo
+    // would kill the highest live slot instead of failing.
+    if index as usize >= sched::MAX_THREADS {
+        return err(AbiError::Inval);
+    }
+    match sched::kill(sched::ThreadId::from_index(index as usize)) {
+        Ok(()) => 0,
+        // The idle thread, the caller's own, or an empty slot.
+        Err(_) => err(AbiError::Perm),
+    }
+}
+
 extern "C" fn api_key_read() -> i32 {
     match console::stdin_try_read() {
         Some(b) => b as i32,
@@ -525,6 +625,8 @@ static TABLE: ThyraApi = ThyraApi {
     fs_remove: api_fs_remove,
     fs_rename: api_fs_rename,
     args: api_args,
+    thread_core: api_thread_core,
+    thread_kill: api_thread_kill,
 };
 
 /// The table a loader (or a built-in proof app) hands to an

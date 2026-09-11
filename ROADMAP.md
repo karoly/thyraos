@@ -33,8 +33,12 @@ Principles, learned the hard way on the H745:
   reserved over it; a board with no storage carries the same littlefs
   read-only in its image (`thyra,romdisk`). Programs are TAP2 images in
   `/bin`, run by typing their name, given the rest of the line as
-  arguments and returning an exit status (ABI version 7). A board with
+  arguments and returning an exit status (ABI version 8). A board with
   storage is given them by `cargo xtask apps <board>`, over its console.
+  Eight ship: `hello`, `top`, `echo`, `led`, `uptime`, `ps`, `stacks`
+  and `kill`. The last three prove the model past the easy cases: `ps`
+  builds the every-core view itself, from the core table, where the
+  builtin needed a hook the AMP transport registered with the shell.
 - Filesystem: `thyra-fs`, read-only FAT16/32 with long names over the
   `BlockDevice` trait; host-tested, cross-validated against macOS's FAT
   implementation in both directions, and proven on the DISCO's eMMC

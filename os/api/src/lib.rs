@@ -19,7 +19,7 @@
 
 #![no_std]
 
-pub const API_VERSION: u32 = 7;
+pub const API_VERSION: u32 = 8;
 
 /// Everything an application may call; versioned, append-only.
 #[repr(C)]
@@ -132,6 +132,23 @@ pub struct ThyraApi {
     /// entry-point parameter, so the TAP2 header keeps its shape and an
     /// app that wants no arguments need not mention them.
     pub args: extern "C" fn(out: *mut u8, cap: usize) -> i32,
+
+    // -- 31..32: thread placement and lifetime (v8) --------------------------
+    /// The core thread slot `index` is running on right now: the core
+    /// id, or negative when the slot is empty, is out of range, or the
+    /// thread is not running anywhere at this instant.
+    ///
+    /// Not a field on [`AbiThreadInfo`], because that struct is written
+    /// into a buffer the app owns and sized: growing it would overrun
+    /// an app built against an older header, and "an old app works on
+    /// any newer kernel" is a rule this table keeps.
+    pub thread_core: extern "C" fn(index: u32) -> i32,
+    /// Terminate thread slot `index` on core `core` (ids as `ps` shows
+    /// them; the core from [`AbiCoreInfo`]). 0 on success, negative
+    /// otherwise. The kernel refuses the idle thread and the calling
+    /// thread, so a program cannot take the system down with it, and a
+    /// peer is reached only where a transport to it is registered.
+    pub thread_kill: extern "C" fn(core: u32, index: u32) -> i32,
 }
 
 /// Open flags for [`ThyraApi::fs_open`], combined with OR.
@@ -408,6 +425,10 @@ pub enum AbiError {
     NoFilesystem = 12,
     /// The kernel's table is older than this application requires.
     Version = 13,
+    /// The kernel refused on principle rather than failing: killing the
+    /// idle thread or the caller's own, for instance. Trying again or
+    /// with a different argument is the only thing that helps (v8).
+    Perm = 14,
 }
 
 impl AbiError {
@@ -431,6 +452,7 @@ impl AbiError {
             11 => AbiError::NotEmpty,
             12 => AbiError::NoFilesystem,
             13 => AbiError::Version,
+            14 => AbiError::Perm,
             _ => AbiError::Inval,
         }
     }
@@ -517,6 +539,29 @@ impl Api {
         match (self.raw.thread_info)(index, &mut out) {
             0 => Some(out),
             _ => None,
+        }
+    }
+
+    /// Which core thread slot `index` is running on, or `None` when it
+    /// is not running anywhere at this instant. On a single-core image
+    /// every live thread belongs to core 0 whether it is running or
+    /// not; on several, only a running thread is anywhere in
+    /// particular, which is why this can answer `None` for a thread
+    /// that plainly exists.
+    pub fn thread_core(&self, index: u32) -> Option<u32> {
+        match (self.raw.thread_core)(index) {
+            c if c >= 0 => Some(c as u32),
+            _ => None,
+        }
+    }
+
+    /// Terminate thread `index` on `core`. The kernel refuses the idle
+    /// thread and the caller's own, and answers `Err` for a peer it has
+    /// no transport to.
+    pub fn kill(&self, core: u32, index: u32) -> Result<(), AbiError> {
+        match (self.raw.thread_kill)(core, index) {
+            0 => Ok(()),
+            n => Err(AbiError::from_code(-n)),
         }
     }
 

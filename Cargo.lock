@@ -73,6 +73,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kill-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+]
+
+[[package]]
 name = "led-app"
 version = "0.1.0"
 dependencies = [
@@ -165,6 +172,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ps-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+]
+
+[[package]]
 name = "qemu-virt-aarch64-cpu"
 version = "0.1.0"
 dependencies = [
@@ -212,6 +226,13 @@ dependencies = [
  "thyra-dtc",
  "thyra-examples",
  "thyra-kernel",
+]
+
+[[package]]
+name = "stacks-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
 ]
 
 [[package]]

@@ -78,12 +78,15 @@ The API underneath, all in the prelude:
 - **Interrupts**: `irq::register(line, handler)`, controller-agnostic.
 - **Introspection**: `sched::threads`, `sched::stack_usage`, `sched::kill`.
 - **Shell** (the `thyra-shell` crate): the interactive console with
-  builtins (`help`, `ps`, `stacks`, `kill [cN]`, `uptime`, `heartbeat`,
-  `echo`); line editing with history and tab completion (command
+  builtins (`help`, `heartbeat`, `reboot`, ...); line editing with
+  history and tab completion (command
   names natively; arguments through a pluggable completer, which the
   examples wire to the /dev, /sys and /mnt path tree). Register your own
   commands from any crate with
   `thyra_kernel::command!("name", "help", |args| { ... })`.
+  `ps`, `stacks`, `kill`, `uptime` and `echo` are builtins only on an
+  image with no root: where there is a `/bin` they are programs in it,
+  and the `programs` feature takes the linked copies out.
 
 ## Limits, and what happens when you hit one
 

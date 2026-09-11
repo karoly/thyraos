@@ -1,0 +1,14 @@
+[package]
+name = "ps-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# `ps`, as a program: the thread table of every core it can reach.
+[dependencies]
+thyra-api = { path = "../../os/api" }
+
+[[bin]]
+name = "ps-app"
+path = "src/main.rs"

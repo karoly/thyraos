@@ -46,9 +46,10 @@ fn chan_init(_: usize) {
     thyra_shell::set_peer_probe(probe_peer);
     // Apps see peer thread tables through the same query protocol.
     thyra_kernel::api::set_peer_table_hook(peer_table_hook);
-    // `ps` shows every reachable core; `kill cN <id>` reaches peers.
+    // `ps` shows every reachable core; `kill cN <id>` reaches peers,
+    // for the shell and for an app, through the one kernel hook.
     thyra_shell::set_ps_all(ps_all);
-    thyra_shell::set_peer_kill(peer_kill);
+    thyra_kernel::api::set_peer_kill_hook(peer_kill);
 }
 
 /// The ps channels are one producer/consumer pair, but their client
@@ -539,7 +540,7 @@ thyra_cmd::command!("spawn", "spawn <path>: run a loadable app on the peer core"
     use crate::comm::*;
     let word = args.trim();
     if word.is_empty() {
-        return kprintln!("usage: spawn /mnt/<vol>/<app>");
+        return kprintln!("usage: spawn <path> (a program in /bin, or on a volume under /mnt)");
     }
     let Some((ctlq, ctlr, ctld)) = ctl_channels() else {
         return kprintln!("no peer core on this target");
@@ -548,9 +549,6 @@ thyra_cmd::command!("spawn", "spawn <path>: run a loadable app on the peer core"
         return kprintln!("{word}: no such path");
     };
     let path = resolved.as_str();
-    if !path.starts_with("/mnt/") {
-        return kprintln!("{word}: apps load from /mnt");
-    }
     let name_full = path.rsplit('/').next().unwrap_or("rapp");
     let name = name_full.split('.').next().unwrap_or(name_full);
 

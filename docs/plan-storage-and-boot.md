@@ -10,7 +10,9 @@ The phases are independently useful, so one that stalls leaves the tree working.
 **Status, 11 September 2026.** Phase 1 is built and running on the FRDM-MCXN947.
 Phase 2 is built as far as the fifth step: arguments and an exit status
 (`API_VERSION` 7), a search path, host-driven provisioning, `help` and
-completion over `/bin`, and `echo` and `led` as programs. Phases 3 and 4 are
+completion over `/bin`, and `echo`, `led` and `uptime` as programs.
+Version 8 then added `thread_core` and `thread_kill`, which took `ps`,
+`stacks` and `kill` out of the shell too. Phases 3 and 4 are
 untouched.
 
 Two decisions were overtaken while it was being built, and are marked where they
@@ -192,6 +194,13 @@ else (`mounts.rs:319-336`), and that stays true for `/dev` and `/sys`. So:
   view (`amp.rs:48` is unconditional) and `AbiThreadInfo` has no core field
   (`os/api/src/lib.rs:324-336`), so the first column, the one that matters on a
   dual-core part, would be lost.
+
+  **It moved, undegraded, in ABI version 8.** The core field is not on
+  `AbiThreadInfo`, which is written into a buffer the app sized and so cannot
+  grow without overrunning an older app; it is a call of its own,
+  `thread_core`. The every-core view needed no hook either: a cluster is the
+  set of cores one kernel schedules, so a program reads the core table, prints
+  its own kernel's threads once, and asks the rest over the transport.
 - **`reboot` proves nothing**: it never returns.
 - **`fsum` was in the set and is out.** Registry-first dispatch returns on the
   first match (`os/shell/src/lib.rs:461-468`), so a linked `fsum` shadows

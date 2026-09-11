@@ -15,8 +15,8 @@ authors.workspace = true
 path = "src/lib.rs"
 
 [features]
-# `echo` and `uptime` ship as programs in `/bin`, on an image that has a
-# root to hold them. An image without one has no `/bin` to look in, so
+# `echo`, `uptime`, `ps`, `stacks` and `kill` ship as programs in
+# `/bin`, on an image that has a root to hold them. An image without one has no `/bin` to look in, so
 # it keeps them linked rather than losing them: a board with no
 # filesystem at all (QEMU riscv64) would otherwise be unable to echo,
 # and nothing could put the command back. `thyra-platform/root-mount`

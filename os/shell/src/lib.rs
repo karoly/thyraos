@@ -131,6 +131,7 @@ pub fn set_ps_all(f: fn()) {
     PS_ALL.set(f);
 }
 
+#[cfg(not(feature = "programs"))]
 command!("ps", "thread table (all reachable cores)", |_| {
     if let Some(f) = PS_ALL.get() {
         return f();
@@ -154,6 +155,7 @@ pub fn table_header(args: core::fmt::Arguments) {
     kprintln!("\x1b[7m{args}\x1b[0m");
 }
 
+#[cfg(not(feature = "programs"))]
 command!("stacks", "stack high-water marks per thread", |_| {
     table_header(format_args!("  {:>2} {:<20} {}", "id", "name", "stack used/total"));
     sched::threads(|id, name, _s, _p, _b| match sched::stack_usage(id) {
@@ -458,14 +460,7 @@ command!("reboot", "reset the SoC", |_| {
     (thyra_kernel::platform().reboot)()
 });
 
-/// Peer kill, registered alongside [`set_ps_all`] by the transport
-/// owner: `fn(core, thread) -> answered`.
-static PEER_KILL: AtomicHook<fn(u8, u32) -> bool> = AtomicHook::new();
-
-pub fn set_peer_kill(f: fn(u8, u32) -> bool) {
-    PEER_KILL.set(f);
-}
-
+#[cfg(not(feature = "programs"))]
 command!("kill", "kill [cN] <id>: terminate a thread (ids from ps)", |args| {
     let mut w = args.split_whitespace();
     match (w.next(), w.next()) {
@@ -476,15 +471,15 @@ command!("kill", "kill [cN] <id>: terminate a thread (ids from ps)", |args| {
             if core as usize == thyra_kernel::task::current_core().0 as usize {
                 return kprintln!("that is this core; plain `kill {id}`");
             }
-            match PEER_KILL.get() {
-                None => kprintln!("no transport to core {core} in this image"),
-                Some(f) => {
-                    if f(core, id) {
-                        kprintln!("thread {id} killed on c{core}");
-                    } else {
-                        kprintln!("c{core} refused or did not answer");
-                    }
-                }
+            // The same hook an app's `kill` reaches through the ABI:
+            // the transport owner registers it with the kernel, and
+            // there is one path to a peer's thread rather than two.
+            if !thyra_kernel::api::peer_kill_possible() {
+                kprintln!("no transport to core {core} in this image");
+            } else if thyra_kernel::api::peer_kill(core, id) {
+                kprintln!("thread {id} killed on c{core}");
+            } else {
+                kprintln!("c{core} refused or did not answer");
             }
         }
         (Some(id), None) => match id.parse::<usize>() {

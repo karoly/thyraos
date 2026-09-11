@@ -209,7 +209,7 @@ the same word does a different thing on a different board.
 | `hsem` | `--example shell` with `stm32h7-bench` | Takes and releases the hardware semaphores that the two cores of the part share. |
 | `http` | a connectivity feature | Fetches a page over the hypertext transfer protocol and prints the body. |
 | `i2cscan` | `--example shell` with `stm32h7-bench` | Scans the two wire bus and prints the addresses that answer. |
-| `kill` | any shell | Terminates a thread by the number `ps` gives it. With a leading core name it reaches a thread on a peer core. The idle thread is protected. |
+| `kill` | any shell | Terminates a thread by the number `ps` gives it. With a leading core name it reaches a thread on a peer core; naming a core that shares this kernel is refused, because thread numbers are kernel-wide and the core name would select nothing. The idle thread and the caller's own are protected in the kernel, so a program cannot end the system by mistyping a number. A program in `/bin` where there is one, a builtin otherwise. |
 | `lcd` | `--example shell` with `stm32h7-bench` | Paints colour bars through the graphics accelerator and checks the scan out. |
 | `led` | any board with lights | Turns a light on or off, by number or by the name printed on the board next to it. With no argument it lists what this board has. It is a program in `/bin`, which is why it is there on a default image: it asks the device registry what lights exist rather than being told at build time. A bench board with `board-devices` also carries a linked command of the same name, which shadows the program and can additionally toggle. |
 | `ls` | the platform crate | Lists a directory of the namespace, which covers the devices, the hardware description, the mounted volumes and the files in them. |
@@ -227,7 +227,7 @@ the same word does a different thing on a different board.
 | `peek`, `poke` | the platform crate | Reads words of memory, and writes one. Neither checks anything: a bad address ends the shell thread. |
 | `pin` | XpressReal T3 | Runs a busy thread pinned to one core, and reports the core the scheduler actually put it on. |
 | `prime` | the platform crate | Asks the worker core whether a number is prime, and reports both the time the worker spent and the round trip, which is how the cost of the cross core path is measured. |
-| `ps` | any shell | Prints the thread table with the state, the priority and the core of each thread. On a board with a peer core it asks that core for its table too. |
+| `ps` | any shell | Prints the thread table with the state, the priority and the core of each thread. On a board with a peer core it asks that core for its table too. As a program it works out which cores share this kernel and which run their own from the cluster in the core table, so the four cores of an SMP machine list once, and a separate kernel is asked over the board's transport. A program in `/bin` where there is one, a builtin otherwise. |
 | `ptest` | `--example shell` | Runs the kernel primitives against themselves, covering the timers, the events, the ring, the queue, the pool and the notification path. |
 | `pwm` | `--example shell` with `stm32h7-bench` | Sets a pulse width from nought to a hundred per cent and measures the result on the part itself. |
 | `reboot` | any shell | Resets the part through the board's reset hook. On a secondary core of a multiple kernel board it restarts only that core's image. |
@@ -237,10 +237,10 @@ the same word does a different thing on a different board.
 | `sdram` | `--example shell` with `stm32h7-bench` | Brings up the external memory controller and tests the memory behind it with a pattern. |
 | `sdread` | DISCO | Prints the first 64 bytes of a block, by block number. |
 | `smp` | Pico-Pi | Reports the second application core: its hardware identity, its scheduler index and the interrupts each core has taken. `smp start` releases it by hand if it is not already running, and `smp spin` starts two unpinned busy threads and reports which cores the scheduler placed them on. |
-| `spawn` | the platform crate | Loads a program from a file and runs it on the peer core. |
+| `spawn` | the platform crate | Loads a program from a file and runs it on the peer core. The file can be anywhere a volume is mounted, `/bin` included. |
 | `speedtest` | a connectivity feature | Measures throughput in both directions against the helper script in the tools directory. |
 | `spread` | XpressReal T3 | Starts four unpinned busy threads at once and reports the core each landed on, together with the kernel lock's contention counters. |
-| `stacks` | any shell | Prints the deepest each thread's stack has ever been, against its size. |
+| `stacks` | any shell | Prints the deepest each thread's stack has ever been, against its size. A thread on the boot stack prints a dash, since the kernel did not allocate that stack and cannot measure it. A program in `/bin` where there is one, a builtin otherwise. |
 | `suite` | `--example suite` | Runs the validation suite. With the argument `soak` it runs the sixty second soak instead. |
 | `temp` | a bench board other than the XMC4700 | Prints the die temperature. The DISCO also prints the analogue supply voltage, and each board reads a different sensor. On the XMC4700 this is `cat /dev/temp0`. |
 | `touch` | `--example shell` with `stm32h7-bench` | Prints touches from the touchscreen controller for ten seconds. |
