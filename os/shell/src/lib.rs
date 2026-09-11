@@ -109,6 +109,14 @@ command!("help", "list commands and programs", |_| {
     }
 });
 
+// Both of these are programs in `/bin` on an image with a root, and
+// linked here on an image without one. See the `programs` feature: an
+// image that cannot hold a file cannot be given the program back, so
+// deleting them outright would take `echo` off a board for good.
+#[cfg(not(feature = "programs"))]
+command!("echo", "print arguments", |args| kprintln!("{args}"));
+
+#[cfg(not(feature = "programs"))]
 command!("uptime", "time since boot", |_| {
     let t = timer::ticks();
     kprintln!("up {} s ({} ticks at {} Hz)", t / timer::TICK_HZ as u32, t, timer::TICK_HZ);

@@ -14,6 +14,15 @@ authors.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+# `echo` and `uptime` ship as programs in `/bin`, on an image that has a
+# root to hold them. An image without one has no `/bin` to look in, so
+# it keeps them linked rather than losing them: a board with no
+# filesystem at all (QEMU riscv64) would otherwise be unable to echo,
+# and nothing could put the command back. `thyra-platform/root-mount`
+# turns this on, because that feature is what gives an image a root.
+programs = []
+
 [dependencies]
 thyra-kernel = { path = "../kernel" }
 thyra-cmd = { path = "../cmd" }

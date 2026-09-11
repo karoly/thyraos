@@ -198,7 +198,7 @@ the same word does a different thing on a different board.
 | `df` | the platform crate | Prints the size, the used space and the free space of every mounted volume. |
 | `dmatest` | `--example shell` with `stm32h7-bench` | Copies 64 KiB with the direct memory access controller and verifies the result. |
 | `dt` | the platform crate | Lists or prints the hardware description that the firmware passed, which is what the board says exists as opposed to what came up. |
-| `echo` | any shell | Prints its arguments. A program in `/bin`, and still a linked command in the examples shell. |
+| `echo` | any shell | Prints its arguments. It is a program in `/bin` on an image that has a root to keep it in, and a linked command on one that does not: a board with no filesystem could otherwise never be given it back. `apps/shell`, the shell that runs as an application, keeps its own for the same reason. |
 | `eth` | `--example shell` with a bench that has Ethernet | Reads the Ethernet physical layer chip over its management interface, and reports its identity, its link state and the negotiated mode. |
 | `exit` | any shell | Closes the shell session. The next byte on the console opens a new one. |
 | `flashid` | Thingy:53, and `--example shell` on the DISCO | Reads the identity of the on board flash memory and prints the manufacturer and device it names. On the XMC4700 this is `cat /dev/flash0`. |
@@ -244,7 +244,7 @@ the same word does a different thing on a different board.
 | `suite` | `--example suite` | Runs the validation suite. With the argument `soak` it runs the sixty second soak instead. |
 | `temp` | a bench board other than the XMC4700 | Prints the die temperature. The DISCO also prints the analogue supply voltage, and each board reads a different sensor. On the XMC4700 this is `cat /dev/temp0`. |
 | `touch` | `--example shell` with `stm32h7-bench` | Prints touches from the touchscreen controller for ten seconds. |
-| `uptime` | any shell | Prints the time since boot, in seconds and in ticks. |
+| `uptime` | any shell | Prints the time since boot, in seconds and in ticks. It is a program in `/bin` on an image that has a root to keep it in, and a linked command on one that does not, which is the same arrangement `echo` has. |
 | `wdg` | `--example shell` with `stm32h7-bench` | Sets the independent watchdog's timeout in seconds. The argument `bite` lets it expire, which resets the part, since the watchdog cannot be stopped once started. |
 | `wifi` | Pico-Pi | Brings the wireless module up, scans for networks, and joins one with a name and a passphrase. What the radio is currently doing is `cat /dev/wlan0`. |
 

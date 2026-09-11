@@ -27,6 +27,7 @@ members = [
     "projects/examples/boards/pico",
     "apps/echo",
     "apps/led",
+    "apps/uptime",
     "apps/hello",
     "apps/shell",
     "apps/top",

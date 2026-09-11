@@ -139,6 +139,20 @@ so the deletion had to be conditional. Once every board has a root,
 whether on storage or in a romdisk, that condition is always true and
 the gate is dead weight.
 
+> **Wrong, and corrected on 11 September.** "Every board has a root" was
+> a plan, not a fact. Only one storage-less board declares a romdisk,
+> and QEMU riscv64 does not link the filesystem at all, so it has no
+> `/bin` to hold anything and no way to be given one. `echo` had been
+> deleted outright by then, which took it off that board for good: typing
+> it answered "unknown command". The gate the original text called dead
+> weight is back as the `programs` feature on `thyra-shell`, turned on by
+> `thyra-platform/root-mount`, and it is the condition the plan named in
+> the first place. An image with a root gets `echo` and `uptime` from
+> `/bin`; an image without keeps them linked. The lesson is narrow and
+> worth keeping: a capability every board is *going to* have is not one
+> every board has, and deleting the fallback is what makes the
+> difference visible.
+
 What survives unchanged is the shape: reserved names over a real root,
 enforcement where paths are resolved rather than in each command, the
 application ABI reaching the root volume and no further, and a mount

@@ -230,7 +230,11 @@ in `/bin`; on an image without, it stays linked. That is one implementation in
 one place in the only sense in which it can be true, since an image with no root
 has no `/bin` for a command to live in.
 
-Deleting globally does not survive contact: `command!("echo")` and
+Deleting globally does not survive contact, and it did not: `echo` was
+deleted outright anyway, which took it off QEMU riscv64, a board with no
+filesystem to hold a program and no way to be given one. The gate is back as
+`thyra-shell`'s `programs` feature. The original reasoning, which was right:
+`command!("echo")` and
 `command!("uptime")` are in `os/shell/src/lib.rs:38`, `:40`, linked into every
 image, and `uptime` is a written acceptance criterion on a board that could
 never get them back (`bsp/lpcxpresso55s69/ROADMAP.md:94`, `README.md:53`,

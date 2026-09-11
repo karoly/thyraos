@@ -5,9 +5,9 @@ lives as a file, gets loaded at whatever address the kernel picks at
 runtime (on MMU-less parts included), and talks to the kernel only
 through a versioned function table. Four ship: `apps/hello` (a
 background LED daemon), `apps/top` (the full-screen process monitor),
-`apps/echo` (the smallest thing that reads its arguments) and
+`apps/echo` (the smallest thing that reads its arguments),
 `apps/led` (which asks the device registry what lights the board has and
-drives them). Everything below is how they work.
+drives them) and `apps/uptime`. Everything below is how they work.
 
 ## The model
 

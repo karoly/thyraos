@@ -439,6 +439,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uptime-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+]
+
+[[package]]
 name = "xmc4700-m4"
 version = "0.1.0"
 dependencies = [

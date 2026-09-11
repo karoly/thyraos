@@ -420,8 +420,13 @@ fn elf_path(p: &Platform, release: bool) -> String {
 /// the programs that run on it are separate things, and an image that
 /// carried them would carry them twice over, once in its own flash and
 /// again on the volume.
-const ROM_APPS: [(&str, &str); 4] =
-    [("hello-app", "hello"), ("top-app", "top"), ("echo-app", "echo"), ("led-app", "led")];
+const ROM_APPS: [(&str, &str); 5] = [
+    ("hello-app", "hello"),
+    ("top-app", "top"),
+    ("echo-app", "echo"),
+    ("led-app", "led"),
+    ("uptime-app", "uptime"),
+];
 
 /// Build every [`ROM_APPS`] entry into one directory and return it.
 fn build_tapps(p: &Platform, release: bool) -> PathBuf {

@@ -259,6 +259,17 @@ impl AbiCoreInfo {
     }
 }
 
+/// A [`core::fmt::Write`] sink for a program's console output, from
+/// [`Api::out`].
+pub struct Out(Api);
+
+impl core::fmt::Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.0.print(s);
+        Ok(())
+    }
+}
+
 /// System facts for `top`-style apps.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -444,6 +455,25 @@ impl Api {
 
     pub fn print(&self, s: &str) {
         (self.raw.print)(s.as_ptr(), s.len());
+    }
+
+    /// A sink for `write!`, so a program can format a line instead of
+    /// assembling one out of `print` calls and a hand-rolled digit
+    /// loop. Every app that printed a number was writing that loop
+    /// again, which is how two spellings of the same output start to
+    /// drift.
+    ///
+    /// It buffers nothing: each piece of the format goes straight to
+    /// the kernel, exactly as the calls it replaces did.
+    ///
+    /// It is not free, and the price depends on what is formatted.
+    /// Measured on thumbv8m: `uptime`, which formats three numbers,
+    /// pays 533 bytes of code for it. `led`, which formats two lines
+    /// with strings in them, was measured at 1,819 bytes and so still
+    /// calls [`Api::print`] directly. Use this when it makes a program
+    /// clearer; reach for `print` when the bytes matter more.
+    pub fn out(&self) -> Out {
+        Out(*self)
     }
 
     pub fn ticks(&self) -> u32 {

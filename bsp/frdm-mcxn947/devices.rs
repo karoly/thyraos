@@ -227,10 +227,10 @@ static QSPI_DEVICE: dev::Device = dev::Device {
 
 static mut QSPI_BUF: [u8; 256] = [0; 256];
 
-/// The read path's speed, measured on the part rather than reasoned
-/// about. Single-lane against quad is the useful comparison: if the
-/// two come back at the same rate, the bus is not the constraint and
-/// the driver is, which is exactly what this found.
+// The read path's speed, measured on the part rather than reasoned
+// about. Single-lane against quad is the useful comparison: if the
+// two come back at the same rate, the bus is not the constraint and
+// the driver is, which is exactly what this found.
 thyra_cmd::command!("rdbench", "rdbench: time single-lane against quad flash reads", |_| {
     let _ = qspi_up();
     // SAFETY: the shell thread is the only user of this buffer.

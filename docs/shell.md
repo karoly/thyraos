@@ -40,11 +40,11 @@ in [reference.md](reference.md).
 | --- | --- |
 | `help` | list every command in this image |
 | `ps` / `stacks` | thread table (every reachable core on AMP boards) / per-thread stack high-water marks |
-| `uptime` | time since boot, in seconds and in ticks |
+| `uptime` | time since boot, in seconds and in ticks (a program in `/bin` on an image with a root, linked on one without) |
 | `lscore` / `lsmem` | cores (with **measured** clock, peers probed live) / memory map |
 | `kill [cN] <id>` | terminate a thread, on this core or a peer (ids from `ps`; idle is protected) |
 | `reboot` | reset via the platform hook (on an AMP secondary: restart just that core's image) |
-| `heartbeat`, `echo` | tick liveness, argument echo |
+| `heartbeat`, `echo` | tick liveness, argument echo (`echo` is a program in `/bin` wherever there is one to hold it) |
 
 ## The path tree (examples shell)
 
