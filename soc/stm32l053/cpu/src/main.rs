@@ -215,6 +215,13 @@ const SCAN_CP_ISEL: u8 = 0b011;
 // receiver is built to recognise.
 // ---------------------------------------------------------------- //
 
+// This board has exactly one user LED, so it carries both indications
+// and the button tells them apart: solid while B1 is held is the
+// transmitter, and a second of light with B1 untouched is the receiver
+// hearing our code. The daughter board brings no LED of its own, and
+// LD2 is only usable at all because the shield's 0R links put SCK on D3
+// and leave D13 alone.
+
 /// Where the remote transmits: 433.92 MHz, which is where fixed-code
 /// remotes in this band live.
 const HL_TX_HZ: u32 = 433_920_000;
@@ -632,10 +639,22 @@ fn homelink() {
             if pressed {
                 if !was_pressed {
                     hl_press_start(r);
+                    // Solid for as long as the carrier is on. At the
+                    // car the console is not visible and this is the
+                    // only confirmation the press was taken.
+                    if let Some(l) = led.as_mut() {
+                        l.on();
+                    }
+                    // Drop any match light still running, so its
+                    // countdown cannot darken the transmit one.
+                    lit = 0;
                 }
                 hl_transmit(r);
             } else if was_pressed {
                 hl_press_end(r);
+                if let Some(l) = led.as_mut() {
+                    l.off();
+                }
                 rx.restart();
                 hl_rx_setup(r);
             }

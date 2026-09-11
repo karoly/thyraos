@@ -224,8 +224,21 @@ all.
   they run back to back until the button comes up -- which is what a
   real remote does, and what HomeLink's learn mode expects to watch. A
   single burst is too short to train on.
-- **The board listens** on the same frequency, and lights LD2 for a
-  second when it hears its own code.
+- **The board listens** on the same frequency the rest of the time.
+
+### One LED, two indications
+
+LD2 is the only user LED here: the daughter board brings none, and LD2
+is usable at all only because the shield's 0R links put SCK on D3 and
+leave D13 alone. So it carries both, and the button tells them apart:
+
+| LD2 | means |
+| --- | --- |
+| solid while B1 is held | transmitting |
+| one second, B1 untouched | heard our code |
+
+That matters at the car, where the console is not visible and the LED is
+the only confirmation that a press was taken at all.
 
 ```
 homelink: code 0xa6c at 433.920 MHz; B1 sends it, listening for it
