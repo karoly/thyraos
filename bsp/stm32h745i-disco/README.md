@@ -49,7 +49,14 @@ number.
   kernel; the sender's pushes are bounded so a dead peer cannot wedge
   the shell.
 - **Storage**: 4 GB Micron eMMC (`sdinfo`/`sdread`), MT25TL01G QSPI
-  NOR (`flashid`). There is no µSD slot on this board.
+  NOR (`flashid`). There is no µSD slot on this board. The eMMC is the
+  board's **root**, mounted at `/` before the first prompt, because it
+  is soldered down and so is always the same volume. A board whose eMMC
+  has never been formatted says so at boot and comes up anyway; the
+  one-time setup is `mkfs emmc0 yes`, a reboot, then
+  `cargo xtask apps disco` from the host to fill `/bin`. Until then the
+  commands that are programs (`ps`, `stacks`, `kill`, `echo`, `uptime`)
+  are not there, and a mistyped word says why.
 - **Display**: the RK043FN48H 480x272 panel on LTDC, RGB565
   framebuffer at the base of SDRAM, pixel clock from PLL3R at 9.64 MHz
   (HSI/8 x100 /83; ST reaches the same frequency from HSE). DMA2D does

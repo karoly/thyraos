@@ -43,6 +43,11 @@
     /* The soldered eMMC on SDMMC1; its three lines are in `pins`. */
     mmc@52007000 {
         label = "4 GB eMMC";
+        /* The board's root: the filesystem at `/` lives here. It is
+         * soldered down rather than in a slot, so unlike a card it is
+         * always the same volume; and nothing on this part boots from
+         * it, so the volume takes the whole device. */
+        thyra,root;
     };
 
     /* Named by silkscreen label, never by colour: the printed label is

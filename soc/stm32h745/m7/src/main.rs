@@ -23,6 +23,13 @@ use thyra_drivers::stm32_usart::Stm32Usart;
 use thyra_kernel::ipc::ByteRing;
 use thyra_kernel::{sched, BootInfo};
 
+// Pull thyra-platform (the file and device userland, and the root
+// mount) into this image: its commands and tasks self-register through
+// linker sections, which the linker keeps only if the crate is
+// referenced from here.
+#[used]
+static _PLATFORM_ANCHOR: fn() = thyra_platform::anchor;
+
 use board_current as board;
 
 const LOG_RING: usize = board::SHARED_SRAM.base + board::LOG_RING_OFF;
