@@ -207,6 +207,26 @@ A successful PLL lock is **not** evidence here and was not used as any:
 at 48 or 52 MHz the part would lock just as happily and sit 17 MHz off
 where the scanner claims it is.
 
+**Measured, 2026-09-11: 50 MHz confirmed.** The three readings above are
+inference, and the danger with this particular number is that the
+transmitter and the receiver share it, so a wrong value is invisible to
+every test the board runs against itself. An outside reference settles
+it: the house's 868 MHz garage remote, held against the board while it
+sweeps the high band.
+
+```
+hunt: peak 868.909 MHz -27 dBm, floor -108 dBm   <<< SIGNAL
+```
+
+The remote landed where a 50 MHz crystal says it should. At 48 MHz that
+signal would have appeared near 904 MHz and at 52 MHz near 835; working
+back from a nominal 868.35 MHz remote gives 49.97 MHz, which is 50
+within the 389 kHz the sweep resolves.
+
+The same run is the first proof the receive chain works on a real
+signal rather than its own noise: 80 dB above the floor, through a
+balun and antenna tuned for a different band.
+
 ## HomeLink: a remote the car can learn
 
 The car has a HomeLink controller, which is a learn-and-replay remote:
