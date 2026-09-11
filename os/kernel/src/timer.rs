@@ -21,7 +21,7 @@ pub fn set_heartbeat(on: bool) {
 
 /// Called from the timer interrupt handler. IRQ context: keep it short.
 pub fn tick() {
-    let t = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    let t = crate::rmw::add_u32(&TICKS, 1, Ordering::Relaxed) + 1;
     if HEARTBEAT.load(Ordering::Relaxed) && t % (5 * TICK_HZ as u32) == 0 {
         crate::kprintln!(
             "[c{} uptime {:>4} s] {} ticks",

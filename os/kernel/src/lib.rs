@@ -25,6 +25,7 @@ pub mod machine;
 pub mod mem;
 pub mod pool;
 pub mod queue;
+pub mod rmw;
 pub mod ring;
 pub mod sched;
 pub mod swtimer;

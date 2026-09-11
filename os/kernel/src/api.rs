@@ -66,9 +66,14 @@ fn claim(used: &AtomicU32, count: usize) -> i32 {
             return err(AbiError::Handle);
         }
         let idx = free.trailing_zeros();
-        if used
-            .compare_exchange(cur, cur | 1 << idx, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        if crate::rmw::compare_exchange_u32(
+            used,
+            cur,
+            cur | 1 << idx,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
         {
             return idx as i32;
         }
@@ -186,7 +191,12 @@ extern "C" fn api_led_set(index: u32, on: u32) -> i32 {
 
 fn release_handle(used: &AtomicU32, handle: i32, count: usize) -> i32 {
     match usize::try_from(handle) {
-        Ok(idx) if idx < count && used.fetch_and(!(1 << idx), Ordering::AcqRel) & (1 << idx) != 0 => 0,
+        Ok(idx)
+            if idx < count
+                && crate::rmw::and_u32(used, !(1 << idx), Ordering::AcqRel) & (1 << idx) != 0 =>
+        {
+            0
+        }
         _ => err(AbiError::Handle),
     }
 }

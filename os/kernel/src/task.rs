@@ -248,7 +248,7 @@ impl<const N: usize> Task<N> {
         arg: usize,
         affinity: u8,
     ) -> Result<ThreadId, SpawnError> {
-        if self.hdr.taken.swap(true, core::sync::atomic::Ordering::AcqRel) {
+        if crate::rmw::swap_bool(&self.hdr.taken, true, core::sync::atomic::Ordering::AcqRel) {
             return Err(SpawnError::AlreadySpawned);
         }
         self.hdr.entry.set(entry);

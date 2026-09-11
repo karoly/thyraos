@@ -267,9 +267,9 @@ static READY_MASK: AtomicUsize = AtomicUsize::new(0);
 #[inline]
 fn mask_set(i: usize, ready: bool) {
     if ready {
-        READY_MASK.fetch_or(1 << i, Ordering::Relaxed);
+        crate::rmw::or_usize(&READY_MASK, 1 << i, Ordering::Relaxed);
     } else {
-        READY_MASK.fetch_and(!(1 << i), Ordering::Relaxed);
+        crate::rmw::and_usize(&READY_MASK, !(1 << i), Ordering::Relaxed);
     }
 }
 
@@ -338,13 +338,13 @@ static IN_IRQ: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CO
 
 /// Mark entry into IRQ-handler dispatch on this core.
 pub fn enter_irq() {
-    IN_IRQ[core_id()].fetch_add(1, Ordering::Relaxed);
+    crate::rmw::add_usize(&IN_IRQ[core_id()], 1, Ordering::Relaxed);
 }
 
 /// Mark exit from IRQ-handler dispatch. Call BEFORE [`maybe_preempt`],
 /// so the one intended switch at the IRQ tail is not itself deferred.
 pub fn exit_irq() {
-    IN_IRQ[core_id()].fetch_sub(1, Ordering::Relaxed);
+    crate::rmw::sub_usize(&IN_IRQ[core_id()], 1, Ordering::Relaxed);
 }
 
 /// Whether this core is currently running IRQ-handler code (used by
@@ -467,20 +467,25 @@ fn lock_acquire(me: usize) {
 
 fn lock_acquire_raw(me: usize) {
     if LOCK_OWNER.load(Ordering::Relaxed) == me {
-        LOCK_DEPTH.fetch_add(1, Ordering::Relaxed);
+        crate::rmw::add_usize(&LOCK_DEPTH, 1, Ordering::Relaxed);
         return;
     }
-    LOCK_ENTRIES.fetch_add(1, Ordering::Relaxed);
+    crate::rmw::add_usize(&LOCK_ENTRIES, 1, Ordering::Relaxed);
     let mut waited = false;
-    while LOCK_OWNER
-        .compare_exchange_weak(NO_OWNER, me, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
+    while crate::rmw::compare_exchange_weak_usize(
+        &LOCK_OWNER,
+        NO_OWNER,
+        me,
+        Ordering::Acquire,
+        Ordering::Relaxed,
+    )
+    .is_err()
     {
         waited = true;
         core::hint::spin_loop();
     }
     if waited {
-        LOCK_SPINS.fetch_add(1, Ordering::Relaxed);
+        crate::rmw::add_usize(&LOCK_SPINS, 1, Ordering::Relaxed);
     }
     LOCK_DEPTH.store(1, Ordering::Relaxed);
 }
@@ -493,7 +498,7 @@ fn lock_release() {
 
 fn lock_release_raw() {
     if LOCK_DEPTH.load(Ordering::Relaxed) > 1 {
-        LOCK_DEPTH.fetch_sub(1, Ordering::Relaxed);
+        crate::rmw::sub_usize(&LOCK_DEPTH, 1, Ordering::Relaxed);
     } else {
         LOCK_DEPTH.store(0, Ordering::Relaxed);
         LOCK_OWNER.store(NO_OWNER, Ordering::Release);
@@ -1325,7 +1330,7 @@ pub fn maybe_preempt() {
     // thing that wakes it, and the flag may have been consumed by the
     // core that set it.
     let idle_here = current_idx_on(me) < core_count();
-    if NEED_RESCHED[me].swap(false, Ordering::Relaxed) || idle_here {
+    if crate::rmw::swap_bool(&NEED_RESCHED[me], false, Ordering::Relaxed) || idle_here {
         // The switch itself must be exclusive against the other cores,
         // and IRQs are already masked in this context.
         lock_acquire(me);
@@ -1433,7 +1438,7 @@ pub(crate) unsafe fn schedule_locked() {
     if api.deferred_switch {
         // PREV must keep naming the thread whose registers are still live
         // if a second reschedule lands before PendSV runs.
-        if !SWITCH_PENDING[me].swap(true, Ordering::Relaxed) {
+        if !crate::rmw::swap_bool(&SWITCH_PENDING[me], true, Ordering::Relaxed) {
             PREV[me].store(cur, Ordering::Relaxed);
         }
         CURRENT[me].store(next, Ordering::Relaxed);

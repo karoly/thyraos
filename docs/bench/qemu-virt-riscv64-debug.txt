@@ -5,17 +5,17 @@ arch riscv64
 kind emulated
 profile debug
 date 2026-09-11
-commit fbcc498
+commit a906799
 suite PASS 72/72
-MEASURE ctx-switch 4815 ns
-MEASURE ctx-switch 5902 cyc
-MEASURE irq-latency-typical 5226 ns
-MEASURE irq-latency-typical 6406 cyc
-MEASURE irq-latency-worst 169704 ns
-MEASURE irq-latency-worst 208000 cyc
-MEASURE tick-deviation 165 permille
-MEASURE critical-section 802 ns
-MEASURE critical-section 984 cyc
-MEASURE loaded-jitter 1787281 ns
-MEASURE loaded-jitter 2190600 cyc
-MEASURE soak-iterations 41629 count
+MEASURE ctx-switch 5261 ns
+MEASURE ctx-switch 6137 cyc
+MEASURE irq-latency-typical 4701 ns
+MEASURE irq-latency-typical 5484 cyc
+MEASURE irq-latency-worst 115736 ns
+MEASURE irq-latency-worst 135000 cyc
+MEASURE tick-deviation 136 permille
+MEASURE critical-section 1028 ns
+MEASURE critical-section 1200 cyc
+MEASURE loaded-jitter 1056548 ns
+MEASURE loaded-jitter 1232400 cyc
+MEASURE soak-iterations 42098 count

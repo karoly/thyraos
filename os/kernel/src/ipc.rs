@@ -67,7 +67,7 @@ fn wake_local() {
     // forever (review finding C2). Single-core images were safe by
     // masked IRQs alone; the lock makes it true everywhere.
     crate::sched::with_irqs_off(|cs| {
-        EVENTS.fetch_add(1, Ordering::Release);
+        crate::rmw::add_u32(&EVENTS, 1, Ordering::Release);
         WAITERS.wake_all(cs);
     });
 }
