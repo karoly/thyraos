@@ -21,14 +21,14 @@ Measured on the board, with one task running:
 
 | | flash (of 64 kB) | RAM (of 8 kB) |
 | --- | --- | --- |
-| release | 24.8 kB | 7.1 kB, leaving 1,076 bytes for the boot and interrupt stack |
-| debug | 64.9 kB | the same |
+| release | 25.8 kB | 7.1 kB, leaving 1,076 bytes for the boot and interrupt stack |
+| debug | does not fit | - |
 
-Both profiles fit and clear the linker's stack-headroom assert, but
-debug now clears the flash by 680 bytes rather than comfortably: this
-part is 64 kB and the scanner is most of the rest. The next feature here
-probably costs the debug image. Most of that RAM is one task stack: see
-the warning below.
+**This board is release-only.** An unoptimized build of this image runs
+2.9 kB past the part's 64 kB, which the HomeLink remote is what finally
+did; release is 25.8 kB, so the room is in the optimizer rather than the
+part. `cargo xtask` builds it `--release` whatever you ask for. Most of
+that RAM is one task stack: see the warning below.
 
 ## The architecture
 
@@ -206,6 +206,101 @@ agree on **50 MHz**:
 A successful PLL lock is **not** evidence here and was not used as any:
 at 48 or 52 MHz the part would lock just as happily and sit 17 MHz off
 where the scanner claims it is.
+
+## HomeLink: a remote the car can learn
+
+The car has a HomeLink controller, which is a learn-and-replay remote:
+it watches a real transmitter, keeps what it saw, and sends it again on
+a button. It is 433 MHz only. The house's own door is 868 MHz. The two
+cannot hear each other and no configuration fixes that, so this board
+stands between them.
+
+The useful consequence: **the board is the thing the car learns FROM**,
+so the code on the air is ours to invent. Nothing here has to match any
+existing remote, and the 868 MHz door is not involved in this link at
+all.
+
+- **B1 transmits.** One press sends the code eight times, 410 ms, which
+  is what a learning receiver wants to see before it believes it.
+- **The board listens** on the same frequency, and lights LD2 for a
+  second when it hears its own code.
+
+```
+homelink: code 0xa6c at 433.920 MHz; B1 sends it, listening for it
+homelink: code 0xa6c sent x8 at 433.920 MHz
+homelink: heard our code 0xa6c
+```
+
+### The waveform
+
+A PT2262-style fixed-code frame at 433.92 MHz, because that is the shape
+a universal receiver is built to recognise: twelve tri-state symbols of
+eight alphas each, then a sync of one alpha high and thirty-one low.
+
+At one bit per alpha the whole thing is a bit pattern, and a symbol is
+exactly one byte:
+
+| | |
+| --- | --- |
+| a one | `0xEE`, three alphas high then one low, twice |
+| a zero | `0x88`, one high then three low, twice |
+| sync | `0x80 00 00 00` |
+
+So `HL_CODE` = `0xa6c` is `ee 88 ee 88 88 ee ee 88 ee ee 88 88 80 00 00
+00`, 16 bytes, and eight frames fill the 128-byte FIFO exactly once.
+
+### Two things the datasheet decided
+
+**The waveform comes out of the FIFO, not a GPIO.** Both are direct
+modes that bypass the packet handler, but direct-through-GPIO is clocked
+*by the part*, which samples the pin on its own clock's rising edge --
+that makes the MCU keep time. Out of the FIFO the part's own baud
+generator does. On a 16 MHz M0+ under a preemptive kernel that is the
+difference between a waveform and an approximation of one.
+
+**The rate is eq. (14)'s third case.** `DATARATE_E` = 15 gives
+`fdig / (8 * DATARATE_M)`, and the datasheet says it is the jitter-free
+mode, transmit only: every other exponent runs the modulator off a
+fractional divider. A waveform whose meaning is in its edge timings
+wants that one. It also lands exactly -- `25 MHz / (8 * 2500)` is 1250
+with nothing rounded -- so an alpha is 400 us on the nose.
+
+Measured: the part drains 3 FIFO bytes in the first 10 ms of TX. A byte
+is eight alphas, so 3.2 ms each, which is the rate the arithmetic asked
+for, confirmed on the air side.
+
+### Direct mode has no idea when you are finished
+
+There is no packet handler, so nothing tells the part the data ended: it
+keys the carrier until told to stop and **never leaves TX by itself**.
+Waiting for the state to change waits forever. The wait is on the FIFO
+draining, then one byte's worth more before cutting the carrier, because
+the last byte handed over is still going out.
+
+### RX_MODE is not where TXSOURCE is
+
+`TXSOURCE` is bits 3:2 of `PCKTCTRL1`; `RX_MODE` is bits **5:4** of
+`PCKTCTRL3`, and 1:0 there select the preamble pattern. Writing the mode
+into 1:0 leaves the receiver in normal mode: it reports RX happily,
+`MC_STATE` reads 0x30, and nothing ever reaches the FIFO. The symptom is
+a receiver that never false-triggers, which looks exactly like a good
+one. Check the FIFO is filling before believing a quiet decoder.
+
+### What is proven, and what is not
+
+- The encoder and decoder agree: a power-on self-test runs the decoder
+  over the encoder's own frame and checks the code comes back. Two
+  frames, not one, because the sync a frame ends with is the gap the
+  next decode begins from.
+- The transmitter reaches TX, accepts all 128 bytes, and clocks them out
+  at the measured rate.
+- The receiver streams demodulated bits into the FIFO, and seventy
+  seconds of noise produced no false frame. The sync gap needs twenty
+  low alphas where a frame's longest internal run is three, and every
+  symbol must be exactly `0xEE` or `0x88`.
+- **Not proven here: a frame decoded off the air.** One radio cannot
+  transmit and receive at once, so that wants the car, or a second
+  board.
 
 ## Bring-up, and the traps that cost time
 

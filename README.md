@@ -15,7 +15,7 @@ and every feature is proven on silicon through a shell command and a
 | PICO-PI-IMX7 (i.MX7D) | ARMv7-A (2 × A7 + M4) | first A-profile port: U-Boot chainload, caches and PMU measurement, 3.3 µs context switch. The M4 runs its own kernel instance from DDR under A7 lifecycle control. 71/71 |
 | Milk-V Duo S | RISC-V (T-Head C906) | first RISC-V silicon: shell over UART0, chainloaded into DRAM by U-Boot. 71/71 |
 | XpressReal T3 (RTD1619B) | ARMv8-A, 4 × A55 | EL2 boot with its own MMU, GICv3, MMU stack guards, and **SMP**: one kernel scheduling all four cores. 71/71 |
-| STEVAL-FKI433V2 on NUCLEO-L053R8 | ARMv6-M (Cortex-M0+) | the smallest: 64 kB of flash, **8 kB of RAM**, and no atomic read-modify-write in the architecture at all. Boots, ticks and schedules; no shell (it would not fit). The S2-LP radio answers over its own SPI master, and the image sweeps the 433 MHz ISM band, printing the spectrum as a line |
+| STEVAL-FKI433V2 on NUCLEO-L053R8 | ARMv6-M (Cortex-M0+) | the smallest: 64 kB of flash, **8 kB of RAM**, and no atomic read-modify-write in the architecture at all. Boots, ticks and schedules; no shell (it would not fit). The S2-LP radio answers over its own SPI master; the image sweeps the 433 MHz band and runs a HomeLink remote the car can learn, on B1 |
 
 Highlights: preemptive fixed-priority scheduling with priority
 inheritance; SMP on four cores and AMP with typed cross-core channels,

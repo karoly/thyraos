@@ -291,8 +291,21 @@ is outside both ranges the part accepts. Three independent readings give
 50 MHz, and a PLL lock is not one of them, since the part locks just as
 well 17 MHz off. Reasoning in the board README.
 
-Next: the radio's four GPIOs and an interrupt on GPIO3 (PC0), then
-moving a packet, which needs a second radio or a cooperative one.
+**And it transmits (2026-09-11).** The board's purpose: the car's
+HomeLink is a learn-and-replay remote and is 433 MHz only, while the
+house's door is 868, so the two can never meet and this board goes
+between them. B1 sends a PT2262-style fixed-code frame at 433.92 MHz for
+the car to learn, and the image listens for the same code and lights
+LD2. Because the board is what the car learns FROM, the code is ours to
+invent and matches no existing remote.
+
+Both directions use the part's direct modes, which bypass the packet
+handler: out of the TX FIFO rather than a GPIO, because the GPIO path is
+clocked by the part and would make a 16 MHz M0+ keep time. The rate is
+eq. (14)'s jitter-free case, which lands exactly on a 400 us alpha.
+
+Still open: a frame decoded off the air, which one radio cannot prove
+against itself, and the radio's four GPIOs and an interrupt on GPIO3.
 
 ## Peripheral tracks (cross-cutting)
 

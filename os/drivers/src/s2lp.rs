@@ -52,6 +52,8 @@ pub const REG_PA_POWER7: u8 = 0x5B;
 pub const REG_PA_POWER0: u8 = 0x62;
 /// `TX_FIFO_STATUS`, the number of elements in the TX FIFO.
 pub const REG_TX_FIFO_STATUS: u8 = 0x8F;
+/// `RX_FIFO_STATUS`, the number of elements waiting to be read.
+pub const REG_RX_FIFO_STATUS: u8 = 0x90;
 /// `MC_STATE0`, whose bits 7:1 are the state machine's state.
 pub const REG_MC_STATE0: u8 = 0x8E;
 /// `RSSI_LEVEL_RUN`, the continuous output of the RSSI filter.
@@ -366,8 +368,13 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
     }
 
     /// Put received bits straight into the RX FIFO, likewise unpacked.
+    ///
+    /// `RX_MODE` is bits 5:4, where `TXSOURCE` is 3:2 in its own
+    /// register; 1:0 here select the preamble pattern, and writing the
+    /// mode there leaves the receiver in normal mode with nothing ever
+    /// reaching the FIFO.
     pub fn set_rx_direct_fifo(&mut self) {
-        let v = self.read_reg(REG_PCKTCTRL3) & !0x03 | 1;
+        let v = self.read_reg(REG_PCKTCTRL3) & !0x30 | 1 << 4;
         self.write(REG_PCKTCTRL3, &[v]);
     }
 
@@ -390,6 +397,16 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
     /// which is what makes a FIFO a FIFO.
     pub fn write_fifo(&mut self, data: &[u8]) {
         self.write(REG_FIFO, data);
+    }
+
+    /// Pull bytes out of a FIFO, which does not auto-increment.
+    pub fn read_fifo(&mut self, buf: &mut [u8]) {
+        self.read(REG_FIFO, buf);
+    }
+
+    /// How many bytes have arrived and not been read.
+    pub fn rx_fifo_count(&mut self) -> u8 {
+        self.read_reg(REG_RX_FIFO_STATUS)
     }
 
     /// How many bytes are still waiting to go out.

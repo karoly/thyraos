@@ -314,6 +314,143 @@ fn hl_transmit(radio: &mut Radio) -> bool {
     false
 }
 
+/// How long a gap of silence means "a frame is about to start".
+///
+/// The sync is thirty-one alphas low. Inside a frame the longest run of
+/// zeros is three, so anything near twenty is unambiguous and leaves
+/// room for a receiver that clips the gap short.
+const HL_SYNC_MIN: u32 = 20;
+
+/// Picks frames out of the bit stream the demodulator hands back.
+///
+/// Hunts for the sync gap, then reads twelve symbols. The first bit
+/// after the gap is always high, because both symbols start high, so
+/// that edge is the frame boundary and no separate alignment is needed.
+#[derive(Default)]
+struct HlRx {
+    zeros: u32,
+    armed: bool,
+    bits: u32,
+    acc: u8,
+    sym: u32,
+    code: u16,
+}
+
+impl HlRx {
+    fn restart(&mut self) {
+        self.armed = false;
+        self.zeros = 0;
+        self.bits = 0;
+        self.acc = 0;
+        self.sym = 0;
+        self.code = 0;
+    }
+
+    /// Feed one bit; `Some` when twelve good symbols have closed a frame.
+    fn push(&mut self, one: bool) -> Option<u16> {
+        if !self.armed {
+            if !one {
+                self.zeros = self.zeros.saturating_add(1);
+                return None;
+            }
+            if self.zeros < HL_SYNC_MIN {
+                self.zeros = 0;
+                return None;
+            }
+            // A high bit after a long enough gap is the first alpha of
+            // the first symbol.
+            self.restart();
+            self.armed = true;
+        }
+        self.acc = self.acc << 1 | one as u8;
+        self.bits += 1;
+        if self.bits < 8 {
+            return None;
+        }
+        self.bits = 0;
+        let sym = core::mem::take(&mut self.acc);
+        let one = match sym {
+            HL_SYM_ONE => true,
+            HL_SYM_ZERO => false,
+            // Anything else is noise or a clipped edge: give up on this
+            // frame rather than report half of it.
+            _ => {
+                self.restart();
+                return None;
+            }
+        };
+        self.code = self.code << 1 | one as u16;
+        self.sym += 1;
+        if self.sym < 12 {
+            return None;
+        }
+        let code = self.code;
+        self.restart();
+        Some(code)
+    }
+}
+
+/// Run the decoder over the encoder's own output.
+///
+/// The two halves have to agree about a frame before either is worth
+/// trusting on the air, and nothing about that needs a radio. Two
+/// frames rather than one, because the sync a frame ends with is the
+/// gap the next frame's decode begins from.
+fn hl_selftest() -> bool {
+    let mut frame = [0u8; HL_FRAME_BYTES];
+    hl_frame(HL_CODE, &mut frame);
+    let mut rx = HlRx::default();
+    let mut got = None;
+    for _ in 0..2 {
+        for &byte in &frame {
+            for i in (0..8).rev() {
+                if let Some(c) = rx.push(byte >> i & 1 == 1) {
+                    got = Some(c);
+                }
+            }
+        }
+    }
+    got == Some(HL_CODE)
+}
+
+/// Listen on the same frequency and rate the remote sends at.
+fn hl_rx_setup(radio: &mut Radio) -> Option<()> {
+    use thyra_drivers::s2lp as s2;
+    radio.command(s2::CMD_SABORT);
+    radio.set_base_frequency(HL_TX_HZ, XTAL_HZ, SCAN_CP_ISEL)?;
+    radio.set_channel(0);
+    radio.set_ook(XTAL_HZ, HL_BPS);
+    radio.set_channel_filter(SCAN_CHFLT_M, SCAN_CHFLT_E);
+    radio.set_rx_direct_fifo();
+    radio.command(s2::CMD_FLUSHRXFIFO);
+    radio.command(s2::CMD_RX);
+    Some(())
+}
+
+/// Drain whatever has arrived and hand back a frame if one closed.
+///
+/// At 2500 bps the FIFO gains about three bytes a tick and holds 128,
+/// so polling every tick is four hundred times faster than it needs to
+/// be; the bound below is what a burst can deliver, not a deadline.
+fn hl_rx_poll(radio: &mut Radio, rx: &mut HlRx) -> Option<u16> {
+    let n = radio.rx_fifo_count() as usize;
+    if n == 0 {
+        return None;
+    }
+    let mut buf = [0u8; 32];
+    let n = n.min(buf.len());
+    radio.read_fifo(&mut buf[..n]);
+    let mut seen = None;
+    for &byte in &buf[..n] {
+        for i in (0..8).rev() {
+            if let Some(c) = rx.push(byte >> i & 1 == 1) {
+                seen = Some(c);
+            }
+        }
+    }
+    seen
+}
+
 /// One press of B1: tune, send the code, say what happened.
 fn hl_press(radio: &mut Radio) {
     if hl_tx_setup(radio).is_none() {
@@ -346,7 +483,7 @@ fn hl_press(radio: &mut Radio) {
 /// periodic line reports the high-water mark, because on a board with
 /// no stack guards and no `stacks` command that number is the only
 /// warning anyone gets.
-static BLINK: thyra_kernel::task::Task<2304> = thyra_kernel::task::Task::new();
+static APP: thyra_kernel::task::Task<2304> = thyra_kernel::task::Task::new();
 
 /// The kernel's tick rate, for turning ticks into seconds.
 const TICK_HZ: u32 = thyra_kernel::timer::TICK_HZ as u32;
@@ -447,63 +584,85 @@ fn scan_sweep(radio: &mut Radio, step_hz: u32) {
     );
 }
 
-fn blink() {
+fn homelink() {
     let mut radio = radio_up();
-    let step = radio.as_mut().and_then(scan_setup);
-    if let Some(step) = step {
-        thyra_kernel::kprintln!(
-            "scan: base {}.{:03} MHz, {} channels of {} Hz, filter 26.9 kHz",
-            SCAN_BASE_HZ / 1_000_000,
-            SCAN_BASE_HZ % 1_000_000 / 1000,
-            SCAN_CHANNELS,
-            step
-        );
+
+    // One sweep at boot, as a picture of what the band looks like
+    // before anything here transmits into it.
+    if let Some(r) = radio.as_mut() {
+        if let Some(step) = scan_setup(r) {
+            scan_sweep(r, step);
+        }
     }
 
     let mut led = board::take_led(0);
     let mut button = board::take_button(0);
-    if button.is_some() {
-        thyra_kernel::kprintln!("homelink: B1 transmits the code for the car to learn");
-    }
+    let mut rx = HlRx::default();
 
-    let mut sweeps: u32 = 0;
+    if !hl_selftest() {
+        thyra_kernel::kprintln!("homelink: SELFTEST FAILED, encoder and decoder disagree");
+    }
+    let listening = radio.as_mut().and_then(hl_rx_setup).is_some();
+    thyra_kernel::kprintln!(
+        "homelink: code {HL_CODE:#05x} at {}.{:03} MHz; B1 sends it, {}",
+        HL_TX_HZ / 1_000_000,
+        HL_TX_HZ % 1_000_000 / 1000,
+        if listening { "listening for it" } else { "NOT listening" }
+    );
+
     let mut was_pressed = false;
+    // Ticks the match light still has to run. A countdown rather than a
+    // deadline, so it cannot be left on by a wrap.
+    let mut lit: u32 = 0;
+    let mut ticks: u32 = 0;
     loop {
-        // B1 first: a press is the whole transmit path, and it must not
-        // wait out a sweep to be noticed.
+        thyra_kernel::sched::sleep(1);
+        ticks = ticks.wrapping_add(1);
+
+        // A press sends the code for the car to learn. Transmitting
+        // retunes the part, so listening is re-armed after it.
         let pressed = button.as_ref().is_some_and(|b| b.is_pressed());
         if pressed && !was_pressed {
             if let Some(r) = radio.as_mut() {
                 hl_press(r);
-                // Transmitting retuned the part, so put the sweep's
-                // own tuning back before the next one.
-                if step.is_some() {
-                    scan_setup(r);
-                }
+                rx.restart();
+                hl_rx_setup(r);
             }
         }
         was_pressed = pressed;
 
-        // The LED marks a sweep rather than a half second now: there is
-        // no RAM on this part for a second task, so the scan runs in
-        // this one and owns its cadence.
-        if let Some(l) = led.as_mut() {
-            l.toggle();
+        if listening {
+            if let Some(code) = radio.as_mut().and_then(|r| hl_rx_poll(r, &mut rx)) {
+                if code == HL_CODE {
+                    thyra_kernel::kprintln!("homelink: heard our code {code:#05x}");
+                    if let Some(l) = led.as_mut() {
+                        l.on();
+                    }
+                    // Hold it long enough to be seen, and re-arm on
+                    // every frame while the car is still repeating.
+                    lit = TICK_HZ;
+                } else {
+                    thyra_kernel::kprintln!("homelink: heard {code:#05x}, not ours");
+                }
+            }
         }
-        match (radio.as_mut(), step) {
-            (Some(r), Some(step)) => scan_sweep(r, step),
-            // Nothing to scan: keep the old half-second blink so the
-            // board still says the scheduler is alive.
-            _ => thyra_kernel::sched::sleep(TICK_HZ / 2),
+
+        if lit > 0 {
+            lit -= 1;
+            if lit == 0 {
+                if let Some(l) = led.as_mut() {
+                    l.off();
+                }
+            }
         }
-        sweeps = sweeps.wrapping_add(1);
-        // Once a minute's worth of sweeps, not every one: this console
-        // is a report.
-        if sweeps % 64 == 0 {
+
+        // The console carries liveness here, because the LED is the
+        // match indicator and must not also blink.
+        if ticks % (TICK_HZ * 60) == 0 {
             let stack = thyra_kernel::sched::stack_usage(thyra_kernel::sched::current());
             let (used, total) = stack.unwrap_or((0, 0));
             thyra_kernel::kprintln!(
-                "up {} s, blink stack {used}/{total} bytes",
+                "up {} s, app stack {used}/{total} bytes",
                 thyra_kernel::timer::ticks() / TICK_HZ
             );
         }
@@ -511,8 +670,8 @@ fn blink() {
 }
 
 fn spawn_app(_core: thyra_kernel::task::CoreId, _cluster: thyra_kernel::task::ClusterId) {
-    if BLINK.spawn("blink", 2, blink).is_err() {
-        thyra_kernel::kprintln!("blink: no thread slot");
+    if APP.spawn("homelink", 2, homelink).is_err() {
+        thyra_kernel::kprintln!("homelink: no thread slot");
     }
 }
 
