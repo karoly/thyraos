@@ -112,6 +112,20 @@ samples against a tick deadline now.
 
 ## Measured real-time metrics
 
+**The generated figures live in [benchmarks.md](benchmarks.md).** The suite
+prints each measurement in one grammar (`MEASURE <name> <value> <unit>`,
+shared by the suite and the harness in the `thyra-suite-report` crate),
+`cargo xtask test` keeps them per board under `docs/bench/`, and
+`cargo xtask report` builds the table. A board's record stays until it is
+measured again, which is what lets one table cover boards that are never
+all on the bench at once.
+
+The table below is the hand-written snapshot that preceded it: six boards
+measured on their own silicon on 2026-08-06, kept because those parts are
+not on the bench now and a figure nobody can reproduce today is still the
+last thing known about them. New numbers go to `benchmarks.md`, which is
+in nanoseconds; this one is in microseconds.
+
 The validation suite (`cargo xtask test all`, tests 100 to 110) measures
 these with cycle counters (DWT on Cortex-M, the PMU on Cortex-A,
 `rdcycle` on RISC-V, calibrated against the kernel tick) on every run.
@@ -120,7 +134,8 @@ to within a few cycles. Each metric has a hard per-target bound in the suite, se
 roughly 3x the worst observed value: not a promise of the number below,
 but a fence that trips the suite if a change regresses the behavior.
 QEMU targets run the same tests but their timing reflects the host, so
-they get measurement-only fences and no row here.
+they get measurement-only fences and no row here; `benchmarks.md` does
+carry them, marked, because a regression shows up there first.
 
 | Metric | DISCO M7 @400 MHz | XMC4700 @144 MHz | i.MX7D A7 @792 MHz | T3 A55 @1.5 GHz | Duo S C906 @1 GHz | Amigo K210 @400 MHz |
 |---|---|---|---|---|---|---|

@@ -1,0 +1,20 @@
+# The suite's own measurements, written by `cargo xtask test`.
+# Not hand-edited: `cargo xtask report` reads these.
+board qemu-virt-riscv64
+arch riscv64
+kind emulated
+date 2026-09-11
+commit a79caa3
+suite PASS 72/72
+MEASURE ctx-switch 6142 ns
+MEASURE ctx-switch 7475 cyc
+MEASURE irq-latency-typical 4943 ns
+MEASURE irq-latency-typical 6015 cyc
+MEASURE irq-latency-worst 117515 ns
+MEASURE irq-latency-worst 143000 cyc
+MEASURE tick-deviation 158 permille
+MEASURE critical-section 1122 ns
+MEASURE critical-section 1366 cyc
+MEASURE loaded-jitter 1727889 ns
+MEASURE loaded-jitter 2102600 cyc
+MEASURE soak-iterations 32704 count

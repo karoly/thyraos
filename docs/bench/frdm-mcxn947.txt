@@ -1,0 +1,20 @@
+# The suite's own measurements, written by `cargo xtask test`.
+# Not hand-edited: `cargo xtask report` reads these.
+board frdm-mcxn947
+arch mcxn
+kind silicon
+date 2026-09-11
+commit a79caa3
+suite PASS 72/72
+MEASURE ctx-switch 37762 ns
+MEASURE ctx-switch 5688 cyc
+MEASURE irq-latency-typical 6366 ns
+MEASURE irq-latency-typical 959 cyc
+MEASURE irq-latency-worst 6366 ns
+MEASURE irq-latency-worst 959 cyc
+MEASURE tick-deviation 0 permille
+MEASURE critical-section 4879 ns
+MEASURE critical-section 735 cyc
+MEASURE loaded-jitter 2795 ns
+MEASURE loaded-jitter 421 cyc
+MEASURE soak-iterations 5543 count

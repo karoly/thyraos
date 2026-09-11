@@ -333,6 +333,11 @@ fn main() {
             let p = selected[0];
             push_apps(p, release || p.always_release);
         }
+        // Turn the kept measurements into one table across every board
+        // that has ever been measured. Reads files, touches no hardware.
+        "report" => {
+            write_report();
+        }
         "test" => {
             let mut rows: Vec<(&str, String)> = Vec::new();
             for p in &selected {
@@ -397,7 +402,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <build|run|install|test|apps> \
+                "usage: cargo xtask <build|run|install|test|apps|report> \
                  <aarch64|riscv64|disco|pico|...|all> [--release]"
             );
             exit(2);
@@ -1513,7 +1518,9 @@ fn qemu_suite(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool)
     }
     let _ = child.kill();
     let _ = child.wait();
-    parse_suite(&text).unwrap_or_else(|| "FAIL (no suite verdict before timeout)".into())
+    let verdict = parse_suite(&text).unwrap_or_else(|| "FAIL (no suite verdict before timeout)".into());
+    record_bench(p, &text, &verdict);
+    verdict
 }
 
 /// Drive `suite` over a serial console, merging several runs because
@@ -1569,6 +1576,7 @@ fn serial_suite(p: &Platform, baud: u32, rounds: u32) -> String {
         }
         merged.push_str(&boot);
         if let Some(v) = parse_suite(&merged) {
+            record_bench(p, &merged, &v);
             // A pass is not the whole story: the board should still
             // have a usable shell once its boot run is done. Ask, and
             // say so either way. The Duo S passes and then stops
@@ -1609,6 +1617,7 @@ fn serial_suite(p: &Platform, baud: u32, rounds: u32) -> String {
         }
         merged.push_str(&text);
         if let Some(v) = parse_suite(&merged) {
+            record_bench(p, &merged, &v);
             return v;
         }
         println!("+ round {} inconclusive (lossy console), retrying", round + 1);
@@ -1906,6 +1915,62 @@ fn parse_suite(text: &str) -> Option<String> {
     thyra_suite_report::parse(text).map(|o| o.to_string())
 }
 
+/// Where a board's last measured figures are kept.
+const BENCH_DIR: &str = "docs/bench";
+
+/// One short command, run for its output, empty when it fails.
+fn out_of(cmd: &str, args: &[&str]) -> String {
+    Command::new(cmd)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Keep this run's measurements, one file per board.
+///
+/// Tracked rather than left in `target/`, because a report is supposed
+/// to cover every board the project supports and they are never all on
+/// the bench at once. A figure from a board measured in July is still
+/// the truth about that board until someone measures it again, and the
+/// record says when it was taken and against which commit.
+///
+/// A run whose numbers did not survive the console leaves the previous
+/// record alone. A lossy transcript is not evidence that a board got
+/// slower, and half a record is worse than an old one.
+fn record_bench(p: &Platform, text: &str, verdict: &str) {
+    let found: Vec<_> = thyra_suite_report::measurements(text).collect();
+    if found.is_empty() {
+        return;
+    }
+    let mut out = String::new();
+    out.push_str("# The suite's own measurements, written by `cargo xtask test`.\n");
+    out.push_str("# Not hand-edited: `cargo xtask report` reads these.\n");
+    out.push_str(&format!("board {}\n", p.board));
+    out.push_str(&format!("arch {}\n", p.arch));
+    // An emulator measures the host it runs on. Marking it here keeps
+    // the report from putting a QEMU figure beside a silicon one as
+    // though they answered the same question.
+    out.push_str(&format!(
+        "kind {}\n",
+        if matches!(p.run, Run::Qemu { .. }) { "emulated" } else { "silicon" }
+    ));
+    out.push_str(&format!("date {}\n", out_of("date", &["+%Y-%m-%d"])));
+    out.push_str(&format!("commit {}\n", out_of("git", &["rev-parse", "--short", "HEAD"])));
+    out.push_str(&format!("suite {verdict}\n"));
+    for m in &found {
+        out.push_str(&format!("{m}\n"));
+    }
+    let _ = std::fs::create_dir_all(BENCH_DIR);
+    let path = format!("{BENCH_DIR}/{}.txt", p.board);
+    match std::fs::write(&path, out) {
+        Ok(()) => println!("+ {path} ({} measurements)", found.len()),
+        Err(e) => eprintln!("! could not write {path}: {e}"),
+    }
+}
+
 
 fn disco_console_port(p: &Platform) -> Option<String> {
     if let Ok(t) = std::env::var("THYRA_DISCO_TTY") {
@@ -2019,6 +2084,167 @@ fn exec(c: &mut Command) {
         Ok(s) => exit(s.code().unwrap_or(1)),
         Err(e) => {
             eprintln!("failed to launch {pretty}: {e}");
+            exit(1);
+        }
+    }
+}
+
+/// What one board's record holds.
+struct Record {
+    board: String,
+    arch: String,
+    /// "silicon" or "emulated": whether these figures came off a part.
+    kind: String,
+    date: String,
+    commit: String,
+    suite: String,
+    /// `(metric, unit) -> value`, so a figure in cycles never lands in
+    /// the nanosecond table.
+    values: std::collections::BTreeMap<(String, String), u64>,
+}
+
+fn read_records() -> Vec<Record> {
+    let mut out = Vec::new();
+    let Ok(dir) = std::fs::read_dir(BENCH_DIR) else {
+        return out;
+    };
+    for e in dir.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("txt") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let field = |k: &str| -> String {
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("{k} ")))
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let mut values = std::collections::BTreeMap::new();
+        for m in thyra_suite_report::measurements(&text) {
+            values.insert((m.name.to_string(), m.unit.as_str().to_string()), m.value);
+        }
+        out.push(Record {
+            board: field("board"),
+            arch: field("arch"),
+            kind: field("kind"),
+            date: field("date"),
+            commit: field("commit"),
+            suite: field("suite"),
+            values,
+        });
+    }
+    // Silicon first, then emulators: the figures that mean something
+    // about this OS come before the ones that mean something about a
+    // laptop.
+    out.sort_by(|a, b| (a.kind != "silicon", &a.board).cmp(&(b.kind != "silicon", &b.board)));
+    out
+}
+
+/// A figure with thousands separators, because six digits of
+/// nanoseconds is unreadable in a table and these are read by eye.
+fn grouped(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Write `docs/benchmarks.md` from every record on disk.
+fn write_report() {
+    let records = read_records();
+    if records.is_empty() {
+        eprintln!("no records under {BENCH_DIR} yet: run `cargo xtask test <board>` first");
+        exit(1);
+    }
+    // Every metric any board reported, in a fixed order so the table
+    // does not reshuffle between runs.
+    let mut metrics: Vec<(String, String)> = records
+        .iter()
+        .flat_map(|r| r.values.keys().cloned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    metrics.sort();
+
+    let mut md = String::new();
+    md.push_str("# Benchmarks\n\n");
+    md.push_str(
+        "What each board actually does, measured by the validation suite and written\n\
+         here by `cargo xtask report`. Nothing in this file is hand-edited.\n\n\
+         These are measurements, not the bounds the suite tests against. A bound is set\n\
+         at roughly three times the worst figure ever observed on that part, so it can\n\
+         only catch a collapse; these numbers are what catch a regression. The suite\n\
+         prints both, and `docs/testing.md` explains the tests themselves.\n\n\
+         A board appears once it has been measured, and its row keeps the date and the\n\
+         commit it was measured at. Boards are not all on the bench at once, so a figure\n\
+         may predate the one beside it; the columns say when.\n\n\
+         **An emulated column measures the host, not a part.** QEMU is in the tables\n\
+         because the suite runs there and a regression shows up there first, but its\n\
+         jitter and tick figures are a laptop's scheduler and its cycle counts are not a\n\
+         part's. Marked with an asterisk, and never to be compared against silicon.\n\n",
+    );
+
+    md.push_str("| board | arch | kind | suite | measured | commit |\n| --- | --- | --- | --- | --- | --- |\n");
+    for r in &records {
+        md.push_str(&format!(
+            "| `{}` | {} | {} | {} | {} | `{}` |\n",
+            r.board, r.arch, r.kind, r.suite, r.date, r.commit
+        ));
+    }
+    md.push('\n');
+
+    for unit in ["ns", "cyc", "permille", "count"] {
+        let rows: Vec<&(String, String)> = metrics.iter().filter(|(_, u)| u == unit).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        md.push_str(match unit {
+            "ns" => "## Time, in nanoseconds\n\nThe comparable figures: what a part takes in wall time, whatever it is clocked at.\n\n",
+            "cyc" => "## The same, in core cycles\n\nWhat the part spent rather than how fast it is clocked. A cycle count that moves\nwhile the nanoseconds hold still is a clock change; the reverse is a code change.\n\n",
+            "permille" => "## Deviation, in parts per thousand\n\n",
+            _ => "## Counts\n\n",
+        });
+        md.push_str("| metric |");
+        for r in &records {
+            let mark = if r.kind == "silicon" { "" } else { "*" };
+            md.push_str(&format!(" {}{mark} |", r.arch));
+        }
+        md.push_str("\n| --- |");
+        for _ in &records {
+            md.push_str(" ---: |");
+        }
+        md.push('\n');
+        for key in rows {
+            md.push_str(&format!("| `{}` |", key.0));
+            for r in &records {
+                match r.values.get(key) {
+                    Some(v) => md.push_str(&format!(" {} |", grouped(*v))),
+                    None => md.push_str(" - |"),
+                }
+            }
+            md.push('\n');
+        }
+        if records.iter().any(|r| r.kind != "silicon") {
+            md.push_str("\n\\* emulated: the host's figures, not a part's.\n");
+        }
+        md.push('\n');
+    }
+
+    match std::fs::write("docs/benchmarks.md", &md) {
+        Ok(()) => println!(
+            "+ docs/benchmarks.md ({} boards, {} metrics)",
+            records.len(),
+            metrics.len()
+        ),
+        Err(e) => {
+            eprintln!("! could not write docs/benchmarks.md: {e}");
             exit(1);
         }
     }

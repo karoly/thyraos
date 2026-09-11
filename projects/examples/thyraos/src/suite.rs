@@ -1347,6 +1347,16 @@ fn to_ns(cycles: u32, cpt: u32) -> u32 {
     ((cycles as u64 * tick_ns as u64) / cpt as u64) as u32
 }
 
+/// Print one timing twice: in nanoseconds, which is what compares
+/// across parts, and in cycles, which is what the part actually spent.
+/// A report wants both, and deriving one from the other afterwards
+/// means guessing at a clock the transcript does not carry.
+fn measure(name: &str, ns: u32, cycles: u32) {
+    use thyra_suite_report::Unit;
+    kprintln!("{}", thyra_suite_report::measure(name, ns as u64, Unit::Nanos));
+    kprintln!("{}", thyra_suite_report::measure(name, cycles as u64, Unit::Cycles));
+}
+
 fn to_us(cycles: u32, cpt: u32) -> u32 {
     let tick_us = 1_000_000 / thyra_kernel::timer::TICK_HZ as u32;
     ((cycles as u64 * tick_us as u64) / cpt as u64) as u32
@@ -1394,10 +1404,7 @@ fn timing_tests() {
         "{per_switch} cyc = {us} us (bound {} us)",
         b.ctx_us
     );
-    kprintln!(
-        "MEASURE ctx-switch {per_switch} cyc {} ns ({us} us)",
-        to_ns(per_switch, cpt)
-    );
+    measure("ctx-switch", to_ns(per_switch, cpt), per_switch);
 
     // 102 interrupt latency: pend a free NVIC line, timestamp in the
     // handler, measure trigger-to-handler through the kernel dispatch.
@@ -1493,10 +1500,8 @@ fn timing_tests() {
             b.irq_us,
             b.irq_us * 2
         );
-        kprintln!(
-            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
-            to_ns(worst, cpt)
-        );
+        measure("irq-latency-typical", to_ns(avg, cpt), avg);
+        measure("irq-latency-worst", to_ns(worst, cpt), worst);
     }
     // A-class ARM: the same measurement through a GIC software-generated
     // interrupt aimed at this core (SGIR lives in the board's GICD).
@@ -1550,10 +1555,8 @@ fn timing_tests() {
             b.irq_us,
             b.irq_us * 2
         );
-        kprintln!(
-            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
-            to_ns(worst, cpt)
-        );
+        measure("irq-latency-typical", to_ns(avg, cpt), avg);
+        measure("irq-latency-worst", to_ns(worst, cpt), worst);
     }
     // riscv64: a real PLIC-routed peripheral interrupt, so this is
     // comparable to the ARM arms above rather than a floor.
@@ -1736,10 +1739,8 @@ fn timing_tests() {
                     "worst {worst} cyc = {us} us (bound {} us)",
                     b.irq_us
                 );
-                kprintln!(
-                    "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
-                    to_ns(worst, cpt)
-                );
+                measure("irq-latency-typical", to_ns(avg, cpt), avg);
+                measure("irq-latency-worst", to_ns(worst, cpt), worst);
             }
             _ => {
                 // No PLIC, or nothing registered on the console line:
@@ -1799,10 +1800,8 @@ fn timing_tests() {
             b.irq_us,
             b.irq_us * 2
         );
-        kprintln!(
-            "MEASURE irq-latency avg {avg} worst {worst} cyc {} ns ({us} us)",
-            to_ns(worst, cpt)
-        );
+        measure("irq-latency-typical", to_ns(avg, cpt), avg);
+        measure("irq-latency-worst", to_ns(worst, cpt), worst);
     }
     // Nothing left to skip: every architecture has a way to raise an
     // interrupt on itself, riscv64 included since `sip.SSIP` landed.
@@ -1832,7 +1831,10 @@ fn timing_tests() {
         "dev {permille} permille (bound {})",
         b.tick_permille
     );
-    kprintln!("MEASURE tick-deviation {permille} permille");
+    kprintln!(
+        "{}",
+        thyra_suite_report::measure("tick-deviation", permille as u64, thyra_suite_report::Unit::Permille)
+    );
 
     // 108 the big kernel lock is engaged exactly when it is needed:
     // live on a multi-core image, absent on a single-core one where
@@ -1888,10 +1890,7 @@ fn timing_tests() {
         }
         let per = cyc::now().wrapping_sub(c0) / N;
         check!(107, "timing-critical-section", true);
-        kprintln!(
-            "MEASURE critical-section {per} cyc {} ns",
-            to_ns(per, cpt)
-        );
+        measure("critical-section", to_ns(per, cpt), per);
     }
 
     // 104 activation jitter under load: a periodic thread's wakeups
@@ -1930,7 +1929,7 @@ fn timing_tests() {
         "worst {us} us (bound {} us)",
         b.jitter_us
     );
-    kprintln!("MEASURE loaded-jitter {us} us");
+    measure("loaded-jitter", to_ns(worst, cpt), worst);
 }
 
 // ---- soak ------------------------------------------------------------------
@@ -2014,7 +2013,10 @@ fn soak_run(seconds: u32, report_id: u32) {
         clean && inv && iters > 50,
         "clean={clean} invariants={inv} after {iters} iterations"
     );
-    kprintln!("MEASURE soak-iterations {iters}");
+    kprintln!(
+        "{}",
+        thyra_suite_report::measure("soak-iterations", iters as u64, thyra_suite_report::Unit::Count)
+    );
 }
 
 fn soak_tests() {
