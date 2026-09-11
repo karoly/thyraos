@@ -17,10 +17,15 @@ the FRDM-MCXN947. Two things follow, and they shape the whole image.
   40 kB of RAM, most of it one task stack, and an app block is 16 KiB.
   This image runs one task, which is what a radio node is.
 
-Measured, release build: 22.1 kB of flash and 5.3 kB of RAM, leaving
-about 2.9 kB for the boot and interrupt stack. The debug build is
-57.2 kB of flash and the same RAM, so both profiles fit and the
-linker's stack-headroom assert holds.
+Measured on the board, with one task running:
+
+| | flash (of 64 kB) | RAM (of 8 kB) |
+| --- | --- | --- |
+| release | 22.4 kB | 6.7 kB, leaving 1.3 kB for the boot and interrupt stack |
+| debug | 58.1 kB | the same |
+
+Both profiles fit and clear the linker's stack-headroom assert. Most of
+that RAM is one task stack: see the warning below.
 
 ## The architecture
 
@@ -54,6 +59,29 @@ PA5 is both LD2 and the Arduino SCK pin, so a shield using SPI1 drives
 the LED line as a clock: it flickers with bus traffic, and lighting it
 deliberately fights the bus. Worth knowing before blaming a driver.
 
+## The stack, which is the thing to watch here
+
+**`core::fmt` is deep, and this part has no MPU to catch an overflow.**
+The blink task's high-water mark is 1,108 bytes, which it reports on the
+console once a minute:
+
+```
+up 60 s, blink stack 1108/2048 bytes
+```
+
+That number was learned the hard way during bring-up. At 512 bytes the
+task printed one line, corrupted whatever lay below its stack, and
+wandered off; at 1,024 it died in the middle of a print, truncating the
+line. Neither faulted, because there is no guard to fault on. Both looked
+like "the kernel hung", and the actual fault was three frames of
+formatting.
+
+So: budget about 1.2 kB for any task on this board that formats
+anything, or keep formatting out of it and spend a few hundred bytes.
+The minute line exists because on a board with no stack guards and no
+`stacks` command, a printed high-water mark is the only warning anyone
+gets.
+
 ## What is not here yet
 
 **The radio.** The S2-LP's own wiring (chip select, SDN, and which GPIO
@@ -62,13 +90,36 @@ off a source this repository can cite. The tree describes the
 motherboard and says so rather than guessing; the radio node goes in
 when that table is in hand.
 
-**A verified boot.** This has never run on the hardware. It builds,
-links and fits, and the numbers above are real, but every claim about
-what the board does at run time is still a claim. Bring-up needs the
-ST-LINK to be openable, which on this host it is not: `probe-rs` and
-`st-info` both fail to claim it (`kIOReturnExclusiveAccess`) while an
-NXP MCU-Link on the same machine works, which points at the USB
-accessory permission rather than at the board.
+## Bring-up, and two traps that cost time
+
+It boots. First run on 11 September 2026:
+
+```
+ThyraOS v0.1.0
+clocks: cpu 16 MHz (HSI16, no PLL), console USART2 at 115200
+core 0 (cluster 0) online: armv6m / steval-fki433v2, 100 Hz preemptive
+up 60 s, blink stack 1108/2048 bytes
+```
+
+The scheduler, the tick, `sleep`, the context switch, the GPIO and the
+console are all proven by that: wake times came back 51 ticks apart
+against 50 requested, and the minute line lands at 60 s.
+
+**The shield must come off to debug the board.** With the
+STEVAL-FKI433V2 fitted, the ST-LINK cannot reach the MCU at all:
+`probe-rs` reports `JtagGetIdcodeError` and the drag-and-drop drive
+leaves a `FAIL.TXT` saying the interface firmware failed to reset or
+halt the target. Removing it fixes both immediately. The board sits on
+the Arduino headers, which carry PA13 and PA14, and those are SWDIO and
+SWCLK.
+
+**The probe's own USB enumeration is worth checking first.** A
+half-enumerated ST-LINK (debug interface present, no `NODE_L053R8`
+drive, no virtual COM port) fails to open with
+`kIOReturnExclusiveAccess` and looks exactly like a permissions
+problem. On this host it was the cable and the port; with all three
+interfaces present, everything works. `probe-rs` needs the chip spelled
+`STM32L053R8`, not `STM32L053R8Tx`.
 
 ## Running it
 

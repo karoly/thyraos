@@ -266,7 +266,7 @@ const PLATFORMS: &[Platform] = &[
         board: "steval-fki433v2",
         target: "thumbv6m-none-eabi",
         run: Run::Probe {
-            chip: "STM32L053R8Tx",
+            chip: "STM32L053R8",
             jlink_device: "STM32L053R8",
             load_addr: "0x08000000",
             speed_khz: 0,

@@ -114,21 +114,40 @@ fn platform_tasks() {
 /// The one application task, and the whole demonstration for now: the
 /// board's LED says the scheduler is running, and the console says the
 /// clock is.
-static BLINK: thyra_kernel::task::Task<512> = thyra_kernel::task::Task::new();
+///
+/// Two kilobytes of the eight, which is a lot to spend and was measured
+/// rather than chosen. `core::fmt` is deep on this architecture, and
+/// this part has no MPU: at 512 bytes the task corrupted memory below
+/// its stack and wandered off mid-print, with nothing to say so. The
+/// minute line reports the high-water mark, because on a board with no
+/// stack guards and no `stacks` command that number is the only warning
+/// anyone gets.
+static BLINK: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
+
+/// The kernel's tick rate, for turning ticks into seconds.
+const TICK_HZ: u32 = thyra_kernel::timer::TICK_HZ as u32;
 
 fn blink() {
     let mut led = board::take_led(0);
-    let mut seconds: u32 = 0;
+    // Ticks, not milliseconds: half a second is fifty of them at the
+    // kernel's 100 Hz.
+    const HALF_SECOND: u32 = TICK_HZ / 2;
+    let mut halves: u32 = 0;
     loop {
         if let Some(l) = led.as_mut() {
             l.toggle();
         }
-        thyra_kernel::sched::sleep(500);
-        seconds = seconds.wrapping_add(1);
+        thyra_kernel::sched::sleep(HALF_SECOND);
+        halves = halves.wrapping_add(1);
         // Once a minute, not once a second: this console is a report,
         // and a line every second is noise on a node that should idle.
-        if seconds % 120 == 0 {
-            thyra_kernel::kprintln!("up {} s", thyra_kernel::timer::ticks() / 100);
+        if halves % (2 * 60) == 0 {
+            let stack = thyra_kernel::sched::stack_usage(thyra_kernel::sched::current());
+            let (used, total) = stack.unwrap_or((0, 0));
+            thyra_kernel::kprintln!(
+                "up {} s, blink stack {used}/{total} bytes",
+                thyra_kernel::timer::ticks() / TICK_HZ
+            );
         }
     }
 }
