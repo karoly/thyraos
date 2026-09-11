@@ -13,6 +13,7 @@ pub mod pfuze3000;
 pub mod dwmac;
 pub mod phy;
 pub mod rtt;
+pub mod s2lp;
 pub mod gicv2;
 pub mod ncring;
 pub mod gicv3;

@@ -77,6 +77,14 @@
     pins {
         RADIO_CS = "PA1";
         RADIO_SDN = "PA8";
+        /* The daughter board carries an M95640 EEPROM for its
+         * manufacturing data, and it is on the SAME bus: its SO, SI and
+         * SCK are the radio's, and only its chip select is its own. A
+         * 100 k pull-up holds it deselected, so it is harmless until
+         * something drives this pin low; the radio driver holds it high
+         * deliberately rather than relying on a resistor. Nothing reads
+         * it yet. */
+        EEPROM_CS = "PA9";
         RADIO_GPIO0 = "PA0";
         RADIO_GPIO1 = "PA4";
         RADIO_GPIO2 = "PB0";

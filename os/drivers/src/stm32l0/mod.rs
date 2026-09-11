@@ -16,3 +16,4 @@
 pub mod clocks;
 pub mod gpio;
 pub mod rcc;
+pub mod spi;

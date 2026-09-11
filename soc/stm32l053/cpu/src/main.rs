@@ -23,6 +23,7 @@
 use board_current as board;
 use thyra_drivers::stm32_usart::Stm32Usart;
 use thyra_drivers::stm32l0::{clocks, gpio, rcc};
+use thyra_hal::OutputPin;
 use thyra_kernel::BootInfo;
 
 static UART: Stm32Usart = unsafe { Stm32Usart::new(board::CONSOLE.mmio.base) };
@@ -111,6 +112,47 @@ fn platform_tasks() {
     }
 }
 
+/// Bring the radio up and ask it who it is.
+///
+/// This is the whole point of the board, and the first thing worth
+/// asking: the part number comes back only if the bus, the chip select,
+/// the clock polarity and the shutdown pin are all right, so one line
+/// of output settles the wiring.
+fn radio_up() {
+    use thyra_drivers::s2lp::{S2lp, PARTNUM, VERSION};
+    use thyra_drivers::stm32l0::spi::{Div, Mode, Spi};
+
+    rcc::enable(rcc::APB2ENR, rcc::SPI1EN);
+    gpio::Pin::from_ref(board::RADIO_MOSI).into_alternate(board::RADIO_MOSI.af);
+    gpio::Pin::from_ref(board::RADIO_MISO).into_alternate(board::RADIO_MISO.af);
+    gpio::Pin::from_ref(board::RADIO_SCK).into_alternate(board::RADIO_SCK.af);
+    // The EEPROM shares this bus. Hold it deselected rather than trust
+    // its pull-up, which is the difference between "idle" and "cannot
+    // answer".
+    let mut eeprom_cs = gpio::Pin::from_ref(board::EEPROM_CS).into_output();
+    eeprom_cs.set_high();
+
+    // SAFETY: SPI1's clock is on and nothing else drives this block.
+    let spi = unsafe { Spi::new(board::RADIO_SPI.base) };
+    // 2 MHz, well inside the part's 10 MHz ceiling and gentle on a
+    // stack of headers.
+    spi.init(Mode::Mode0, Div::By8);
+
+    let cs = gpio::Pin::from_ref(board::RADIO_CS).into_output();
+    let sdn = gpio::Pin::from_ref(board::RADIO_SDN).into_output();
+    let mut radio = S2lp::new(spi, cs, sdn);
+    radio.power_up(thyra_kernel::sched::sleep);
+
+    let (partnum, version) = radio.device_info();
+    if (partnum, version) == (PARTNUM, VERSION) {
+        thyra_kernel::kprintln!("radio: S2-LP present, part {partnum:#04x} version {version:#04x}");
+    } else {
+        thyra_kernel::kprintln!(
+            "radio: no S2-LP (read part {partnum:#04x} version {version:#04x}, expected {PARTNUM:#04x}/{VERSION:#04x})"
+        );
+    }
+}
+
 /// The one application task, and the whole demonstration for now: the
 /// board's LED says the scheduler is running, and the console says the
 /// clock is.
@@ -128,6 +170,7 @@ static BLINK: thyra_kernel::task::Task<2048> = thyra_kernel::task::Task::new();
 const TICK_HZ: u32 = thyra_kernel::timer::TICK_HZ as u32;
 
 fn blink() {
+    radio_up();
     let mut led = board::take_led(0);
     // Ticks, not milliseconds: half a second is fifty of them at the
     // kernel's 100 Hz.
