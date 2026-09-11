@@ -760,7 +760,12 @@ fn exec_fallback(line: &str) -> bool {
     let mut binbuf = [0u8; PATH_MAX];
     let path = if explicit {
         path
-    } else if let Some(p) = bin_path(word, &mut binbuf).filter(|p| is_file(p)) {
+    } else if let Some(p) = bin_path(word, &mut binbuf) {
+        // Not probed first. Opening a file on this board's flash costs
+        // more than a hundred milliseconds, and asking whether it is
+        // there before reading it paid that twice for every program
+        // run. The loader reports a missing file perfectly well, and
+        // `explicit` decides whether that is worth printing.
         p
     } else {
         // Not on the path: an unknown word, which the shell reports
