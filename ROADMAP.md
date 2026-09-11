@@ -28,6 +28,13 @@ Principles, learned the hard way on the H745:
   (any instance), TIM, PWM, DAC, I2C, CRC, DMA, RTC, IWDG, HSEM, eMMC
   over SDMMC (read + write), QUADSPI (NOR JEDEC id). SPI's own IP still
   awaits a bus device; SPI-class comms are proven via the QUADSPI NOR.
+- Storage and programs: a board whose tree says `thyra,root` mounts a
+  volume at `/` before the first prompt, with `/dev`, `/sys` and `/mnt`
+  reserved over it; a board with no storage carries the same littlefs
+  read-only in its image (`thyra,romdisk`). Programs are TAP2 images in
+  `/bin`, run by typing their name, given the rest of the line as
+  arguments and returning an exit status (ABI version 7). A board with
+  storage is given them by `cargo xtask apps <board>`, over its console.
 - Filesystem: `thyra-fs`, read-only FAT16/32 with long names over the
   `BlockDevice` trait; host-tested, cross-validated against macOS's FAT
   implementation in both directions, and proven on the DISCO's eMMC

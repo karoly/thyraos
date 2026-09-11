@@ -1,12 +1,13 @@
-# A real root, with four reserved names over it
+# A real root, with reserved names over it
 
 **Status:** accepted
 
 ## Context
 
 The namespace has four roots and no floor. `/dev` is the device registry, `/sys`
-the board tree, `/mnt` the mounted volumes, `/rom` the image's built-in
-programs, and `/` is a name for the set of them rather than a place. `check_dir`
+the board tree, `/mnt` the mounted volumes, and at the time `/rom` the
+image's built-in programs; `/` was a name for the set of them rather
+than a place. `check_dir`
 says so exactly: a closed match on those five strings, and `"no such path"` for
 everything else.
 
@@ -28,11 +29,11 @@ answer to the second.
 A board may mount a filesystem at `/`. The four namespace roots become reserved
 names layered over it.
 
-**Reserved, not merged.** `/dev`, `/sys`, `/mnt` and `/rom` keep their meanings
+**Reserved, not merged.** `/dev`, `/sys` and `/mnt` keep their meanings
 and win every lookup. Creating any of them on the root volume is refused, in
 `Mounts::with`, so the one check covers both the shell's `mkdir` and the
 filesystem ABI's. Nothing can be shadowed, so `ls /` never has to reconcile a
-collision: it prints the four reserved names first, with `-` where a directory
+collision: it prints the reserved names first, with `-` where a directory
 that is not a file has no size and no time, and the volume's own entries below.
 
 **Root has a name in the mount table.** The reserved name `"root"`, mapping to
@@ -109,3 +110,36 @@ definition. What it does not buy is the thing the program model exists for,
 which is a command that can be replaced without rebuilding the kernel that runs
 it. That is the whole point, so the program wins, and `help` and completion pay
 for it by learning to look at `/bin`.
+
+## Amended, the same day
+
+Three of the decisions above were overtaken within hours of being
+written, each by a question from the bench that was better than the
+answer recorded here. They are amended rather than rewritten, because
+what was decided and why it changed is worth more than a document that
+looks as though it was right the first time.
+
+**`/rom` is gone, and the reserved names are three.** It was a flat
+table of built-in files bolted beside the filesystem, with its own
+listing, its own `cat`, its own `cp` special case and its own entry on
+the search path. Everything it did a volume does, and a namespace root
+that can never contain anything is a trap rather than a feature.
+
+**Programs are not carried in the image, except where a board has
+nowhere else to keep them.** The plan had the image embed its programs
+and a board command copy them onto its own volume, which is the same
+bytes twice on one board. A board with storage is now given its
+programs from the host, over the console; a board with none declares
+`thyra,romdisk` and carries a read-only volume of them, which is a
+volume like any other rather than a second mechanism.
+
+**The builtins that move are not gated per image.** The reasoning here
+was that an image with no root has no `/bin` for a command to live in,
+so the deletion had to be conditional. Once every board has a root,
+whether on storage or in a romdisk, that condition is always true and
+the gate is dead weight.
+
+What survives unchanged is the shape: reserved names over a real root,
+enforcement where paths are resolved rather than in each command, the
+application ABI reaching the root volume and no further, and a mount
+guarding its own device.

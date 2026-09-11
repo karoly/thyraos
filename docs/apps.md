@@ -49,18 +49,19 @@ path = "src/main.rs"
 use thyra_api::{Api, ThyraApi};
 
 #[no_mangle]
-pub extern "C" fn app_main(raw: *const ThyraApi) {
+pub extern "C" fn app_main(raw: *const ThyraApi) -> i32 {
     // SAFETY: the loader passes the kernel's live table.
     let Ok(api) = (unsafe { Api::from_raw(raw) }) else {
-        return; // kernel older than this app was built against
+        return 1; // kernel older than this app was built against
     };
-    api.print("hello from a loadable app\n");
-    loop {
-        api.led_set(1, true);
-        api.sleep_ms(250);
-        api.led_set(1, false);
-        api.sleep_ms(250);
-    }
+    // The rest of the line that ran this program. The buffer is
+    // yours, so you decide how much you will take.
+    let mut buf = [0u8; 64];
+    api.print(api.args(&mut buf));
+    api.print("\n");
+    // Zero for success, anything else a failure the caller may act
+    // on. The shell prints nothing when it is zero.
+    0
 }
 
 #[panic_handler]
@@ -113,14 +114,23 @@ name.
 
 ## Getting it onto the target and running it
 
-- **Any board with removable media**: copy the app image onto a FAT
-  card from your host (the XMC's microSD, for instance; the target
-  mounts it read-only), named exactly as you want to type it.
-- **DISCO (eMMC)**: `mkfs yes` writes the demo volume with the current
-  `hello` and `top` baked in (`fs::mkfs_demo_with` takes extra files;
-  add yours there to ship it on-device).
-- **Run it**: programs on disk ARE shell commands. `mount`, `cd
-  /mnt/<vol>`, then type its name. Trailing `&` backgrounds a
+- **Add it to the list**: a line in `ROM_APPS` in `tools/xtask`, naming
+  the crate and the name it will have on the board. Nothing else has to
+  learn about it.
+- **A board with storage**: `cargo xtask apps <board>` builds every
+  program and sends it to the board's `/bin` over the console. The
+  board receives with `recv`, which acknowledges each chunk so the
+  transfer runs at the speed its flash manages, and reports the length
+  and an FNV-1a of what it wrote. That is the same number `fsum` prints
+  on the board, so a doubtful file can be checked afterwards.
+- **A board with no storage**: its tree says `thyra,romdisk`, and the
+  build links a read-only littlefs holding the same programs into the
+  image. Nothing is sent to it; `/bin` is simply there.
+- **Removable media**: a program copied onto a FAT card from a host
+  works as well, named exactly as you want to type it.
+- **Run it**: programs ARE shell commands. Type the name; the shell
+  looks in `/bin`. A program beside you runs as `./name`, because the
+  working directory is not on the path. Trailing `&` backgrounds a
   foreground app; daemons background themselves; `top` shows it by
   name; `kill <id>` ends it and the loader reclaims the block.
 - **On a peer core**: `spawn /mnt/<vol>/myapp` streams the file over

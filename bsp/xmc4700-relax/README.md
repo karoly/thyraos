@@ -60,7 +60,7 @@ changes.
     the registry refuses every write (`cp` reports "device is
     read-only", `mkfs sd0` fails at the first block) without touching
     the hardware. Verified 2026-09-05 on a 16 GB SDHC: `mkfs sd0`,
-    mount, copies from `/rom` and from `flash0` with matching `fsum`
+    mount, copies onto and off `flash0` with matching `fsum`
     checksums; earlier against a 64 GB SDXC (FAT32): mount, `ls`,
     `cat`, repeated multi-MB `fsum` runs with identical checksums,
     ~240 KB/s polled. `mkfs` picks FAT16 up to 2 GiB, FAT32 to

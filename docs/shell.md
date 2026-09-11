@@ -82,14 +82,30 @@ the device; a fresh volume starts empty and is populated with `cp`.
   here too (`led0`, `button0`), generated from the tree.
 - `/mnt/<vol>`: mounted volumes: FAT16, FAT32 or exFAT on a block
   device, littlefs on a flash device (the on-board NOR parts).
-- `/rom`: files built into the image (the demo apps), the seed corn
-  for `cp` onto a freshly formatted volume; they also run directly.
+- `/` and everything under it: the root volume, on a board whose tree
+  names one with `thyra,root`. Where a board has storage that is the
+  storage; where it has none it is the romdisk, a read-only littlefs
+  built into the image. `/bin` on it holds the board's programs.
 
-**Programs on disk are commands**: an unrecognized word resolves
-against the current directory under `/mnt`; a TAP2 app image found there is
-loaded, relocated, and run. Trailing `&` backgrounds it; daemons
-(self-declared in the app header) never hold the console; `kill` stops
-them. `top` is such a program: a full-screen monitor showing every
+**Programs are commands**: a word with no `/` in it is looked for in
+`/bin`, and a TAP2 image found there is loaded, relocated and run with
+the rest of the line as its arguments. A word containing a `/` is a
+path and is run as given, so a program beside you runs as `./name`.
+The working directory is deliberately not searched: a stale file at the
+root of a volume would otherwise shadow the installed program of the
+same name with nothing on screen to say so.
+
+A program's exit status reaches the shell; nothing is printed when it
+is zero. Trailing `&` backgrounds it; daemons (self-declared in the app
+header) never hold the console; `kill` stops them.
+
+**Getting programs onto a board**: `cargo xtask apps <board>` builds
+every program under `apps/` and sends it to the board's `/bin` over the
+console, acknowledging each chunk so the transfer runs at the speed the
+flash manages. The board receives with `recv`, which reports the length
+and an FNV-1a of what it wrote, the same number `fsum` prints. A board
+with no storage carries its programs in its romdisk instead, and needs
+nothing sent to it. `top` is such a program: a full-screen monitor showing every
 core with cluster, load, and thread table.
 
 ## Multi-core commands (AMP boards)

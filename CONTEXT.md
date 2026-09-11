@@ -51,19 +51,28 @@ _Avoid_: test log, console output (that is everything else on the wire)
 ### Namespace
 
 **Namespace**:
-The one path tree a shell walks. Four reserved names sit at the top and
+The one path tree a shell walks. Three reserved names sit at the top and
 always win a lookup: `/dev` for the device registry, `/sys` for the
-board tree, `/mnt` for mounted volumes, `/rom` for the image's built-in
-programs. Under them, on a board that declares a root device, is a
-mounted filesystem holding everything else.
+board tree, `/mnt` for mounted volumes. Under them, on a board that
+declares a root device, is a mounted filesystem holding everything
+else.
 _Avoid_: VFS, path tree
 
 **Root**:
 The volume mounted at `/`, on a board whose tree declares one with
 `thyra,root`. It carries `/bin` and anything else the system keeps
-between reboots. A board that declares none has the four reserved names
-and nothing beneath them, which is what every board had before.
+between reboots. On a board with storage that volume is on the storage;
+on a board with none it is the romdisk. A board that declares neither
+has the three reserved names and nothing beneath them.
 _Avoid_: rootfs, system partition, C drive
+
+**Romdisk**:
+A read-only volume built into the image, for a board with no storage of
+its own: the same littlefs as any other volume, linked in by the build
+and declared with `thyra,romdisk`. It carries the board's programs in
+`/bin`, and refuses to be written like a NOR with its write-protect pin
+tied.
+_Avoid_: initrd, ROM filesystem, embedded archive
 
 **Volume**:
 A mounted filesystem: FAT16, FAT32 or exFAT on a block device, littlefs

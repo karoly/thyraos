@@ -303,7 +303,8 @@ Done and verified: `/dev/flash0` is the W25Q64 through FlexSPI0's IP
 command path (quad I/O reads, page programs, sector erases; JEDEC id
 ef 40 17, quad enable already set in the part's non-volatile status).
 littlefs on the erase-sector view: `mkfs`, `mount`, `cp` of both demo
-apps, the checksum matching `/rom`, `hello` running from the flash,
+apps, the checksum matching the image's own copy, `hello` running from
+the flash,
 and the volume mounting again with the same checksum after `reboot`.
 FAT16 on the 512-byte view, including a `rm` and a `cp` over the same
 clusters (the read-erase-program rewrite path). One trap on the
