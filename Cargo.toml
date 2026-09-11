@@ -9,6 +9,7 @@ members = [
     "os/shell",
     "os/arch/aarch64",
     "os/arch/armv7a",
+    "os/arch/armv6m",
     "os/arch/armv7em",
     "os/arch/riscv64",
     "os/drivers",

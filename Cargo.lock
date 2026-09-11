@@ -289,6 +289,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "thyra-arch-armv6m"
+version = "0.1.0"
+dependencies = [
+ "thyra-kernel",
+]
+
+[[package]]
 name = "thyra-arch-armv7a"
 version = "0.1.0"
 dependencies = [

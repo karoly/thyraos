@@ -1,0 +1,15 @@
+[package]
+name = "thyra-arch-armv6m"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# ARMv6-M (Cortex-M0, M0+). A sibling of the armv7em crate rather than a
+# feature of it: the context switch is a different instruction sequence
+# (Thumb-1 cannot push the high registers), the fault story is a single
+# HardFault with none of the status registers that make a v7-M report
+# useful, and there is no MPU. A feature flag would have left the larger
+# crate mostly `cfg`.
+[dependencies]
+thyra-kernel = { path = "../../kernel" }
