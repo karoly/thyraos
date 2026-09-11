@@ -68,15 +68,48 @@ The limits are fixed at compile time and are deliberately small:
 
 | limit | value | where |
 | --- | --- | --- |
-| threads per image | 16, including one idle thread per core | `sched::MAX_THREADS` |
+| threads per image | 24, including one idle thread per core | `sched::MAX_THREADS` |
 | cores per kernel | 4 | `sched::MAX_CORES` |
 | priorities | 0 to 255, lower is more urgent; 255 is the idle priority | `sched::IDLE_PRIO` |
-| loaded applications | 2 at once | `loader::MAX_APPS` |
+| loaded applications | 4 at once, sharing one arena | `loader::MAX_APPS` |
 | scheduler tick | 100 Hz | `kernel::timer` |
 
 Thread-table size is not free: `pick` walks a ready bitmask rather than
 the whole table precisely because it once was. See
 [docs/testing.md](docs/testing.md) for the measurements.
+
+## What it takes to run
+
+Measured from images in this tree, release builds, smallest first.
+
+| configuration | flash | RAM | measured on |
+| --- | --- | --- | --- |
+| kernel, arch, console, one task | 24.5 kB | 12.7 kB | `thingy53-net` (nRF5340 network core) |
+| the above plus an interactive shell | ~50 kB | ~40 kB | the shell's task stack is 24.8 kB of it |
+| plus the file and device userland, and loadable programs | 98 kB | 55 kB | `lpc55s69-core0` |
+| a board with everything on | 269 kB | 121 kB | `mcxn947-core0`: Ethernet, AMP, drivers, a root filesystem |
+
+The kernel's own floor is about 8.4 kB of RAM before any application
+task: the thread table (1,440 bytes, 24 slots of 60), the
+software-timer service task (4,352), two fault stacks (2,048) and the
+console's input buffer (512).
+
+Above that, what costs is stacks rather than code. The shell's task is
+24.8 kB on its own, because debug builds turn the filesystem write
+paths into deep chains of unoptimised generic code: one `cp` ran the
+high-water mark to 16.3 kB on the XMC4700. Loadable programs share a
+32 kB arena, and each mount slot costs 5,120 bytes of littlefs buffers
+whatever the size of the volume.
+
+Budget for the debug numbers, not these: every bench board runs
+unoptimised, and the same MCXN image is 269 kB built for release and
+762 kB built for the bench.
+
+The hardware asks for little: a 32- or 64-bit core with a periodic
+timer interrupt and a UART. armv7e-m, armv8-m, armv7-a, aarch64 and
+riscv64 all run today. An MPU is used for stack guards where one
+exists and is not required. No MMU is needed, and there is no
+allocator anywhere in the system.
 
 ## Layout
 
