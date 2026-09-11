@@ -12,13 +12,13 @@ bounds, and soak.
 
 ## The harness
 
-`projects/examples/thyraos/src/suite.rs` (`--example suite`) runs 71 cases at boot and
+`projects/examples/thyraos/src/suite.rs` (`--example suite`) runs 72 cases at boot and
 again on the `suite` shell command, emitting machine-readable lines:
 
 ```
 SUITE START stm32h745i-disco/m7
 TEST 032 mutex-priority-inheritance PASS
-SUITE END pass=71 fail=0 total=71
+SUITE END pass=72 fail=0 total=72
 SUITE FAILS 00000000.00000000.00000000.00000000
 ```
 

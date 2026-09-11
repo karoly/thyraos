@@ -1,6 +1,6 @@
 # ThyraOS
 
-One kernel source running on four instruction sets. This glossary names the
+One kernel source running on five instruction sets. This glossary names the
 concepts the kernel, the arch crates and the board images share, so code,
 docs and reviews use the same word for the same thing.
 

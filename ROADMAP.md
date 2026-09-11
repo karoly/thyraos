@@ -23,7 +23,11 @@ Principles, learned the hard way on the H745:
   hardware-verified end to end at 400 MHz dual-core), armv7-a (i.MX7D
   Cortex-A7, hardware-verified), riscv64 (QEMU virt *and* SG2000 C906 ;
   one crate, hardware-verified), armv8-a on silicon (RTD1619B Cortex-A55:
-  EL2→EL1, own MMU; awaiting a GICv3 driver for interrupts).
+  EL2 with VHE, own MMU, GICv3, and SMP across all four cores), and
+  armv6m (STM32L053 Cortex-M0+, hardware-verified). The last is the
+  architecture with no load-exclusive pair at all, so every atomic
+  read-modify-write in the kernel goes through `thyra_kernel::rmw`,
+  which masks interrupts there and is one instruction everywhere else.
 - Drivers (stm32h7), all silicon-verified: GPIO, EXTI, USART, RNG, ADC
   (any instance), TIM, PWM, DAC, I2C, CRC, DMA, RTC, IWDG, HSEM, eMMC
   over SDMMC (read + write), QUADSPI (NOR JEDEC id). SPI's own IP still
@@ -32,8 +36,11 @@ Principles, learned the hard way on the H745:
   volume at `/` before the first prompt, with `/dev`, `/sys` and `/mnt`
   reserved over it; a board this kernel cannot yet write a filesystem on
   carries the same littlefs read-only in its image (`thyra,romdisk`).
-  Every board has one or the other now: the FRDM-MCXN947 and the XMC4700
-  on their NOR, the DISCO on its eMMC, and seven boards on a romdisk. Programs are TAP2 images in
+  Every board that runs a shell has one or the other: the FRDM-MCXN947
+  and the XMC4700 on their NOR, the DISCO on its eMMC, and seven boards
+  on a romdisk. The l053 is the one exception and has neither, because
+  it runs no shell: 8 KiB of RAM does not hold one, let alone a 16 KiB
+  app block. Programs are TAP2 images in
   `/bin`, run by typing their name, given the rest of the line as
   arguments and returning an exit status (ABI version 8). A board with
   storage is given them by `cargo xtask apps <board>`, over its console.
@@ -228,9 +235,46 @@ the clock tree to the second core and a USB console, each with its
 proof and the UM11126 section behind every register claim, is
 [bsp/lpcxpresso55s69/ROADMAP.md](bsp/lpcxpresso55s69/ROADMAP.md).
 
+## Phase P7: STEVAL-FKI433V2 on NUCLEO-L053R8: the floor of the range
+
+The smallest machine in this tree, and the fifth architecture. An
+STM32L053R8T6: Cortex-M0+ at 16 MHz, 64 KiB of flash and **8 KiB of
+RAM**, against 1 MiB and 176 KiB on the FRDM-MCXN947.
+
+Boots, ticks and schedules on silicon (2026-09-11). Release image 22.4 kB
+of flash and 6.7 kB of RAM, debug 58.1 kB and the same RAM; both clear
+the linker's stack-headroom assert. What the port needed:
+
+- `os/arch/armv6m`, because ARMv6-M has no load-exclusive pair: no
+  `fetch_add`, `swap` or `compare_exchange` exist, and the kernel's
+  `rmw` seam was built for this part.
+- A `tiny` kernel feature. The 8.4 kB static floor does not fit 8 KiB at
+  all, so `tiny` scales the thread table to 8 slots, the timer service's
+  stack to 1 KiB and the console buffer to 64 bytes.
+- No shell and no loadable programs: the shell wants ~40 kB of RAM and
+  an app block is 16 KiB. This image runs one task, which is what a
+  radio node is.
+
+No MPU, so no stack guards, and `core::fmt` is three frames deep: the
+blink task's 1,108-byte high-water mark was learned by watching 512- and
+1,024-byte stacks corrupt silently rather than fault. The image prints
+that mark once a minute, which on this board is the only warning anyone
+gets.
+
+**Open: the S2-LP.** Wiring, an SPI master for the older IP and a
+register-level driver are all in the tree, unrun. The block is
+hardware, not code: the board enumerates only its debug interface so it
+cannot be flashed, and reading the radio needs the shield fitted, which
+is the state in which the probe cannot reach the MCU (the Arduino
+headers carry PA13 and PA14, which are SWDIO and SWCLK). Order is flash,
+fit the shield, reset. See
+[bsp/steval-fki433v2/README.md](bsp/steval-fki433v2/README.md).
+
 ## Peripheral tracks (cross-cutting)
 
-- **Near**: RTC, IWDG, HSEM (H745); SPI against a real device; PWM.
+- **Near**: RTC, IWDG, HSEM (H745); PWM. SPI against a real device has
+  its first candidate: the S2-LP on the l053, written and awaiting a
+  board that can be flashed (P7).
 - **With P1/P2 boards**: SD/MMC (DuoS boot medium, XMC + C96 have
   slots), Ethernet MAC (XMC4700, C96, DuoS): opens the (far) network
   stack question.

@@ -82,13 +82,40 @@ The minute line exists because on a board with no stack guards and no
 `stacks` command, a printed high-water mark is the only warning anyone
 gets.
 
-## What is not here yet
+## The radio: written, not yet run
 
-**The radio.** The S2-LP's own wiring (chip select, SDN, and which GPIO
-carries its interrupt) is in UM2149's pin table, which has not been read
-off a source this repository can cite. The tree describes the
-motherboard and says so rather than guessing; the radio node goes in
-when that table is in hand.
+The S2-LP's wiring is in the tree, from UM2149's pin table read through
+the Nucleo-64's own header mapping in UM1724, and confirmed against the
+schematic. Three things agree rather than one: the table's ground and
+3V3 positions are exactly those of a Nucleo-64, and ST's driver package
+uses the same three control pins for the sibling shield that shares this
+pinout.
+
+Two facts the schematic added. The daughter board's M95640 EEPROM sits
+on the **same bus**, sharing SDI, SDO and SCLK with only its chip select
+its own, on D8 (PA9); a 100 k pull-up holds it deselected and the driver
+drives it high anyway. And the odd clock position is deliberate: CN1's
+positions for SCLK and CSN are not mounted, and the board fits 0R links
+on CN2 pin 4 and CN4 pin 2 instead, so SCK is D3 and CSN is A1, leaving
+D13 free for the user LED.
+
+`drivers/s2lp.rs` is generic over the HAL's `SpiBus` and holds chip
+select itself, because a register access is several transfers inside one
+selection. Under it, `drivers/stm32l0/spi.rs` is a master for the older
+SPI IP: ST's header for this part has `CR1.DFF` and neither `CR2.DS` nor
+`CR2.FRXTH`, so the frame size lives in CR1 and there is no receive
+FIFO. The newer generation's setup would write reserved bits here and
+leave the frame size wrong.
+
+The image asks the part who it is. A part number of 0x03 and a version
+of 0xC1 come back only if the bus, the chip select, the clock polarity
+and the shutdown pin are all right at once.
+
+**None of this has run on silicon**, and the block is the two traps
+below at once: the probe is half-enumerated, so the board cannot be
+flashed, and reading the radio needs the shield fitted, which is the
+state in which the probe cannot reach the MCU at all. The order is
+therefore: flash, fit the shield, reset.
 
 ## Bring-up, and two traps that cost time
 
