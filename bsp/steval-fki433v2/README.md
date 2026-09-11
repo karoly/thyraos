@@ -62,12 +62,15 @@ deliberately fights the bus. Worth knowing before blaming a driver.
 ## The stack, which is the thing to watch here
 
 **`core::fmt` is deep, and this part has no MPU to catch an overflow.**
-The blink task's high-water mark is 1,108 bytes, which it reports on the
+The blink task's high-water mark is 1,308 bytes, which it reports on the
 console once a minute:
 
 ```
-up 60 s, blink stack 1108/2048 bytes
+up 60 s, blink stack 1308/2048 bytes
 ```
+
+It was 1,108 before `radio_up()` ran in this task; bringing the radio up
+costs the other 200.
 
 That number was learned the hard way during bring-up. At 512 bytes the
 task printed one line, corrupted whatever lay below its stack, and
@@ -82,7 +85,7 @@ The minute line exists because on a board with no stack guards and no
 `stacks` command, a printed high-water mark is the only warning anyone
 gets.
 
-## The radio: written, not yet run
+## The radio
 
 The S2-LP's wiring is in the tree, from UM2149's pin table read through
 the Nucleo-64's own header mapping in UM1724, and confirmed against the
@@ -107,17 +110,24 @@ SPI IP: ST's header for this part has `CR1.DFF` and neither `CR2.DS` nor
 FIFO. The newer generation's setup would write reserved bits here and
 leave the frame size wrong.
 
-The image asks the part who it is. A part number of 0x03 and a version
-of 0xC1 come back only if the bus, the chip select, the clock polarity
-and the shutdown pin are all right at once.
+**Verified on silicon on 11 September 2026**, with the shield fitted:
 
-**None of this has run on silicon**, and the block is the two traps
-below at once: the probe is half-enumerated, so the board cannot be
-flashed, and reading the radio needs the shield fitted, which is the
-state in which the probe cannot reach the MCU at all. The order is
-therefore: flash, fit the shield, reset.
+```
+radio: S2-LP present, part 0x03 version 0xc1
+```
 
-## Bring-up, and two traps that cost time
+One line settles every wiring fact at once, which is why the image asks
+this question first. A part number of 0x03 and a version of 0xC1 come
+back only if the bus, the chip select, the clock polarity and the
+shutdown pin are all right together: any one of them wrong reads 0x00 or
+0xFF instead. With the shield off the same image reads 0x00/0x00 and
+says so, which is the negative control -- and it returns rather than
+hanging, so the driver does not wedge on a silent bus.
+
+The board then runs with the radio awake indefinitely: `up 60 s`,
+`up 120 s`, stack flat at 1,308 bytes.
+
+## Bring-up, and the traps that cost time
 
 It boots. First run on 11 September 2026:
 
@@ -132,13 +142,39 @@ The scheduler, the tick, `sleep`, the context switch, the GPIO and the
 console are all proven by that: wake times came back 51 ticks apart
 against 50 requested, and the minute line lands at 60 s.
 
-**The shield must come off to debug the board.** With the
-STEVAL-FKI433V2 fitted, the ST-LINK cannot reach the MCU at all:
-`probe-rs` reports `JtagGetIdcodeError` and the drag-and-drop drive
-leaves a `FAIL.TXT` saying the interface firmware failed to reset or
-halt the target. Removing it fixes both immediately. The board sits on
-the Arduino headers, which carry PA13 and PA14, and those are SWDIO and
-SWCLK.
+**The shield does not block the debug port.** The note above says it
+must come off; on this host it does not. With the STEVAL-FKI433V2
+fitted, a plain attach enumerates the debug port, a plain `probe-rs
+reset` reboots the board with the console coming back on the other side
+of it, and `probe-rs download` flashes it. All three were done
+repeatedly to get the radio's first answer. The earlier reading, that
+the Arduino headers carry PA13 and PA14 and so the shield must be
+loading SWDIO and SWCLK, is not what is happening here.
+
+**A plain memory read over SWD returns zeros, and that is not a fault.**
+This is the one thing that does need `--connect-under-reset`. The kernel
+idles in WFI, each `probe-rs` invocation attaches afresh to a sleeping
+core, and the AHB-AP cannot complete a transaction against a stopped
+core clock, so every address reads `00000000` -- including the factory
+UID at `0x1FF80050`, which physically cannot be zero. That looks exactly
+like a dead bus and is not: the same read under `--connect-under-reset`
+returns the real UID and a correct vector table. Confirmed on a board
+that was printing to its console at the time. A zero here is evidence of
+nothing:
+
+```
+probe-rs read --chip STM32L053R8 --connect-under-reset b32 0x1FF80050 3
+```
+
+**Do not fit the shield to a powered board.** Doing that once left the
+MCU running but silent -- no console output at all -- and `probe-rs
+reset` reported success while changing nothing. Only asserting the
+hardware NRST pin (`--connect-under-reset`) brought it back, first try,
+and it has been stable since. The soft reset is not the innocent party
+it looks like: a plain `probe-rs reset` was afterwards shown to reboot
+this board perfectly well through the fitted shield, so whatever the
+hot-fit latched was something SYSRESETREQ could not clear. Unplug USB,
+fit the shield, plug back in.
 
 **The probe's own USB enumeration is worth checking first.** A
 half-enumerated ST-LINK (debug interface present, no `NODE_L053R8`

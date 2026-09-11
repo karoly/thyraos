@@ -261,20 +261,31 @@ blink task's 1,108-byte high-water mark was learned by watching 512- and
 that mark once a minute, which on this board is the only warning anyone
 gets.
 
-**Open: the S2-LP.** Wiring, an SPI master for the older IP and a
-register-level driver are all in the tree, unrun. The block is
-hardware, not code: the board enumerates only its debug interface so it
-cannot be flashed, and reading the radio needs the shield fitted, which
-is the state in which the probe cannot reach the MCU (the Arduino
-headers carry PA13 and PA14, which are SWDIO and SWCLK). Order is flash,
-fit the shield, reset. See
+**The S2-LP answers (2026-09-11).** With the shield fitted, the image
+reads `part 0x03 version 0xc1` from the radio, which is DS11896's
+part number and version and comes back only if the bus, the chip
+select, the clock polarity and the shutdown pin are all right at once.
+That validates the pin table read out of UM2149 through UM1724, the
+0R-link clock on D3 rather than D13, and the SPI master written for the
+older IP (`CR1.DFF`, no `CR2.DS`/`FRXTH`). With the shield off the same
+image reads 0x00/0x00 and returns rather than hanging.
+
+The shield does not have to come off to debug this board, contrary to
+the first bring-up note: attach, reset and flash all work with it
+fitted. Only reading memory needs `--connect-under-reset`, and that is
+the kernel idling in WFI rather than anything the shield does. What does
+not work is fitting the shield to a powered board -- that left the MCU
+silent through a soft reset, and only asserting NRST recovered it. See
 [bsp/steval-fki433v2/README.md](bsp/steval-fki433v2/README.md).
+
+Next: the radio's four GPIOs and an interrupt on GPIO3 (PC0), then
+actually moving a packet. That needs UM2149's GPIO configuration.
 
 ## Peripheral tracks (cross-cutting)
 
-- **Near**: RTC, IWDG, HSEM (H745); PWM. SPI against a real device has
-  its first candidate: the S2-LP on the l053, written and awaiting a
-  board that can be flashed (P7).
+- **Near**: RTC, IWDG, HSEM (H745); PWM. SPI against a real device:
+  DONE, the S2-LP on the l053 (P7), which is also the first ST SPI
+  master in the tree for the older IP generation.
 - **With P1/P2 boards**: SD/MMC (DuoS boot medium, XMC + C96 have
   slots), Ethernet MAC (XMC4700, C96, DuoS): opens the (far) network
   stack question.
