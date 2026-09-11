@@ -199,6 +199,138 @@ const SCAN_CHFLT_E: u8 = 5;
 /// carries the 3760 row's instead, so this has to be written.
 const SCAN_CP_ISEL: u8 = 0b011;
 
+// ---------------------------------------------------------------- //
+// The HomeLink side: a remote for the car to learn, and an ear for it
+// coming back.
+//
+// The car's HomeLink is a learn-and-replay remote: it watches a real
+// transmitter, keeps what it saw, and sends it again on a button. It is
+// 433 MHz only and the house's own door is 868, so the two can never
+// meet. This board stands between them, and because it is the thing the
+// car learns FROM, the code on the air is ours to invent: nothing here
+// has to match any existing remote.
+//
+// The waveform is the one nearly every fixed-code 433 MHz remote sends,
+// a PT2262-style tri-state frame, because that is the shape a universal
+// receiver is built to recognise.
+// ---------------------------------------------------------------- //
+
+/// Where the remote transmits: 433.92 MHz, which is where fixed-code
+/// remotes in this band live.
+const HL_TX_HZ: u32 = 433_920_000;
+
+/// The base pulse, PT2262's alpha, as a bit rate: 400 us.
+///
+/// At the jitter-free rate this is exact, `25 MHz / (8 * 2500)` giving
+/// a mantissa of 1250 with nothing rounded away, so one bit on the air
+/// is one alpha and the whole frame is a bit pattern.
+const HL_BPS: u32 = 2_500;
+
+/// Transmit power. ST's own exported configurations use this level, and
+/// the car is a metre away when it learns.
+const HL_TX_LEVEL: u8 = 0x1D;
+
+/// The code this remote sends: twelve PT2262 positions, most
+/// significant first. Change it and the car has to learn it again.
+const HL_CODE: u16 = 0b1010_0110_1100;
+
+/// One frame is twelve symbols of eight alphas plus a sync of
+/// thirty-two, so 128 bits, so 16 bytes.
+const HL_FRAME_BYTES: usize = 16;
+
+/// How many frames one press sends. A learning receiver wants to see
+/// the same thing several times before it believes it; eight frames is
+/// 410 ms and fills the 128-byte FIFO exactly once.
+const HL_FRAMES: usize = 8;
+
+/// A PT2262 one: three alphas high, one low, sent twice.
+const HL_SYM_ONE: u8 = 0b1110_1110;
+/// A PT2262 zero: one alpha high, three low, sent twice.
+const HL_SYM_ZERO: u8 = 0b1000_1000;
+
+/// Build one frame into `out`.
+///
+/// A symbol is eight alphas and an alpha is one bit here, so a symbol
+/// is exactly one byte and the frame is twelve of them followed by the
+/// sync: one alpha high and thirty-one low, which is the long silence a
+/// receiver locks onto.
+fn hl_frame(code: u16, out: &mut [u8; HL_FRAME_BYTES]) {
+    *out = [0u8; HL_FRAME_BYTES];
+    for (i, b) in out.iter_mut().take(12).enumerate() {
+        *b = if code >> (11 - i) & 1 == 1 { HL_SYM_ONE } else { HL_SYM_ZERO };
+    }
+    out[12] = 0x80;
+}
+
+/// Tune the radio to send that frame: amplitude modulation at the
+/// jitter-free rate, straight out of the FIFO.
+fn hl_tx_setup(radio: &mut Radio) -> Option<()> {
+    radio.command(thyra_drivers::s2lp::CMD_SABORT);
+    radio.set_base_frequency(HL_TX_HZ, XTAL_HZ, SCAN_CP_ISEL)?;
+    radio.set_channel(0);
+    radio.set_ook(XTAL_HZ, HL_BPS);
+    radio.set_tx_power(HL_TX_LEVEL);
+    radio.set_tx_direct_fifo();
+    Some(())
+}
+
+/// Send the code once, as `HL_FRAMES` back-to-back frames.
+///
+/// The FIFO holds 128 bytes and the burst is exactly that, so it goes
+/// in one write and the part clocks it out on its own timebase. The
+/// wait is for the FIFO to drain rather than for a fixed delay: the
+/// radio knows when it is done and the scheduler does not.
+fn hl_transmit(radio: &mut Radio) -> bool {
+    use thyra_drivers::s2lp as s2;
+
+    let mut frame = [0u8; HL_FRAME_BYTES];
+    hl_frame(HL_CODE, &mut frame);
+
+    radio.command(s2::CMD_SABORT);
+    radio.command(s2::CMD_FLUSHTXFIFO);
+    for _ in 0..HL_FRAMES {
+        radio.write_fifo(&frame);
+    }
+    radio.command(s2::CMD_TX);
+
+    // Wait on the FIFO, not on the state. Direct mode has no packet
+    // handler and so no idea the data ended: the part keys the carrier
+    // until it is told to stop, and never leaves TX by itself.
+    //
+    // 8 frames of 128 alphas at 400 us is 410 ms; allow half again
+    // before calling it stuck, counted in ticks because that is the
+    // clock this task has.
+    for _ in 0..(TICK_HZ * 3 / 4) {
+        thyra_kernel::sched::sleep(1);
+        if radio.tx_fifo_count() == 0 {
+            // The last byte handed over is still going out: one byte is
+            // eight alphas, so give it that before cutting the carrier.
+            thyra_kernel::sched::sleep(1);
+            radio.command(s2::CMD_SABORT);
+            return true;
+        }
+    }
+    radio.command(s2::CMD_SABORT);
+    false
+}
+
+/// One press of B1: tune, send the code, say what happened.
+fn hl_press(radio: &mut Radio) {
+    if hl_tx_setup(radio).is_none() {
+        thyra_kernel::kprintln!("homelink: {HL_TX_HZ} Hz is outside the part's bands");
+        return;
+    }
+    let sent = hl_transmit(radio);
+    thyra_kernel::kprintln!(
+        "homelink: code {:#05x} sent x{} at {}.{:03} MHz{}",
+        HL_CODE,
+        HL_FRAMES,
+        HL_TX_HZ / 1_000_000,
+        HL_TX_HZ % 1_000_000 / 1000,
+        if sent { "" } else { " (FIFO did not drain)" }
+    );
+}
+
 /// The one application task, and the whole demonstration for now: the
 /// board's LED says the scheduler is running, and the console says the
 /// clock is.
@@ -329,8 +461,29 @@ fn blink() {
     }
 
     let mut led = board::take_led(0);
+    let mut button = board::take_button(0);
+    if button.is_some() {
+        thyra_kernel::kprintln!("homelink: B1 transmits the code for the car to learn");
+    }
+
     let mut sweeps: u32 = 0;
+    let mut was_pressed = false;
     loop {
+        // B1 first: a press is the whole transmit path, and it must not
+        // wait out a sweep to be noticed.
+        let pressed = button.as_ref().is_some_and(|b| b.is_pressed());
+        if pressed && !was_pressed {
+            if let Some(r) = radio.as_mut() {
+                hl_press(r);
+                // Transmitting retuned the part, so put the sweep's
+                // own tuning back before the next one.
+                if step.is_some() {
+                    scan_setup(r);
+                }
+            }
+        }
+        was_pressed = pressed;
+
         // The LED marks a sweep rather than a half second now: there is
         // no RAM on this part for a second task, so the scan runs in
         // this one and owns its cadence.

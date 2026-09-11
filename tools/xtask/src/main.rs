@@ -259,10 +259,10 @@ const PLATFORMS: &[Platform] = &[
     Platform {
         // The STEVAL-FKI433V2 radio board on a NUCLEO-L053R8, which is
         // where its MCU, probe and console come from. `always_release`
-        // is off because measuring a kernel is worth more than the
-        // space, but the margin is gone: the debug image clears this
-        // part's 64 kB of flash by under a kilobyte, so the next
-        // feature here likely forces release-only.
+        // is on because it has to be: 64 kB of flash does not hold an
+        // unoptimized build of this image, which went 2.9 kB over when
+        // the HomeLink remote landed. Release is 25 kB, so the room is
+        // in the optimizer rather than the part.
         arch: "l053",
         package: "stm32l053-cpu",
         board: "steval-fki433v2",
@@ -278,7 +278,7 @@ const PLATFORMS: &[Platform] = &[
         console_baud: 115200,
         loads_apps: false,
         soft_reboot: true,
-        always_release: false,
+        always_release: true,
         example_features: &[],
     },
     Platform {

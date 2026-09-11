@@ -35,6 +35,23 @@ pub const REG_CHSPACE: u8 = 0x0C;
 pub const REG_CHNUM: u8 = 0x0D;
 /// `CHFLT`, the RX channel filter as mantissa and exponent.
 pub const REG_CHFLT: u8 = 0x13;
+/// `MOD4`/`MOD3`, the data rate mantissa.
+pub const REG_MOD4: u8 = 0x0E;
+/// `MOD2`: modulation type in 7:4, data rate exponent in 3:0.
+pub const REG_MOD2: u8 = 0x10;
+/// `PCKTCTRL3`, whose 1:0 select the RX data source.
+pub const REG_PCKTCTRL3: u8 = 0x2E;
+/// `PCKTCTRL1`, whose 3:2 select the TX data source.
+pub const REG_PCKTCTRL1: u8 = 0x30;
+/// `PA_POWER8`, the output power level slot ST's own configurations
+/// write.
+pub const REG_PA_POWER8: u8 = 0x5A;
+/// `PA_POWER7`, the slot `PA_LEVEL_MAX_IDX` = 7 selects.
+pub const REG_PA_POWER7: u8 = 0x5B;
+/// `PA_POWER0`: ramping control and the level index, not a level.
+pub const REG_PA_POWER0: u8 = 0x62;
+/// `TX_FIFO_STATUS`, the number of elements in the TX FIFO.
+pub const REG_TX_FIFO_STATUS: u8 = 0x8F;
 /// `MC_STATE0`, whose bits 7:1 are the state machine's state.
 pub const REG_MC_STATE0: u8 = 0x8E;
 /// `RSSI_LEVEL_RUN`, the continuous output of the RSSI filter.
@@ -44,10 +61,19 @@ pub const REG_DEVICE_INFO1: u8 = 0xF0;
 /// `DEVICE_INFO0`, holding the version.
 pub const REG_DEVICE_INFO0: u8 = 0xF1;
 
+/// Both FIFOs live at this address; it does not auto-increment.
+pub const REG_FIFO: u8 = 0xFF;
+
+/// Start transmitting; valid only from READY.
+pub const CMD_TX: u8 = 0x60;
 /// Start receiving; valid only from READY.
 pub const CMD_RX: u8 = 0x61;
 /// Go to READY; valid from STANDBY, SLEEP or LOCK.
 pub const CMD_READY: u8 = 0x62;
+/// Empty the TX FIFO; valid from any state.
+pub const CMD_FLUSHTXFIFO: u8 = 0x72;
+/// Empty the RX FIFO; valid from any state.
+pub const CMD_FLUSHRXFIFO: u8 = 0x71;
 /// Leave TX or RX for READY; valid only from TX or RX.
 pub const CMD_SABORT: u8 = 0x67;
 
@@ -59,6 +85,30 @@ pub const STATE_LOCKON: u8 = 0x0C;
 pub const STATE_LOCKST: u8 = 0x14;
 /// Radio in receiver mode.
 pub const STATE_RX: u8 = 0x30;
+/// Radio in transmitter mode.
+pub const STATE_TX: u8 = 0x5C;
+
+/// `MOD_TYPE` for amplitude modulation, which is OOK when the level a
+/// zero transmits at is off.
+pub const MOD_TYPE_ASK_OOK: u8 = 5;
+
+/// The data rate exponent that selects eq. (14)'s third case,
+/// `fdig / (8 * DATARATE_M)`.
+///
+/// Every other exponent runs the modulator off a fractional clock
+/// divider, which the datasheet says carries jitter; this one does not,
+/// and it is transmit-only. A waveform whose meaning is in its edge
+/// timings wants the jitter-free one.
+pub const DATARATE_E_JITTER_FREE: u8 = 15;
+
+/// The mantissa placing the jitter-free rate at `bps`, by eq. (14):
+/// `DATARATE_M = fdig / (8 * DataRate)`.
+///
+/// `fdig` is half the crystal above 26 MHz, which is the case this
+/// board is in and the only one this helper covers.
+pub fn datarate_mantissa(xtal_hz: u32, bps: u32) -> u16 {
+    ((xtal_hz / 2) / (8 * bps)) as u16
+}
 
 /// The out-of-loop synthesizer divider `B`, eq. (8): which one is legal
 /// follows from the frequency, and picking the wrong one does not
@@ -287,6 +337,64 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
     /// settled.
     pub fn rssi_dbm(&mut self) -> i16 {
         self.read_reg(REG_RSSI_LEVEL_RUN) as i16 - 146
+    }
+
+    /// Amplitude modulation at a jitter-free `bps`, for sending a
+    /// waveform whose meaning is in its edge timings.
+    ///
+    /// `MOD4`/`MOD3` take the mantissa and `MOD2` the type and the
+    /// exponent, and the three are adjacent, so it is one burst.
+    pub fn set_ook(&mut self, xtal_hz: u32, bps: u32) {
+        let m = datarate_mantissa(xtal_hz, bps);
+        self.write(REG_MOD4, &[(m >> 8) as u8, m as u8]);
+        self.write(
+            REG_MOD2,
+            &[MOD_TYPE_ASK_OOK << 4 | DATARATE_E_JITTER_FREE],
+        );
+    }
+
+    /// Take transmit data straight from the TX FIFO, bypassing the
+    /// packet handler entirely.
+    ///
+    /// The alternative direct source is a GPIO, but that one is clocked
+    /// by the part and sampled on its own clock's rising edge, so it
+    /// makes the caller keep time; out of the FIFO the part's own baud
+    /// generator does, which is the point of the jitter-free rate.
+    pub fn set_tx_direct_fifo(&mut self) {
+        let v = self.read_reg(REG_PCKTCTRL1) & !0x0C | 1 << 2;
+        self.write(REG_PCKTCTRL1, &[v]);
+    }
+
+    /// Put received bits straight into the RX FIFO, likewise unpacked.
+    pub fn set_rx_direct_fifo(&mut self) {
+        let v = self.read_reg(REG_PCKTCTRL3) & !0x03 | 1;
+        self.write(REG_PCKTCTRL3, &[v]);
+    }
+
+    /// The transmit power level, and no ramping.
+    ///
+    /// The datasheet's own text and ST's exported configurations
+    /// disagree about which slot a level lands in: the text selects
+    /// `PA_POWER[PA_LEVEL_MAX_IDX]`, which at index 7 is `PA_POWER7`,
+    /// while ST writes `PA_POWER8`. Both get the level, so it does not
+    /// matter which one the part reads.
+    pub fn set_tx_power(&mut self, level: u8) {
+        self.write(REG_PA_POWER8, &[level & 0x7F]);
+        self.write(REG_PA_POWER7, &[level & 0x7F]);
+        // Ramping off, level index 7. A ramp is what makes amplitude
+        // modulation ASK rather than OOK.
+        self.write(REG_PA_POWER0, &[0x07]);
+    }
+
+    /// Push bytes into a FIFO. The address does not auto-increment,
+    /// which is what makes a FIFO a FIFO.
+    pub fn write_fifo(&mut self, data: &[u8]) {
+        self.write(REG_FIFO, data);
+    }
+
+    /// How many bytes are still waiting to go out.
+    pub fn tx_fifo_count(&mut self) -> u8 {
+        self.read_reg(REG_TX_FIFO_STATUS)
     }
 
     /// The state machine's current state, one of the `STATE_*` codes.
