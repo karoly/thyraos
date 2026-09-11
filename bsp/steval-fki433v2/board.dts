@@ -39,4 +39,47 @@
     buttons {
         button-0 { label = "B1"; gpios = "PC13"; active-low; };
     };
+
+    /* The S2-LP, on SPI1. This is the daughter board's whole purpose.
+     *
+     * The wiring is UM2149 Table 1, which gives the radio's signals as
+     * positions on the Arduino headers, read through the Nucleo-64's
+     * own mapping of those positions to MCU pins (UM1724):
+     *
+     *   SDI  = D11 = PA7   SDO   = D12 = PA6   SCLK  = D3 = PB3
+     *   CSN  = A1  = PA1   SDN   = D7  = PA8
+     *   GPIO0 = A0 = PA0   GPIO1 = A2  = PA4
+     *   GPIO2 = A3 = PB0   GPIO3 = A5  = PC0
+     *
+     * Three things confirm the reading rather than one: the table puts
+     * ground on CN1 pin 7 and CN3 pins 6 and 7, and 3V3 on CN3 pin 4,
+     * which are exactly those positions on a Nucleo-64; and ST's own
+     * driver package uses the same three control pins (PA8, PA1, PC0)
+     * for the sibling shield that shares this pinout.
+     *
+     * Note the clock: D3, not D13. The usual Arduino SPI clock position
+     * is PA5, which on this motherboard is also the user LED, so the
+     * board routes SCK to PB3 instead. SPI1 reaches both, on AF0. */
+    spi@40013000 {
+        pins = "PA7.0", "PA6.0", "PB3.0"; /* MOSI, MISO, SCK */
+        thyra,export = "RADIO_SPI";
+        thyra,pin-exports = "RADIO_MOSI", "RADIO_MISO", "RADIO_SCK";
+    };
+
+    /* The radio's control lines, all plain GPIO.
+     *
+     * SDN is the shutdown pin and is NOT optional: the part holds
+     * itself in shutdown while it is high, and answers nothing on the
+     * bus until it is driven low. CSN idles high. The four GPIOs are
+     * the radio's own, configurable outputs; GPIO3 is the one ST's
+     * examples use for the interrupt, which is why it is on an
+     * interrupt-capable pin here. */
+    pins {
+        RADIO_CS = "PA1";
+        RADIO_SDN = "PA8";
+        RADIO_GPIO0 = "PA0";
+        RADIO_GPIO1 = "PA4";
+        RADIO_GPIO2 = "PB0";
+        RADIO_GPIO3 = "PC0";
+    };
 };
