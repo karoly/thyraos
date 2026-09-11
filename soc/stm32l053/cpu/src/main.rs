@@ -226,6 +226,18 @@ const SCAN_CP_ISEL: u8 = 0b011;
 /// remotes in this band live.
 const HL_TX_HZ: u32 = 433_920_000;
 
+/// The alphas a held button walks through, as bit rates.
+///
+/// Nothing states which timing the car's receiver expects, and a
+/// fixed-code remote in this band may use any of these: 200 us through
+/// 500 us are all ordinary. Guessing one costs a trip to the car per
+/// guess, so a press sends them all in turn instead and the right one
+/// goes out within a few seconds whichever it is.
+///
+/// Every rate here is exact at the jitter-free divisor: 25 MHz / (8 *
+/// bps) lands on a whole mantissa for each.
+const HL_RATES: [u32; 6] = [5_000, 4_000, 3_125, 2_500, 2_000, 1_562];
+
 /// The base pulse, PT2262's alpha, as a bit rate: 400 us.
 ///
 /// At the jitter-free rate this is exact, `25 MHz / (8 * 2500)` giving
@@ -469,10 +481,11 @@ fn hl_press_start(radio: &mut Radio) {
         return;
     }
     thyra_kernel::kprintln!(
-        "homelink: sending {:#05x} at {}.{:03} MHz while B1 is held",
+        "homelink: sending {:#05x} at {}.{:03} MHz while B1 is held, cycling {} timings",
         HL_CODE,
         HL_TX_HZ / 1_000_000,
-        HL_TX_HZ % 1_000_000 / 1000
+        HL_TX_HZ % 1_000_000 / 1000,
+        HL_RATES.len()
     );
 }
 
@@ -625,6 +638,7 @@ fn homelink() {
     );
 
     let mut was_pressed = false;
+    let mut rate_ix = 0usize;
     // Ticks the match light still has to run. A countdown rather than a
     // deadline, so it cannot be left on by a wrap.
     let mut lit: u32 = 0;
@@ -642,6 +656,7 @@ fn homelink() {
         if let Some(r) = radio.as_mut() {
             if pressed {
                 if !was_pressed {
+                    rate_ix = 0;
                     hl_press_start(r);
                     // Solid for as long as the carrier is on. At the
                     // car the console is not visible and this is the
@@ -653,7 +668,9 @@ fn homelink() {
                     // countdown cannot darken the transmit one.
                     lit = 0;
                 }
+                r.set_ook(XTAL_HZ, HL_RATES[rate_ix]);
                 hl_transmit(r);
+                rate_ix = (rate_ix + 1) % HL_RATES.len();
             } else if was_pressed {
                 hl_press_end(r);
                 if let Some(l) = led.as_mut() {
