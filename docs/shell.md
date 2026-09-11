@@ -87,6 +87,13 @@ the device; a fresh volume starts empty and is populated with `cp`.
   storage; where it has none it is the romdisk, a read-only littlefs
   built into the image. `/bin` on it holds the board's programs.
 
+Which commands are programs and which stay linked is settled by
+[ADR 0008](adr/0008-what-stays-a-shell-builtin.md): what the shell needs
+to be a shell (`cd`, `exit`, `help`), what serves `/dev` and `/sys`
+(`ls`, `cat`), and what would need new scheduler surface to measure
+(`lscore`) stay; everything else is a candidate. A command is taken out
+of the shell only on an image that can hold the program.
+
 **Programs are commands**: a word with no `/` in it is looked for in
 `/bin`, and a TAP2 image found there is loaded, relocated and run with
 the rest of the line as its arguments. A word containing a `/` is a

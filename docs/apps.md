@@ -144,6 +144,16 @@ name.
   the identical path with a build-time embedded copy on every target,
   QEMU included.
 
+## Which commands become programs
+
+[ADR 0008](adr/0008-what-stays-a-shell-builtin.md) has the rule. Three
+kinds of command stay linked into the shell: what it needs to be a shell
+(`cd`, `exit`, `help`), what serves `/dev` and `/sys` (`ls`, `cat`), and
+what a program cannot measure without new scheduler surface (`lscore`).
+Everything else is an ordinary candidate. And a builtin is deleted only
+on images that can hold the program, which is what `thyra-shell`'s
+`programs` feature decides.
+
 ## Building an OS image that can load apps
 
 The loader is part of the portable kernel; an image needs three things
