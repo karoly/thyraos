@@ -179,8 +179,8 @@ const XTAL_HZ: u32 = 50_000_000;
 const SCAN_BASE_HZ: u32 = 433_050_000;
 
 /// Channel spacing, in units of `fxo / 2^15` = 1525.88 Hz, giving a
-/// 27.47 kHz step. Sixty-four of them span 1.76 MHz, which covers
-/// 433.05 to 434.81 MHz.
+/// 27.47 kHz step. Channels 0 to 63 therefore run 433.05 to
+/// 434.78 MHz.
 const SCAN_CHSPACE: u8 = 18;
 
 /// How many channels one sweep visits, and the width of the line it

@@ -242,6 +242,12 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
     /// Point the synthesizer at `hz`, and set the charge pump current
     /// `cp_isel` that its VCO frequency calls for.
     ///
+    /// `cp_isel` is the caller's to get right: it belongs to the VCO
+    /// frequency (`hz * B`) and the crystal, by Table 37, and this
+    /// function does not derive it. A value meant for another part of
+    /// the range gives a marginal lock rather than a failure, which is
+    /// the kind of wrong that looks like working.
+    ///
     /// Returns `None` for a frequency in neither band. `SYNT3` carries
     /// the charge pump current, the band select and the top four bits
     /// of the word, so all of it is one burst of four registers.

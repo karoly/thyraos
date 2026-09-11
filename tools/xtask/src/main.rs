@@ -259,8 +259,10 @@ const PLATFORMS: &[Platform] = &[
     Platform {
         // The STEVAL-FKI433V2 radio board on a NUCLEO-L053R8, which is
         // where its MCU, probe and console come from. `always_release`
-        // is off: the debug image fits this part's flash with room, and
-        // measuring a kernel is worth more than the space.
+        // is off because measuring a kernel is worth more than the
+        // space, but the margin is gone: the debug image clears this
+        // part's 64 kB of flash by under a kilobyte, so the next
+        // feature here likely forces release-only.
         arch: "l053",
         package: "stm32l053-cpu",
         board: "steval-fki433v2",

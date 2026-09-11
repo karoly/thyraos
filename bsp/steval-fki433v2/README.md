@@ -21,11 +21,14 @@ Measured on the board, with one task running:
 
 | | flash (of 64 kB) | RAM (of 8 kB) |
 | --- | --- | --- |
-| release | 22.4 kB | 6.7 kB, leaving 1.3 kB for the boot and interrupt stack |
-| debug | 58.1 kB | the same |
+| release | 24.8 kB | 7.1 kB, leaving 1,076 bytes for the boot and interrupt stack |
+| debug | 64.9 kB | the same |
 
-Both profiles fit and clear the linker's stack-headroom assert. Most of
-that RAM is one task stack: see the warning below.
+Both profiles fit and clear the linker's stack-headroom assert, but
+debug now clears the flash by 680 bytes rather than comfortably: this
+part is 64 kB and the scanner is most of the rest. The next feature here
+probably costs the debug image. Most of that RAM is one task stack: see
+the warning below.
 
 ## The architecture
 
