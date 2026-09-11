@@ -7,3 +7,6 @@
 # i.MX 7Dual reference manual alone is 30 MB, and a binary in the
 # history is paid for by every clone of the repository, for ever.
 docs/*.pdf
+# Same rule one level down: a part's application notes arrive as a
+# directory of them (the MCXN947's twenty come to 103 MB).
+docs/**/*.pdf
