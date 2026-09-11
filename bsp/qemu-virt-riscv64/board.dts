@@ -13,6 +13,18 @@
         thyra,export = "CONSOLE";
     };
 
+    /* No storage on this machine, so its programs travel with the
+     * image: a read-only littlefs volume the build links in, mounted
+     * at `/` like any other root. Without one this board has no `/bin`
+     * at all, and the commands that are programs now would simply be
+     * missing from it. */
+    romdisk {
+        compatible = "thyra,romdisk";
+        thyra,export = "ROMDISK";
+        thyra,read-only;
+        thyra,root;
+    };
+
     memory-map {
         m-ram { label = "RAM"; kind = "dram"; reg = <0x80000000 0x20000000>; };
     };

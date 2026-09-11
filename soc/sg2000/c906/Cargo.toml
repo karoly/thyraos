@@ -13,6 +13,10 @@ path = "src/main.rs"
 [dependencies]
 thyra-kernel = { path = "../../../os/kernel" }
 thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+# This kernel drives no storage, so its programs travel with the
+# image on the read-only volume its tree declares. Mounting one
+# needs the same support any other root does.
+thyra-platform = { path = "../../../os/platform", features = ["root-mount"] }
 board-current = { path = "../../../bsp/current" }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-arch-riscv64 = { path = "../../../os/arch/riscv64" }

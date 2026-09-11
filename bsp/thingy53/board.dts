@@ -63,4 +63,22 @@
         FLASH_MISO = "P0.14";
         FLASH_CS = "P0.18";
     };
+    /* Programs travel with the image, on a read-only littlefs volume
+     * the build links in and mounts at `/` like any other root.
+     *
+     * Not because this board has no storage: the 8 MiB NOR above is
+     * writable and is exactly the shape that carries `/` on the XMC
+     * and the MCXN. What is missing is the way to fill it. Programs
+     * reach a board's `/bin` over its console, and this board's console
+     * is RTT through the debug probe rather than a serial port, which
+     * `cargo xtask apps` cannot speak yet. A NOR root today would be an
+     * empty root, which is worse than programs in the image. When the
+     * push learns RTT, this becomes `thyra,root` on the flash node. */
+    romdisk {
+        compatible = "thyra,romdisk";
+        thyra,export = "ROMDISK";
+        thyra,read-only;
+        thyra,root;
+    };
+
 };

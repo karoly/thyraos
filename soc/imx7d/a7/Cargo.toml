@@ -18,7 +18,7 @@ thyra-board-pico = { path = "../../../projects/examples/boards/pico", optional =
 board-current = { path = "../../../bsp/current" }
 thyra-drivers = { path = "../../../os/drivers" }
 thyra-wpa = { path = "../../../os/wpa" }
-thyra-platform = { path = "../../../os/platform", features = ["wifi-bcm43xx", "eth-imx7", "peer-kernel"] }
+thyra-platform = { path = "../../../os/platform", features = ["wifi-bcm43xx", "eth-imx7", "peer-kernel", "root-mount"] }
 thyra-hal = { path = "../../../os/hal" }
 thyra-arch-armv7a = { path = "../../../os/arch/armv7a" }
 

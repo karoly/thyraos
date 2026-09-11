@@ -30,8 +30,10 @@ Principles, learned the hard way on the H745:
   awaits a bus device; SPI-class comms are proven via the QUADSPI NOR.
 - Storage and programs: a board whose tree says `thyra,root` mounts a
   volume at `/` before the first prompt, with `/dev`, `/sys` and `/mnt`
-  reserved over it; a board with no storage carries the same littlefs
-  read-only in its image (`thyra,romdisk`). Programs are TAP2 images in
+  reserved over it; a board this kernel cannot yet write a filesystem on
+  carries the same littlefs read-only in its image (`thyra,romdisk`).
+  Every board has one or the other now: the FRDM-MCXN947 and the XMC4700
+  on their NOR, the DISCO on its eMMC, and seven boards on a romdisk. Programs are TAP2 images in
   `/bin`, run by typing their name, given the rest of the line as
   arguments and returning an exit status (ABI version 8). A board with
   storage is given them by `cargo xtask apps <board>`, over its console.

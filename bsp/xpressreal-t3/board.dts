@@ -33,6 +33,18 @@
     /* 2 GiB LPDDR4 in two channels at different rates (2666/3201);
      * banks carved from ~4 GiB of address space per bdinfo, channel
      * attribution not exposed, hence one rate string. */
+    /* No storage this kernel drives, so its programs travel with the
+     * image: a read-only littlefs volume the build links in, mounted
+     * at `/` like any other root. Without one this board has no `/bin`
+     * at all, and the commands that are programs now would be missing
+     * from it entirely. */
+    romdisk {
+        compatible = "thyra,romdisk";
+        thyra,export = "ROMDISK";
+        thyra,read-only;
+        thyra,root;
+    };
+
     memory-map {
         m-dram0 { label = "DRAM0"; kind = "dram"; reg = <0x00040000 0x7ffc0000>; speed = "LPDDR4-2666/3201"; };
         m-dram1 { label = "DRAM1"; kind = "dram"; reg = <0x80020000 0x080e0000>; speed = "LPDDR4-2666/3201"; };

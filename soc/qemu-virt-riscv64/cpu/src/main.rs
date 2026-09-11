@@ -8,6 +8,13 @@
 use thyra_drivers::uart16550::Uart16550;
 use thyra_kernel::BootInfo;
 
+// Pull thyra-platform in: its commands and tasks self-register through
+// linker sections, which the linker keeps only if the crate is
+// referenced. This machine has no storage, so what it mounts at `/` is
+// the read-only volume its tree declares and this build links in.
+#[used]
+static _PLATFORM_ANCHOR: fn() = thyra_platform::anchor;
+
 use board_current as board;
 
 static UART: Uart16550 =

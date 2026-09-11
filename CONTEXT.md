@@ -67,11 +67,17 @@ has the three reserved names and nothing beneath them.
 _Avoid_: rootfs, system partition, C drive
 
 **Romdisk**:
-A read-only volume built into the image, for a board with no storage of
-its own: the same littlefs as any other volume, linked in by the build
-and declared with `thyra,romdisk`. It carries the board's programs in
-`/bin`, and refuses to be written like a NOR with its write-protect pin
-tied.
+A read-only volume built into the image, for a board this kernel cannot
+put a writable filesystem on: the same littlefs as any other volume,
+linked in by the build and declared with `thyra,romdisk`. It carries the
+board's programs in `/bin`, and refuses to be written like a NOR with
+its write-protect pin tied.
+
+"No storage" is the usual reason but not the only one. The Thingy:53 has
+a writable NOR and takes a romdisk anyway, because programs reach a
+board over its console and that board's console is RTT; the Pico-Pi has
+an eMMC this kernel drives read-only. A romdisk is what a board gets
+until its own storage can be filled, and the tree says which.
 _Avoid_: initrd, ROM filesystem, embedded archive
 
 **Volume**:

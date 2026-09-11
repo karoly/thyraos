@@ -92,6 +92,19 @@
         thyra,export = "DRAM";
     };
 
+    /* Programs travel with the image, on a read-only littlefs volume
+     * the build links in and mounts at `/` like any other root.
+     *
+     * The eMMC cannot carry `/` yet: this kernel drives it read-only,
+     * and its first 8192 sectors are U-Boot's in any case. When the
+     * driver can write, the root moves there and this node goes. */
+    romdisk {
+        compatible = "thyra,romdisk";
+        thyra,export = "ROMDISK";
+        thyra,read-only;
+        thyra,root;
+    };
+
     memory-map {
         m-dram  { label = "DRAM";  kind = "dram"; reg = <0x80000000 0x20000000>; speed = "DDR3L"; };
     };

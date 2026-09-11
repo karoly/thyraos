@@ -16,4 +16,16 @@
         label = "USB bridge, second port";
         thyra,export = "CONSOLE";
     };
+    /* No storage this kernel drives, so its programs travel with the
+     * image: a read-only littlefs volume the build links in, mounted
+     * at `/` like any other root. Without one this board has no `/bin`
+     * at all, and the commands that are programs now would be missing
+     * from it entirely. */
+    romdisk {
+        compatible = "thyra,romdisk";
+        thyra,export = "ROMDISK";
+        thyra,read-only;
+        thyra,root;
+    };
+
 };

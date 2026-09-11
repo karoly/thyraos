@@ -19,6 +19,13 @@ use board_current as board;
 use thyra_drivers::uarths::Uarths;
 use thyra_kernel::BootInfo;
 
+// Pull thyra-platform in: its commands and tasks self-register through
+// linker sections, which the linker keeps only if the crate is
+// referenced. This kernel drives no storage, so what it mounts at `/`
+// is the read-only volume its tree declares and this build links in.
+#[used]
+static _PLATFORM_ANCHOR: fn() = thyra_platform::anchor;
+
 static UART: Uarths = unsafe { Uarths::new(board::CONSOLE.mmio.base) };
 
 fn putc(b: u8) {
