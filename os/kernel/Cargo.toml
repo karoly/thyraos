@@ -13,3 +13,12 @@ thyra-api = { path = "../api" }
 [features]
 # A larger app arena (512 KiB) for boards with RAM to spare.
 big-apps = []
+# The other end: a part with a few kilobytes of RAM in total, where the
+# kernel's own static floor is the whole budget. The STM32L053 has 8 KiB,
+# against a default floor of 8.4 kB, so an image for it cannot start.
+#
+# This scales the four statics that make up that floor: the thread table,
+# the software-timer service's stack, and the console's input buffer.
+# Nothing changes in behaviour, only in how much of each there is, and
+# every limit still reports itself when it is reached.
+tiny = []

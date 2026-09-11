@@ -101,9 +101,9 @@ fn psc_used(module_clock_hz: u32) -> u32 {
 /// scheme.
 pub fn micros() -> u32 {
     let now = (unsafe { read_volatile(TIMER as *const u32) } & 0xFFFF) as u32;
-    let last = LAST.swap(now, Ordering::Relaxed);
+    let last = thyra_kernel::rmw::swap_u32(&LAST, now, Ordering::Relaxed);
     if now < last {
-        HIGH.fetch_add(1, Ordering::Relaxed);
+        thyra_kernel::rmw::add_u32(&HIGH, 1, Ordering::Relaxed);
     }
     let ticks = (HIGH.load(Ordering::Relaxed) << 16) | now;
     match TICK_HZ.load(Ordering::Relaxed) {

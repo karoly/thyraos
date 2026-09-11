@@ -20,11 +20,18 @@ pub mod imx7;
 pub mod lpc55;
 pub mod mcxn;
 pub mod pl011;
+// NXP's DSP accelerator, reached through ARM coprocessor instructions
+// (`mcr`/`mrc` on CP0). ARMv6-M has no coprocessor space at all, so the
+// assembly does not exist there and the module cannot be compiled for
+// such a target. The parts that carry the block are all ARMv8-M, and
+// their images turn this on.
+#[cfg(feature = "powerquad")]
 pub mod powerquad;
 pub mod rtd16xx;
 pub mod sd;
 pub mod spinor;
 pub mod stm32_usart;
+pub mod stm32l0;
 pub mod stm32h7;
 pub mod xmc4;
 pub mod uart16550;

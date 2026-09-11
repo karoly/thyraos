@@ -52,7 +52,16 @@ use crate::waitset::WaitSet;
 /// QEMU aarch64 image with the platform linked: three slots free of
 /// sixteen, which the suite's own exhaustion test noticed. A TCB is 60
 /// bytes, so the eight extra cost 480.
+#[cfg(not(feature = "tiny"))]
 pub const MAX_THREADS: usize = 24;
+
+/// On a part whose whole RAM is a few kilobytes, twenty-four slots is
+/// 1,440 bytes of a budget that small. Eight is enough for a kernel, a
+/// timer service, a console pump and a handful of application threads,
+/// which is what such a part runs; spawning past it fails and says so,
+/// as it does at any size.
+#[cfg(feature = "tiny")]
+pub const MAX_THREADS: usize = 8;
 const IDLE: usize = 0;
 pub const IDLE_PRIO: u8 = u8::MAX;
 

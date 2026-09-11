@@ -94,6 +94,11 @@ struct Platform {
     /// Console rate for chainloading and driving the shell (the DISCO
     /// and T3 run 460800; everything else 115200).
     console_baud: u32,
+    /// Whether this board runs loadable programs at all. False for a
+    /// part too small to hold one: the app pool's block is 16 KiB, and
+    /// there are boards here with 8 KiB of RAM in total. Such a board
+    /// builds no TAP2 images and is offered none.
+    loads_apps: bool,
     /// Whether ThyraOS's `reboot` gets this board back to U-Boot.
     /// False on the Duo S: the SG2000's OpenSBI build has no SRST
     /// extension, so `reboot` prints that it cannot and parks the
@@ -119,6 +124,7 @@ const PLATFORMS: &[Platform] = &[
             raw: true,
         },
         console_baud: 115200,
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &[],
@@ -135,6 +141,7 @@ const PLATFORMS: &[Platform] = &[
             raw: false,
         },
         console_baud: 115200,
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &[],
@@ -146,6 +153,7 @@ const PLATFORMS: &[Platform] = &[
         target: "thumbv7em-none-eabi",
         run: Run::DiscoFlash,
         console_baud: 460800,
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &["stm32h7-bench", "board-devices"],
@@ -158,6 +166,7 @@ const PLATFORMS: &[Platform] = &[
         run: Run::UBoot { load_addr: "0x80200000", install: None },
         // No user LEDs/buttons declared yet, and no SG2000 driver bench.
         console_baud: 115200,
+        loads_apps: true,
         soft_reboot: false,
         always_release: false,
         example_features: &[],
@@ -176,6 +185,7 @@ const PLATFORMS: &[Platform] = &[
             install: Some(Install { volume: "mmc 0:1", file: "thyra.bin" }),
         },
         console_baud: 115200,
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &[],
@@ -187,6 +197,7 @@ const PLATFORMS: &[Platform] = &[
         target: "aarch64-unknown-none",
         run: Run::UBoot { load_addr: "0x10000000", install: None },
         console_baud: 460800,
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &["rtd16xx-bench", "board-devices"],
@@ -198,6 +209,7 @@ const PLATFORMS: &[Platform] = &[
         target: "riscv64gc-unknown-none-elf",
         run: Run::Kflash,
         console_baud: 115200,
+        loads_apps: true,
         // `reboot` works (sysctl soft reset) but lands in the stock
         // flash firmware, not U-Boot; only the UBoot run mode reads
         // this flag, and kflash resets the board itself anyway.
@@ -219,6 +231,7 @@ const PLATFORMS: &[Platform] = &[
             usb: "",
         },
         console_baud: 0, // console is RTT, not a UART
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &["nrf53-bench", "board-devices"],
@@ -238,9 +251,33 @@ const PLATFORMS: &[Platform] = &[
             usb: "",
         },
         console_baud: 115200,
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &["xmc4-bench", "board-devices"],
+    },
+    Platform {
+        // The STEVAL-FKI433V2 radio board on a NUCLEO-L053R8, which is
+        // where its MCU, probe and console come from. `always_release`
+        // is off: the debug image fits this part's flash with room, and
+        // measuring a kernel is worth more than the space.
+        arch: "l053",
+        package: "stm32l053-cpu",
+        board: "steval-fki433v2",
+        target: "thumbv6m-none-eabi",
+        run: Run::Probe {
+            chip: "STM32L053R8Tx",
+            jlink_device: "STM32L053R8",
+            load_addr: "0x08000000",
+            speed_khz: 0,
+            peer: None,
+            usb: "0483:374b",
+        },
+        console_baud: 115200,
+        loads_apps: false,
+        soft_reboot: true,
+        always_release: false,
+        example_features: &[],
     },
     Platform {
         arch: "lpc",
@@ -256,6 +293,7 @@ const PLATFORMS: &[Platform] = &[
             usb: "1fc9:0090",
         },
         console_baud: 115200,
+        loads_apps: true,
         soft_reboot: true,
         always_release: true,
         example_features: &["lpc55-bench", "board-devices"],
@@ -274,6 +312,7 @@ const PLATFORMS: &[Platform] = &[
             usb: "1fc9:0143",
         },
         console_baud: 115200,
+        loads_apps: true,
         soft_reboot: true,
         always_release: false,
         example_features: &["mcxn-bench", "board-devices"],
@@ -310,7 +349,7 @@ fn main() {
         .collect();
     if selected.is_empty() {
         eprintln!(
-            "unknown arch '{arch}' (expected aarch64, riscv64, disco, duos, pico, t3, xmc, thingy, maix or all)"
+            "unknown arch '{arch}' (expected aarch64, riscv64, disco, duos, pico, t3, xmc, thingy, maix, l053 or all)"
         );
         exit(2);
     }
@@ -485,7 +524,15 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     //
     // The suite embeds a single app of its own either way, to exercise
     // the loader on a board that has neither.
-    let tapp_dir = build_tapps(p, release);
+    // A board that runs no programs builds none: they would not fit in
+    // it, and the app crates do not even compile for every target one
+    // of those boards might be (ARMv6-M has no atomic read-modify-write
+    // for the app ABI to use).
+    let tapp_dir = if p.loads_apps {
+        build_tapps(p, release)
+    } else {
+        PathBuf::from(format!("target/tapps-{}", p.arch))
+    };
     let hello_tapp = tapp_dir.join("hello");
     let romdisk = if board_wants_romdisk(p) {
         let img = build_romdisk(&tapp_dir);

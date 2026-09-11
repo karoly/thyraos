@@ -1,0 +1,42 @@
+/dts-v1/;
+
+/* STEVAL-FKI433V2: ST's 433 MHz S2-LP radio daughter board, which is
+ * not a board on its own. It plugs into a NUCLEO-L053R8 through the
+ * Arduino headers, and that motherboard supplies the MCU, the debug
+ * probe, the console and the user LED and button. This tree therefore
+ * describes the pair, which is what someone actually has on the desk.
+ *
+ * Nucleo facts (console UART and its pins, LD2, B1, the 8 KiB/64 KiB
+ * budget) are ST's, from the board's documentation. The radio's own
+ * wiring is NOT here yet: the pin table for it lives in UM2149 and has
+ * not been read off a source this file can cite, so the S2-LP is
+ * described when that is settled rather than guessed at now. */
+
+/include/ "../../os/drivers/soc/stm32l053.dtsi"
+
+/ {
+    model = "STEVAL-FKI433V2 on NUCLEO-L053R8";
+
+    /* USART2 to the ST-LINK's virtual COM port, PA2/PA3 on AF4. The
+     * probe presents it at 115200 8N1. */
+    serial@40004400 {
+        pins = "PA2.4", "PA3.4"; /* TX, RX */
+        thyra,export = "CONSOLE";
+        thyra,pin-exports = "CONSOLE_TX", "CONSOLE_RX";
+    };
+
+    /* The motherboard's one user LED, by its silkscreen name. PA5 is
+     * also the Arduino SCK pin, so a shield that uses SPI1 drives this
+     * line as a clock: the LED flickers with bus traffic, and lighting
+     * it deliberately would fight the bus. Worth knowing before
+     * blaming a driver. */
+    leds {
+        led-0 { label = "LD2"; gpios = "PA5"; };
+    };
+
+    /* The motherboard's user button, active low with an external
+     * pull-up (the Nucleo fits one; the internal pull is harmless). */
+    buttons {
+        button-0 { label = "B1"; gpios = "PC13"; active-low; };
+    };
+};

@@ -29,7 +29,12 @@ use crate::ipc::Channel;
 /// which is this buffer overflowing rather than anything about that
 /// board. A reader that pauses to write a flash sector, as `recv`
 /// does, needs the margin even more.
+#[cfg(not(feature = "tiny"))]
 static STDIN: Channel<u8, 512> = Channel::new();
+/// A part with kilobytes of RAM buffers one line, not one paste. What
+/// overruns is dropped at the producer, as it is at any size.
+#[cfg(feature = "tiny")]
+static STDIN: Channel<u8, 64> = Channel::new();
 
 pub(crate) fn stdin_init() {
     STDIN.reset();

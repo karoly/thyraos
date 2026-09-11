@@ -81,7 +81,7 @@ fn fired(port: usize) {
         let pad = (port * 32 + pin + 1) as u8;
         for slot in 0..SLOTS {
             if PADS[slot].load(Ordering::Relaxed) == pad {
-                EDGES[slot].fetch_add(1, Ordering::Relaxed);
+                thyra_kernel::rmw::add_u32(&EDGES[slot], 1, Ordering::Relaxed);
                 SEMS[slot].release();
             }
         }
@@ -92,7 +92,7 @@ fn fired(port: usize) {
 /// Slots are never returned: a pin that waits on an edge keeps its
 /// slot for the life of the image.
 pub fn claim() -> Option<usize> {
-    let c = NEXT_FREE.fetch_add(1, Ordering::Relaxed) as usize;
+    let c = thyra_kernel::rmw::add_u8(&NEXT_FREE, 1, Ordering::Relaxed) as usize;
     (c < SLOTS).then_some(c)
 }
 

@@ -39,6 +39,7 @@ members = [
     "bsp/current",
     "bsp/devices",
     "soc/stm32h745/m7",
+    "soc/stm32l053/cpu",
     "soc/stm32h745/m4",
     "soc/xmc4700/m4",
     "soc/lpc55s69/core0",

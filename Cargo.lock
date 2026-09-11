@@ -268,6 +268,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "stm32l053-cpu"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-armv6m",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-hal",
+ "thyra-kernel",
+]
+
+[[package]]
 name = "thyra-api"
 version = "0.1.0"
 

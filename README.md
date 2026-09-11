@@ -2,7 +2,8 @@
 
 A real-time operating system written from scratch in Rust, with no
 external dependencies, not even in the proc macros. One portable kernel
-core runs on four architectures (ARMv7E-M, ARMv7-A, ARMv8-A, RISC-V),
+core runs on five architectures (ARMv6-M, ARMv7E-M, ARMv7-A, ARMv8-A,
+RISC-V),
 and every feature is proven on silicon through a shell command and a
 71-case validation suite before it counts as done.
 
@@ -84,6 +85,7 @@ Measured from images in this tree, release builds, smallest first.
 
 | configuration | flash | RAM | measured on |
 | --- | --- | --- | --- |
+| kernel, arch, console, one task, `tiny` | 22.1 kB | 5.3 kB | `stm32l053-cpu` (Cortex-M0+, 8 kB of RAM in total) |
 | kernel, arch, console, one task | 24.5 kB | 12.7 kB | `thingy53-net` (nRF5340 network core) |
 | the above plus an interactive shell | ~50 kB | ~40 kB | the shell's task stack is 24.8 kB of it |
 | plus the file and device userland, and loadable programs | 98 kB | 55 kB | `lpc55s69-core0` |
@@ -105,9 +107,16 @@ Budget for the debug numbers, not these: every bench board runs
 unoptimised, and the same MCXN image is 269 kB built for release and
 762 kB built for the bench.
 
+The kernel's floor is not fixed: the `tiny` feature scales the four
+statics that make it up (thread table, timer service stack, console
+buffer) for a part whose whole RAM is a few kilobytes. The row above is
+that floor on an 8 kB part, with about 2.9 kB left for the interrupt
+stack and more tasks.
+
 The hardware asks for little: a 32- or 64-bit core with a periodic
-timer interrupt and a UART. armv7e-m, armv8-m, armv7-a, aarch64 and
-riscv64 all run today. An MPU is used for stack guards where one
+timer interrupt and a UART. armv6-m, armv7e-m, armv8-m, armv7-a,
+aarch64 and riscv64 all run today, and ARMv6-M needs no atomic
+read-modify-write instructions, since it has none. An MPU is used for stack guards where one
 exists and is not required. No MMU is needed, and there is no
 allocator anywhere in the system.
 

@@ -1,0 +1,71 @@
+/dts-v1/;
+
+/* ST STM32L053R8: what the silicon has, for every board that carries
+ * it. A board's tree includes this and adds the pins, the fitted parts
+ * and the console role.
+ *
+ * Clock rates state the post-clocks::init tree: HSI16 at 16 MHz, no
+ * PLL, no wait state. The part wakes on MSI at about 2.1 MHz and the
+ * image switches it; see thyra_drivers::stm32l0::clocks.
+ *
+ * Addresses, interrupt numbers and clock bits are ST's own, read from
+ * the CMSIS device header for the part (stm32l053xx.h). */
+
+/ {
+    thyra,driver-family = "stm32l0";
+
+    /* One Cortex-M0+. No FPU, no MPU, no cycle counter, and no second
+     * core to name. */
+    cpus {
+        /* A core label becomes a Rust identifier, so the part's "+"
+         * is spelled out rather than dropped: this is a Cortex-M0+,
+         * and an image that reported "M0" would be naming a different
+         * core. */
+        cluster-0 {
+            label = "M0PLUS";
+            core-0 { label = "M0PLUS_0"; arch = "armv6-m"; clock-mhz = <16>; };
+        };
+    };
+
+    /* USART2 on APB1, the one wired to the debug probe's virtual COM
+     * port on every Nucleo-64. Pins and the console role are the
+     * board's. The register block is the modern STM32 USART, which
+     * thyra_drivers::stm32_usart already drives. */
+    serial@40004400 {
+        label = "USART2";
+        compatible = "st,stm32-usart";
+        reg = <0x40004400 0x400>;
+        interrupts = <28>;
+        clock-frequency = <16000000>; /* APB1 = the core clock here */
+        reg-shift = <0>;
+    };
+
+    /* USART1 on APB2, brought out on the Arduino header. */
+    serial@40013800 {
+        label = "USART1";
+        compatible = "st,stm32-usart";
+        reg = <0x40013800 0x400>;
+        interrupts = <27>;
+        clock-frequency = <16000000>;
+        reg-shift = <0>;
+    };
+
+    /* SPI1 on APB2: the bus a radio daughter board sits on. */
+    spi@40013000 {
+        label = "SPI1";
+        compatible = "thyra,mmio";
+        reg = <0x40013000 0x400>;
+        interrupts = <25>;
+        clock-frequency = <16000000>;
+    };
+
+    memory-map {
+        m-flash { label = "FLASH"; kind = "flash"; reg = <0x08000000 0x10000>; };
+        m-sram  { label = "SRAM";  kind = "sram";  reg = <0x20000000 0x2000>; };
+        /* The part also carries 2 KiB of byte-writable EEPROM at
+         * 0x08080000, which is not declared here: the tree has no kind
+         * for it, and calling it flash would make `lsmem` say something
+         * false about how it is written. It goes in when it has a
+         * driver and a kind of its own. */
+    };
+};

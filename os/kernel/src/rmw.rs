@@ -26,14 +26,14 @@
 //! single-core, which every ARMv6-M part is: the architecture has no
 //! multiprocessing extensions at all.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
 /// Interrupts masked for the duration of `f`.
 ///
 /// The `cfg` is on the operations rather than here: a target with real
 /// instructions never reaches this function, and one without it has
 /// PRIMASK.
-#[cfg(not(target_has_atomic = "32"))]
+#[cfg(not(target_has_atomic = "8"))]
 #[inline(always)]
 fn locked<R>(f: impl FnOnce() -> R) -> R {
     let primask: u32;
@@ -57,15 +57,15 @@ fn locked<R>(f: impl FnOnce() -> R) -> R {
 /// the real implementation and irrelevant to the other, where the
 /// masking is the ordering.
 macro_rules! rmw {
-    ($(#[$doc:meta])* $name:ident, $ty:ty, $atomic:ty, $method:ident, |$old:ident, $arg:ident| $body:expr) => {
+    ($(#[$doc:meta])* $name:ident, $ty:ty, $atomic:ty, $width:literal, $method:ident, |$old:ident, $arg:ident| $body:expr) => {
         $(#[$doc])*
         #[inline(always)]
         pub fn $name(a: &$atomic, $arg: $ty, order: Ordering) -> $ty {
-            #[cfg(target_has_atomic = "32")]
+            #[cfg(target_has_atomic = $width)]
             {
                 a.$method($arg, order)
             }
-            #[cfg(not(target_has_atomic = "32"))]
+            #[cfg(not(target_has_atomic = $width))]
             {
                 let _ = order;
                 locked(|| {
@@ -80,35 +80,43 @@ macro_rules! rmw {
 
 rmw!(
     /// `a |= v`, returning the previous value.
-    or_usize, usize, AtomicUsize, fetch_or, |old, v| old | v
+    or_usize, usize, AtomicUsize, "ptr", fetch_or, |old, v| old | v
 );
 rmw!(
     /// `a &= v`, returning the previous value.
-    and_usize, usize, AtomicUsize, fetch_and, |old, v| old & v
+    and_usize, usize, AtomicUsize, "ptr", fetch_and, |old, v| old & v
 );
 rmw!(
     /// `a += v` (wrapping), returning the previous value.
-    add_usize, usize, AtomicUsize, fetch_add, |old, v| old.wrapping_add(v)
+    add_usize, usize, AtomicUsize, "ptr", fetch_add, |old, v| old.wrapping_add(v)
 );
 rmw!(
     /// `a -= v` (wrapping), returning the previous value.
-    sub_usize, usize, AtomicUsize, fetch_sub, |old, v| old.wrapping_sub(v)
+    sub_usize, usize, AtomicUsize, "ptr", fetch_sub, |old, v| old.wrapping_sub(v)
 );
 rmw!(
     /// `a += v` (wrapping), returning the previous value.
-    add_u32, u32, AtomicU32, fetch_add, |old, v| old.wrapping_add(v)
+    add_u32, u32, AtomicU32, "32", fetch_add, |old, v| old.wrapping_add(v)
 );
 rmw!(
     /// `a &= v`, returning the previous value.
-    and_u32, u32, AtomicU32, fetch_and, |old, v| old & v
+    and_u32, u32, AtomicU32, "32", fetch_and, |old, v| old & v
 );
 rmw!(
     /// Write `v`, returning the previous value.
-    swap_bool, bool, AtomicBool, swap, |old, v| { let _ = old; v }
+    swap_bool, bool, AtomicBool, "8", swap, |old, v| { let _ = old; v }
 );
 rmw!(
     /// Write `v`, returning the previous value.
-    swap_usize, usize, AtomicUsize, swap, |old, v| { let _ = old; v }
+    swap_usize, usize, AtomicUsize, "ptr", swap, |old, v| { let _ = old; v }
+);
+rmw!(
+    /// Write `v`, returning the previous value.
+    swap_u32, u32, AtomicU32, "32", swap, |old, v| { let _ = old; v }
+);
+rmw!(
+    /// `a += v` (wrapping), returning the previous value.
+    add_u8, u8, AtomicU8, "8", fetch_add, |old, v| old.wrapping_add(v)
 );
 
 /// Store `new` if the value is `current`; returns the value found,
@@ -154,11 +162,11 @@ pub fn compare_exchange_weak_usize(
     success: Ordering,
     failure: Ordering,
 ) -> Result<usize, usize> {
-    #[cfg(target_has_atomic = "32")]
+    #[cfg(target_has_atomic = "ptr")]
     {
         a.compare_exchange_weak(current, new, success, failure)
     }
-    #[cfg(not(target_has_atomic = "32"))]
+    #[cfg(not(target_has_atomic = "ptr"))]
     {
         let (_, _) = (success, failure);
         locked(|| {

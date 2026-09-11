@@ -14,6 +14,7 @@ const BOARDS: &[&str] = &[
     "pico-pi-imx7",
     "xpressreal-t3",
     "thingy53",
+    "steval-fki433v2",
 ];
 
 fn main() {

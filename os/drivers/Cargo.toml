@@ -10,3 +10,8 @@ thyra-hal = { path = "../hal" }
 thyra-kernel = { path = "../kernel" }
 thyra-net = { path = "../net" }
 thyra-wpa = { path = "../wpa" }
+
+[features]
+# The PowerQUAD coprocessor path, for the NXP parts that have it.
+# Off by default: its instructions do not assemble on ARMv6-M.
+powerquad = []

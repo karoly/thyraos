@@ -102,7 +102,16 @@ fn service_main(_: usize) {
 }
 
 // Every kernel image runs its own timer service (AMP peers included).
+//
+// The stack is the callbacks', not the service's: its own loop is
+// shallow, and what runs on it is whatever a timer was armed with. The
+// `tiny` figure is therefore a real constraint on such a board rather
+// than a saving, and it is the first thing to raise if a callback
+// there overflows.
+#[cfg(not(feature = "tiny"))]
 static SERVICE: Task<4096> = Task::new();
+#[cfg(feature = "tiny")]
+static SERVICE: Task<1024> = Task::new();
 
 fn spawn_hook(_core: CoreId, _cluster: ClusterId) {
     SERVICE

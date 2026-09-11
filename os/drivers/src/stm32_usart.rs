@@ -52,11 +52,29 @@ impl Stm32Usart {
 
     /// 8N1 at `kernel_clock_hz / baud`, FIFO enabled.
     pub fn init(&self, kernel_clock_hz: u32, baud: u32) {
+        self.init_with_fifo(kernel_clock_hz, baud, true)
+    }
+
+    /// As [`Stm32Usart::init`], for the members of this family that
+    /// have no FIFO.
+    ///
+    /// The register map is otherwise identical across the family, which
+    /// is why one driver serves an H7 and an L0. CR1 bit 29 is the
+    /// exception: FIFOEN on the parts that have a FIFO, reserved on the
+    /// ones that do not. Writing a reserved bit is the kind of thing
+    /// that works until a later part gives it a meaning, so the caller
+    /// says which part it has.
+    pub fn init_without_fifo(&self, kernel_clock_hz: u32, baud: u32) {
+        self.init_with_fifo(kernel_clock_hz, baud, false)
+    }
+
+    fn init_with_fifo(&self, kernel_clock_hz: u32, baud: u32, fifo: bool) {
+        let fifo = if fifo { CR1_FIFOEN } else { 0 };
         unsafe {
             ptr::write_volatile(self.reg(BRR), (kernel_clock_hz + baud / 2) / baud);
             // FIFOEN may only change while UE is clear, hence two writes.
-            ptr::write_volatile(self.reg(CR1), CR1_FIFOEN | CR1_TE | CR1_RE);
-            ptr::write_volatile(self.reg(CR1), CR1_FIFOEN | CR1_TE | CR1_RE | CR1_UE);
+            ptr::write_volatile(self.reg(CR1), fifo | CR1_TE | CR1_RE);
+            ptr::write_volatile(self.reg(CR1), fifo | CR1_TE | CR1_RE | CR1_UE);
         }
     }
 

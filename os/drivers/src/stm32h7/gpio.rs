@@ -210,7 +210,7 @@ impl thyra_hal::WaitEdge for Input {
     fn wait_edge(&self, rising: bool) {
         // Armed on first use for the edge asked for; a button only
         // ever asks for its press edge, so one arming serves for good.
-        if !self.exti_armed.swap(true, Ordering::AcqRel) {
+        if !thyra_kernel::rmw::swap_bool(&self.exti_armed, true, Ordering::AcqRel) {
             let edge = if rising { exti::Edge::Rising } else { exti::Edge::Falling };
             exti::attach_semaphore(&self.pin, edge);
         }

@@ -78,7 +78,7 @@ fn fired(channel: usize) {
     let bit = 1 << channel;
     set(RISE, bit);
     set(FALL, bit);
-    EDGES[channel].fetch_add(1, Ordering::Relaxed);
+    thyra_kernel::rmw::add_u32(&EDGES[channel], 1, Ordering::Relaxed);
     SEMS[channel].release();
 }
 
@@ -86,7 +86,7 @@ fn fired(channel: usize) {
 /// taken. Channels are never returned: a pin that waits on an edge
 /// keeps its channel for the life of the image.
 pub fn claim() -> Option<usize> {
-    let c = NEXT_FREE.fetch_add(1, Ordering::Relaxed) as usize;
+    let c = thyra_kernel::rmw::add_u8(&NEXT_FREE, 1, Ordering::Relaxed) as usize;
     (c < CHANNELS).then_some(c)
 }
 
