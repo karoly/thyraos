@@ -73,6 +73,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "led-app"
+version = "0.1.0"
+dependencies = [
+ "thyra-api",
+]
+
+[[package]]
 name = "lpc55s69-core0"
 version = "0.1.0"
 dependencies = [

@@ -26,6 +26,7 @@ members = [
     "projects/examples/thyraos",
     "projects/examples/boards/pico",
     "apps/echo",
+    "apps/led",
     "apps/hello",
     "apps/shell",
     "apps/top",

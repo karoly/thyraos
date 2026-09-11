@@ -1,0 +1,16 @@
+[package]
+name = "led-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# `led`, as a program. The board's LEDs are registered devices on every
+# image, and this drives them through the ABI like any other program.
+# Links thyra-api and nothing else.
+[dependencies]
+thyra-api = { path = "../../os/api" }
+
+[[bin]]
+name = "led-app"
+path = "src/main.rs"

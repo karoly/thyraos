@@ -106,7 +106,8 @@ flash manages. The board receives with `recv`, which reports the length
 and an FNV-1a of what it wrote, the same number `fsum` prints. A board
 with no storage carries its programs in its romdisk instead, and needs
 nothing sent to it. `top` is such a program: a full-screen monitor showing every
-core with cluster, load, and thread table.
+core with cluster, load, and thread table. So is `led`, which lists the board's
+lights and turns one on or off by number or by the name printed next to it.
 
 ## Multi-core commands (AMP boards)
 

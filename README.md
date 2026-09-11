@@ -127,7 +127,8 @@ is the cross-board examples, benches and validation suite;
 `projects/examples/boards/` is one showcase app per board, each
 exercising that board's full feature set; a custom solution is a
 sibling project under `projects/`.
-`apps/` holds the loadable applications: the `hello` and `top` demos and
+`apps/` holds the loadable applications: the `hello` and `top` demos,
+the `echo` and `led` commands, and
 `shell`, the shell as an application over the ABI. `bsp/<board>/` is a
 `board.dts` plus one
 image crate per core, with `bsp/current` compiling whichever board is

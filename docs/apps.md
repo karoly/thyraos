@@ -3,9 +3,11 @@
 How to write a program that is NOT linked into any kernel image: it
 lives as a file, gets loaded at whatever address the kernel picks at
 runtime (on MMU-less parts included), and talks to the kernel only
-through a versioned function table. `apps/hello` (a background
-LED daemon) and `apps/top` (the full-screen process monitor)
-are the two references; everything below is how they work.
+through a versioned function table. Four ship: `apps/hello` (a
+background LED daemon), `apps/top` (the full-screen process monitor),
+`apps/echo` (the smallest thing that reads its arguments) and
+`apps/led` (which asks the device registry what lights the board has and
+drives them). Everything below is how they work.
 
 ## The model
 

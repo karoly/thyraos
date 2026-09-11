@@ -198,7 +198,7 @@ the same word does a different thing on a different board.
 | `df` | the platform crate | Prints the size, the used space and the free space of every mounted volume. |
 | `dmatest` | `--example shell` with `stm32h7-bench` | Copies 64 KiB with the direct memory access controller and verifies the result. |
 | `dt` | the platform crate | Lists or prints the hardware description that the firmware passed, which is what the board says exists as opposed to what came up. |
-| `echo` | any shell | Prints its arguments. |
+| `echo` | any shell | Prints its arguments. A program in `/bin`, and still a linked command in the examples shell. |
 | `eth` | `--example shell` with a bench that has Ethernet | Reads the Ethernet physical layer chip over its management interface, and reports its identity, its link state and the negotiated mode. |
 | `exit` | any shell | Closes the shell session. The next byte on the console opens a new one. |
 | `flashid` | Thingy:53, and `--example shell` on the DISCO | Reads the identity of the on board flash memory and prints the manufacturer and device it names. On the XMC4700 this is `cat /dev/flash0`. |
@@ -211,7 +211,7 @@ the same word does a different thing on a different board.
 | `i2cscan` | `--example shell` with `stm32h7-bench` | Scans the two wire bus and prints the addresses that answer. |
 | `kill` | any shell | Terminates a thread by the number `ps` gives it. With a leading core name it reaches a thread on a peer core. The idle thread is protected. |
 | `lcd` | `--example shell` with `stm32h7-bench` | Paints colour bars through the graphics accelerator and checks the scan out. |
-| `led` | a bench board with `board-devices` | Turns a light on or off, or toggles it, by number or by name. |
+| `led` | any board with lights | Turns a light on or off, by number or by the name printed on the board next to it. With no argument it lists what this board has. It is a program in `/bin`, which is why it is there on a default image: it asks the device registry what lights exist rather than being told at build time. A bench board with `board-devices` also carries a linked command of the same name, which shadows the program and can additionally toggle. |
 | `ls` | the platform crate | Lists a directory of the namespace, which covers the devices, the hardware description, the mounted volumes and the files in them. |
 | `lscore` | any shell | Prints the cores of the part with the architecture, the declared clock and the **measured** clock of each. A core this kernel schedules on is measured by a thread pinned to it; a core running its own kernel is asked over shared memory. |
 | `lsmem` | any shell | Prints the memory map with the kind, the size and the documented speed of each region. |

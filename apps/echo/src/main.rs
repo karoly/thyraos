@@ -16,6 +16,10 @@ use thyra_api::{Api, ThyraApi};
 /// output would rather have.
 const MAX: usize = 64;
 
+// The loader passes a table it owns and keeps alive for the
+// program's life; that is the entry point's contract, and the
+// pointer is checked below before anything is read through it.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 #[no_mangle]
 pub extern "C" fn app_main(raw: *const ThyraApi) -> i32 {
     // SAFETY: the loader passes the kernel's live table.

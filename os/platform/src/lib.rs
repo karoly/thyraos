@@ -723,14 +723,6 @@ fn list_programs(emit: &mut dyn FnMut(&str, &str)) {
     let _ = readable;
 }
 
-/// Whether `path` names a readable file on a mounted volume.
-///
-/// The read stops at the first chunk: this asks whether a program is
-/// there, not what is in it.
-fn is_file(path: &str) -> bool {
-    matches!(with_volume(path, |vol, inner| vol.read_with(inner, |_| false)), Ok(Ok(_)))
-}
-
 fn exec_fallback(line: &str) -> bool {
     let line = line.trim();
     let (word, background) = match line.strip_suffix('&') {

@@ -167,7 +167,7 @@ fn scan(spans: &[Option<Span>; MAX_APPS], needed: usize, align: usize) -> (Optio
     let mut cursor = 0usize;
     let mut fit = None;
     let mut max_gap = 0usize;
-    let mut consider = |from: usize, to: usize, fit: &mut Option<usize>, max_gap: &mut usize| {
+    let consider = |from: usize, to: usize, fit: &mut Option<usize>, max_gap: &mut usize| {
         let start = (from + align - 1) & !(align - 1);
         if to > start {
             let free = to - start;

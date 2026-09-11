@@ -5,8 +5,19 @@ system lives on. Settled through five rounds of adversarial review; every fact
 below was read from the tree and carries its citation, in the spirit of
 [writing-style.md](writing-style.md).
 
-Nothing here is built yet. The phases are independently useful, so one that
-stalls leaves the tree working.
+The phases are independently useful, so one that stalls leaves the tree working.
+
+**Status, 11 September 2026.** Phase 1 is built and running on the FRDM-MCXN947.
+Phase 2 is built as far as the fifth step: arguments and an exit status
+(`API_VERSION` 7), a search path, host-driven provisioning, `help` and
+completion over `/bin`, and `echo` and `led` as programs. Phases 3 and 4 are
+untouched.
+
+Two decisions were overtaken while it was being built, and are marked where they
+appear rather than quietly rewritten: `/rom` was deleted instead of kept as a
+reserved name, and `install` on the board gave way to a push from the host.
+Where the text below and the tree disagree, the tree is right; the section
+headed "the builtins are deleted, per image" is the one that aged worst.
 
 ## The governing principle
 
@@ -55,6 +66,13 @@ An overlay. `/dev`, `/sys`, `/mnt` and `/rom` are reserved names layered over
 the root volume; `mkdir /dev` is refused, so shadowing cannot happen. `ls /`
 prints the four reserved names first, with `-` in the size and time columns,
 then the volume's own entries.
+
+**Overtaken: there are three.** `/rom` was a read-only place for programs that
+existed because nothing could write to the root. Once the root was real and a
+host could push into `/bin`, it was a second copy of the same files with a
+different path, so it was deleted rather than reserved. A board with no storage
+carries a romdisk mounted as the root instead, which puts its programs in `/bin`
+like everyone else's.
 
 Root takes the reserved table name `"root"`, mapping to `/`. That keeps
 `Entry`'s 12-byte name (`os/platform/src/mounts.rs:190`) and keeps `split`'s
@@ -153,7 +171,7 @@ writing rather than by drift.
 
 ### What moves, and what cannot
 
-**`echo`, `uptime`, and a purpose-built `/bin/fail`.** That is the whole set.
+**`echo`, `led`, and `uptime`.** That is the whole set.
 
 The ABI reaches the root volume only. Every hook in `os/platform/src/fsabi.rs`
 routes through `Mounts::with`, which returns `"not under /mnt"` for anything
@@ -181,9 +199,16 @@ else (`mounts.rs:319-336`), and that stays true for `/dev` and `/sys`. So:
   copy-verification tool across three boards and five documents, which makes it
   the worst candidate for a divergent second copy.
 
-`/bin/fail` exists because nothing else in the set can fail, and something has
-to prove a non-zero exit reaches the shell. Three lines, no linked twin to
-shadow it, and it cannot rot into a second real tool.
+**`led` replaced the planned `/bin/fail`.** `fail` was to exist only because
+nothing else in the set could fail, and a non-zero exit had to be proved
+somewhere. Both halves of that reasoning expired: the exit path was proved on
+the board during the ABI work, by `top` returning 7, and `led` fails on its own
+whenever it is given a light the board does not have. `led` also closes a real
+gap rather than standing in for one. Every image registers its LEDs as devices,
+but the command that drove them lives in a bench crate that a default image does
+not build, so a default image could list `led0` and offer no way to turn it on.
+As a program it reads the registry instead of a board constant, so it works on
+any board without being told which.
 
 Reversing dispatch so `/bin` shadows the registry was rejected: a file on a
 mounted volume silently replacing `mkfs` or `reboot` is a problem nothing here
@@ -259,7 +284,7 @@ be reliable.
 6. xtask builds many. `build_tapp(p, release, package, stem)` is already
    generic; the per-app `THYRA_TAPP` env vars and their `include_bytes!`
    (`lib.rs:552-553`) are not.
-7. `uptime`, then `/bin/fail`.
+7. `led`, then `uptime`.
 
 ### The arena, and why `/bin` commands do not compose
 
