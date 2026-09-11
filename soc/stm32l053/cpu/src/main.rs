@@ -233,8 +233,12 @@ const HL_TX_HZ: u32 = 433_920_000;
 /// is one alpha and the whole frame is a bit pattern.
 const HL_BPS: u32 = 2_500;
 
-/// Transmit power. ST's own exported configurations use this level, and
-/// the car is a metre away when it learns.
+/// Transmit power level, which `PA_MAXDBM` overrides upward anyway.
+///
+/// Kept low would be right for a bench, and wrong here: a learning
+/// receiver has to be convinced, the carrier is only on while a button
+/// is held, and the duty cycle that follows is far inside what the
+/// 433 MHz ISM band allows.
 const HL_TX_LEVEL: u8 = 0x1D;
 
 /// The code this remote sends: twelve PT2262 positions, most

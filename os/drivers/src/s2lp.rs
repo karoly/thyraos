@@ -388,9 +388,15 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
     pub fn set_tx_power(&mut self, level: u8) {
         self.write(REG_PA_POWER8, &[level & 0x7F]);
         self.write(REG_PA_POWER7, &[level & 0x7F]);
-        // Ramping off, level index 7. A ramp is what makes amplitude
-        // modulation ASK rather than OOK.
-        self.write(REG_PA_POWER0, &[0x07]);
+        // PA_MAXDBM set, ramping clear, level index 7.
+        //
+        // Ramping is what makes amplitude modulation ASK rather than
+        // OOK: section 5.6.1 says OOK switches abruptly between no
+        // power and maximum, and that this is what PA_RAMP_EN = 0
+        // means. PA_MAXDBM asks the PA for its maximum, which is the
+        // part's own reset state and what a remote wants: this runs
+        // only while a button is held.
+        self.write(REG_PA_POWER0, &[0x47]);
     }
 
     /// Push bytes into a FIFO. The address does not auto-increment,
