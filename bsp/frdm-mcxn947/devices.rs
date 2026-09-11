@@ -227,6 +227,29 @@ static QSPI_DEVICE: dev::Device = dev::Device {
 
 static mut QSPI_BUF: [u8; 256] = [0; 256];
 
+/// The read path's speed, measured on the part rather than reasoned
+/// about. Single-lane against quad is the useful comparison: if the
+/// two come back at the same rate, the bus is not the constraint and
+/// the driver is, which is exactly what this found.
+thyra_cmd::command!("rdbench", "rdbench: time single-lane against quad flash reads", |_| {
+    let _ = qspi_up();
+    // SAFETY: the shell thread is the only user of this buffer.
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(QSPI_BUF) };
+    for (name, quad) in [("single (1 lane)", false), ("quad (4 lanes)", true)] {
+        let t0 = ctimer::micros();
+        let mut n = 0u32;
+        for i in 0..8 {
+            let addr = i * 4096;
+            let r = if quad { flexspi::read_quad(addr, buf) } else { flexspi::read_single(addr, buf) };
+            if r.is_ok() {
+                n += buf.len() as u32;
+            }
+        }
+        let us = ctimer::micros().wrapping_sub(t0);
+        kprintln!("  {name}: {n} bytes in {us} us = {} KB/s", (n as u64 * 1_000_000 / us.max(1) as u64) / 1024);
+    }
+});
+
 thyra_cmd::command!("qspitest", "qspitest: erase, program and read back the flash's last sector", |_| {
     // This erases and reprograms the flash's last sector, which a
     // filesystem on this part owns like any other: littlefs is
