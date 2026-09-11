@@ -18,6 +18,12 @@
 // level's CSRs. The K210 has no supervisor mode, so it assembles the
 // m-variant; every other RISC-V target here runs under SBI in S-mode.
 
+// Under fat LTO the integrated assembler drops the target's F/D features
+// for module asm, rejecting the fsd/fld below; re-enable them explicitly,
+// as switch.s does for the same reason. Without this the release profile
+// (lto = true) will not build for this target at all, while debug does.
+.option arch, +f, +d
+
     .section .text
 .balign 4
 .global _trap_vector

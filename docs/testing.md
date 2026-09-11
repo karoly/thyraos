@@ -126,6 +126,14 @@ not on the bench now and a figure nobody can reproduce today is still the
 last thing known about them. New numbers go to `benchmarks.md`, which is
 in nanoseconds; this one is in microseconds.
 
+Both profiles are worth measuring and the report keeps them apart. The
+suite runs debug by default, which is what makes the bounds comparable
+run to run, but debug is not what a product ships: on the FRDM-MCXN947 a
+release build switches threads in 1,040 cycles against 5,688, and
+dispatches an interrupt in 96 against 959. Measure a board with
+`cargo xtask test <board>` and again with `--release`; the two land in
+separate records and separate columns.
+
 The validation suite (`cargo xtask test all`, tests 100 to 110) measures
 these with cycle counters (DWT on Cortex-M, the PMU on Cortex-A,
 `rdcycle` on RISC-V, calibrated against the kernel tick) on every run.

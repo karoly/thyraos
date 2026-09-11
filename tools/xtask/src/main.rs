@@ -1419,7 +1419,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             build(p, release, &example, false);
             flash_disco(p, release);
             // The DISCO's onboard ST-LINK VCP drops bytes; merge runs.
-            serial_suite(p, p.console_baud, 8)
+            serial_suite(p, p.console_baud, 8, release)
         }
         Run::Probe { chip, jlink_device, load_addr, .. } => {
             build(p, release, &example, false);
@@ -1433,7 +1433,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
             std::thread::sleep(std::time::Duration::from_secs(12));
             // Merge rounds generously: even "clean" debug probes have
             // turned lossy after a replug (seen on the XMC's J-Link).
-            serial_suite(p, p.console_baud, 8)
+            serial_suite(p, p.console_baud, 8, release)
         }
         Run::UBoot { load_addr, .. } => {
             let Some(tty) = console_port() else {
@@ -1463,7 +1463,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
                 return format!("SKIP (U-Boot load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(4));
-            serial_suite(p, p.console_baud, 3)
+            serial_suite(p, p.console_baud, 3, release)
         }
         Run::Kflash => {
             if maix_ports().is_none() {
@@ -1474,7 +1474,7 @@ fn test_platform(p: &Platform, release: bool) -> String {
                 return format!("SKIP (kflash load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
-            serial_suite(p, p.console_baud, 3)
+            serial_suite(p, p.console_baud, 3, release)
         }
     }
 }
@@ -1519,13 +1519,13 @@ fn qemu_suite(p: &Platform, qemu: &str, args: &[&str], raw: bool, release: bool)
     let _ = child.kill();
     let _ = child.wait();
     let verdict = parse_suite(&text).unwrap_or_else(|| "FAIL (no suite verdict before timeout)".into());
-    record_bench(p, &text, &verdict);
+    record_bench(p, &text, &verdict, release);
     verdict
 }
 
 /// Drive `suite` over a serial console, merging several runs because
 /// some debug probes (the DISCO's ST-LINK V3E) drop bytes.
-fn serial_suite(p: &Platform, baud: u32, rounds: u32) -> String {
+fn serial_suite(p: &Platform, baud: u32, rounds: u32, release: bool) -> String {
     use std::io::{Read, Write};
     let Some(tty) = probe_console(p, baud) else {
         return "SKIP (no answering console found)".into();
@@ -1576,7 +1576,7 @@ fn serial_suite(p: &Platform, baud: u32, rounds: u32) -> String {
         }
         merged.push_str(&boot);
         if let Some(v) = parse_suite(&merged) {
-            record_bench(p, &merged, &v);
+            record_bench(p, &merged, &v, release);
             // A pass is not the whole story: the board should still
             // have a usable shell once its boot run is done. Ask, and
             // say so either way. The Duo S passes and then stops
@@ -1617,7 +1617,7 @@ fn serial_suite(p: &Platform, baud: u32, rounds: u32) -> String {
         }
         merged.push_str(&text);
         if let Some(v) = parse_suite(&merged) {
-            record_bench(p, &merged, &v);
+            record_bench(p, &merged, &v, release);
             return v;
         }
         println!("+ round {} inconclusive (lossy console), retrying", round + 1);
@@ -1918,6 +1918,15 @@ fn parse_suite(text: &str) -> Option<String> {
 /// Where a board's last measured figures are kept.
 const BENCH_DIR: &str = "docs/bench";
 
+/// The cargo profile a run measured, as a record spells it.
+fn profile_name(release: bool) -> &'static str {
+    if release {
+        "release"
+    } else {
+        "debug"
+    }
+}
+
 /// One short command, run for its output, empty when it fails.
 fn out_of(cmd: &str, args: &[&str]) -> String {
     Command::new(cmd)
@@ -1940,7 +1949,7 @@ fn out_of(cmd: &str, args: &[&str]) -> String {
 /// A run whose numbers did not survive the console leaves the previous
 /// record alone. A lossy transcript is not evidence that a board got
 /// slower, and half a record is worse than an old one.
-fn record_bench(p: &Platform, text: &str, verdict: &str) {
+fn record_bench(p: &Platform, text: &str, verdict: &str, release: bool) {
     let found: Vec<_> = thyra_suite_report::measurements(text).collect();
     if found.is_empty() {
         return;
@@ -1957,6 +1966,10 @@ fn record_bench(p: &Platform, text: &str, verdict: &str) {
         "kind {}\n",
         if matches!(p.run, Run::Qemu { .. }) { "emulated" } else { "silicon" }
     ));
+    // Which build was measured. A debug image is several times slower
+    // than a release one on the same part, so a table that mixed them
+    // silently would read as a hardware difference.
+    out.push_str(&format!("profile {}\n", profile_name(release)));
     out.push_str(&format!("date {}\n", out_of("date", &["+%Y-%m-%d"])));
     out.push_str(&format!("commit {}\n", out_of("git", &["rev-parse", "--short", "HEAD"])));
     out.push_str(&format!("suite {verdict}\n"));
@@ -1964,7 +1977,9 @@ fn record_bench(p: &Platform, text: &str, verdict: &str) {
         out.push_str(&format!("{m}\n"));
     }
     let _ = std::fs::create_dir_all(BENCH_DIR);
-    let path = format!("{BENCH_DIR}/{}.txt", p.board);
+    // One record per board and profile, so measuring a release build
+    // adds a column instead of overwriting the debug figures.
+    let path = format!("{BENCH_DIR}/{}-{}.txt", p.board, profile_name(release));
     match std::fs::write(&path, out) {
         Ok(()) => println!("+ {path} ({} measurements)", found.len()),
         Err(e) => eprintln!("! could not write {path}: {e}"),
@@ -2095,6 +2110,8 @@ struct Record {
     arch: String,
     /// "silicon" or "emulated": whether these figures came off a part.
     kind: String,
+    /// "debug" or "release": which build was measured.
+    profile: String,
     date: String,
     commit: String,
     suite: String,
@@ -2129,6 +2146,7 @@ fn read_records() -> Vec<Record> {
             board: field("board"),
             arch: field("arch"),
             kind: field("kind"),
+            profile: field("profile"),
             date: field("date"),
             commit: field("commit"),
             suite: field("suite"),
@@ -2138,7 +2156,10 @@ fn read_records() -> Vec<Record> {
     // Silicon first, then emulators: the figures that mean something
     // about this OS come before the ones that mean something about a
     // laptop.
-    out.sort_by(|a, b| (a.kind != "silicon", &a.board).cmp(&(b.kind != "silicon", &b.board)));
+    out.sort_by(|a, b| {
+        (a.kind != "silicon", &a.board, a.profile != "release")
+            .cmp(&(b.kind != "silicon", &b.board, b.profile != "release"))
+    });
     out
 }
 
@@ -2191,11 +2212,11 @@ fn write_report() {
          part's. Marked with an asterisk, and never to be compared against silicon.\n\n",
     );
 
-    md.push_str("| board | arch | kind | suite | measured | commit |\n| --- | --- | --- | --- | --- | --- |\n");
+    md.push_str("| board | arch | kind | profile | suite | measured | commit |\n| --- | --- | --- | --- | --- | --- | --- |\n");
     for r in &records {
         md.push_str(&format!(
-            "| `{}` | {} | {} | {} | {} | `{}` |\n",
-            r.board, r.arch, r.kind, r.suite, r.date, r.commit
+            "| `{}` | {} | {} | {} | {} | {} | `{}` |\n",
+            r.board, r.arch, r.kind, r.profile, r.suite, r.date, r.commit
         ));
     }
     md.push('\n');
@@ -2214,7 +2235,8 @@ fn write_report() {
         md.push_str("| metric |");
         for r in &records {
             let mark = if r.kind == "silicon" { "" } else { "*" };
-            md.push_str(&format!(" {}{mark} |", r.arch));
+            let profile = if r.profile == "release" { " rel" } else { " dbg" };
+            md.push_str(&format!(" {}{profile}{mark} |", r.arch));
         }
         md.push_str("\n| --- |");
         for _ in &records {
