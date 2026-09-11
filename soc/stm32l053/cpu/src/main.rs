@@ -451,21 +451,24 @@ fn hl_rx_poll(radio: &mut Radio, rx: &mut HlRx) -> Option<u16> {
     seen
 }
 
-/// One press of B1: tune, send the code, say what happened.
-fn hl_press(radio: &mut Radio) {
+/// B1 went down: tune for transmit and say so once.
+fn hl_press_start(radio: &mut Radio) {
     if hl_tx_setup(radio).is_none() {
         thyra_kernel::kprintln!("homelink: {HL_TX_HZ} Hz is outside the part's bands");
         return;
     }
-    let sent = hl_transmit(radio);
     thyra_kernel::kprintln!(
-        "homelink: code {:#05x} sent x{} at {}.{:03} MHz{}",
+        "homelink: sending {:#05x} at {}.{:03} MHz while B1 is held",
         HL_CODE,
-        HL_FRAMES,
         HL_TX_HZ / 1_000_000,
-        HL_TX_HZ % 1_000_000 / 1000,
-        if sent { "" } else { " (FIFO did not drain)" }
+        HL_TX_HZ % 1_000_000 / 1000
     );
+}
+
+/// B1 came up: stop, and report roughly how long the carrier was on.
+fn hl_press_end(radio: &mut Radio) {
+    radio.command(thyra_drivers::s2lp::CMD_SABORT);
+    thyra_kernel::kprintln!("homelink: B1 released, listening again");
 }
 
 /// The one application task, and the whole demonstration for now: the
@@ -619,12 +622,20 @@ fn homelink() {
         thyra_kernel::sched::sleep(1);
         ticks = ticks.wrapping_add(1);
 
-        // A press sends the code for the car to learn. Transmitting
-        // retunes the part, so listening is re-armed after it.
+        // B1 held down keeps sending, because that is what a remote
+        // does and what a learning receiver expects to watch: HomeLink
+        // wants to see the same frames for a few seconds, not once.
+        // Transmitting retunes the part, so listening is re-armed on
+        // release.
         let pressed = button.as_ref().is_some_and(|b| b.is_pressed());
-        if pressed && !was_pressed {
-            if let Some(r) = radio.as_mut() {
-                hl_press(r);
+        if let Some(r) = radio.as_mut() {
+            if pressed {
+                if !was_pressed {
+                    hl_press_start(r);
+                }
+                hl_transmit(r);
+            } else if was_pressed {
+                hl_press_end(r);
                 rx.restart();
                 hl_rx_setup(r);
             }

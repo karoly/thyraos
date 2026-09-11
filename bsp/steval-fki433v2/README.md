@@ -220,16 +220,24 @@ so the code on the air is ours to invent. Nothing here has to match any
 existing remote, and the 868 MHz door is not involved in this link at
 all.
 
-- **B1 transmits.** One press sends the code eight times, 410 ms, which
-  is what a learning receiver wants to see before it believes it.
+- **B1 transmits while held.** Each burst is eight frames, 410 ms, and
+  they run back to back until the button comes up -- which is what a
+  real remote does, and what HomeLink's learn mode expects to watch. A
+  single burst is too short to train on.
 - **The board listens** on the same frequency, and lights LD2 for a
   second when it hears its own code.
 
 ```
 homelink: code 0xa6c at 433.920 MHz; B1 sends it, listening for it
-homelink: code 0xa6c sent x8 at 433.920 MHz
+homelink: sending 0xa6c at 433.920 MHz while B1 is held
+homelink: B1 released, listening again
 homelink: heard our code 0xa6c
 ```
+
+To teach the car: put its HomeLink in learn mode, hold the board's
+antenna near the mirror unit, and hold B1 until it acknowledges. To
+change what the board sends, change `HL_CODE` -- the car then has to
+learn it again.
 
 ### The waveform
 
