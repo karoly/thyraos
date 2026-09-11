@@ -43,6 +43,13 @@
      * the chip holds/write-protects itself. */
     spi-flash@48024200 {
         label = "N25Q032A 4 MiB NOR";
+        /* The board's root: the filesystem at `/` lives here. The NOR
+         * rather than the microSD, because the card is removable and a
+         * root that comes and goes is not a root; and rather than the
+         * chip's own flash, which the core executes from. Nothing else
+         * on this part wants the NOR, so the volume takes the whole
+         * chip and needs no reserved sectors. */
+        thyra,root;
         pins = "P4.2.4", "P4.7.1", "P4.6", "P4.3", "P4.5", "P4.4";
         thyra,export = "QSPI";
         thyra,pin-exports = "QSPI_CLK", "QSPI_MOSI", "QSPI_MISO",

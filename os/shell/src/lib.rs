@@ -122,6 +122,16 @@ command!("uptime", "time since boot", |_| {
     kprintln!("up {} s ({} ticks at {} Hz)", t / timer::TICK_HZ as u32, t, timer::TICK_HZ);
 });
 
+/// Why the program search path could not have supplied a word, when
+/// the reason is the path rather than the word: no root mounted, or no
+/// `/bin` on it. Unset, or `None`, means the path is fine and the word
+/// simply is not a command.
+static PATH_STATUS: AtomicHook<fn() -> Option<&'static str>> = AtomicHook::new();
+
+pub fn set_path_status(f: fn() -> Option<&'static str>) {
+    PATH_STATUS.set(f);
+}
+
 /// Registered by whoever owns a cross-core transport: replaces `ps`
 /// output with the every-core view (the bench registers the old
 /// `psall` body here). Unset = local table only.
@@ -545,7 +555,15 @@ fn execute(line: &str) {
             return;
         }
     }
-    kprintln!("unknown command '{word}' (try: help)");
+    // A word is unknown for two different reasons, and the difference
+    // matters on a board that was just flashed: either there is no such
+    // command, or the search path itself is not working yet, in which
+    // case the commands that became programs are all missing at once.
+    // Whoever owns the path says which, since the shell cannot know.
+    match PATH_STATUS.get().and_then(|f| f()) {
+        Some(why) => kprintln!("unknown command '{word}' ({why})"),
+        None => kprintln!("unknown command '{word}' (try: help)"),
+    }
 }
 
 /// How many previous command lines the shell remembers.

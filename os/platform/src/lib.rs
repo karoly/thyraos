@@ -723,6 +723,34 @@ fn list_programs(emit: &mut dyn FnMut(&str, &str)) {
     let _ = readable;
 }
 
+/// Why a bare word could not have come from `/bin`, when the answer is
+/// something other than "there is no such program".
+///
+/// This is the message a freshly flashed board needs. With a root
+/// declared but not yet formatted, `ps`, `kill`, `echo` and `uptime`
+/// are all missing at once, because they are programs now and there is
+/// nowhere for them to be; "unknown command 'ps'" on its own would send
+/// someone looking for the wrong fault.
+///
+/// It costs a directory read, which on a NOR takes a moment. That is
+/// the error path only, and it is paid once per mistyped word.
+#[cfg(feature = "root-mount")]
+fn path_status() -> Option<&'static str> {
+    if board_current::ROOT_NODE.is_none() {
+        return None;
+    }
+    match with_volume(BIN, |vol, inner| vol.list(inner, |_| {})) {
+        Ok(Ok(())) => None,
+        Ok(Err(thyra_fs::FsError::NotFound)) => {
+            Some("no /bin yet: `cargo xtask apps <board>` from the host puts the programs there")
+        }
+        Ok(Err(_)) => Some("/bin will not read; `ls /bin` says why"),
+        // No volume at all: the root was declared and did not mount,
+        // which the boot line above already reported.
+        Err(_) => Some("no root mounted, so no /bin: `mkfs` it, reboot, then `cargo xtask apps`"),
+    }
+}
+
 fn exec_fallback(line: &str) -> bool {
     let line = line.trim();
     let (word, background) = match line.strip_suffix('&') {
@@ -1167,6 +1195,10 @@ fn tabcomp(_: usize) {
     // What `help` lists and what a first-word Tab offers: the search
     // path is this crate's, so the shell asks rather than assuming.
     thyra_shell::set_program_lister(list_programs);
+    // So "unknown command 'ps'" on a board with no root says which of
+    // the two things went wrong.
+    #[cfg(feature = "root-mount")]
+    thyra_shell::set_path_status(path_status);
     // Before the root mount looks for its device: on a board with no
     // storage the romdisk IS that device.
     register_romdisk();

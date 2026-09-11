@@ -21,6 +21,13 @@ use thyra_drivers::xmc4::{ccu4, gpio, scu, usic_uart::UsicUart};
 use thyra_hal::{SerialRx, SerialTx};
 use thyra_kernel::BootInfo;
 
+// Pull thyra-platform (the file and device userland, and the root
+// mount) into this image: its commands and tasks self-register through
+// linker sections, which the linker keeps only if the crate is
+// referenced from here.
+#[used]
+static _PLATFORM_ANCHOR: fn() = thyra_platform::anchor;
+
 const BAUD: u32 = 115_200;
 
 /// Actual CPU/peripheral clock: 144 MHz once the PLL is up, else the

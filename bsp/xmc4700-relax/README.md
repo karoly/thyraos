@@ -112,9 +112,13 @@ changes.
   P4.3, WP# P4.5 and HOLD# P4.4 are GPIOs, the straps idling high).
   Generic `spinor` driver on top (JEDEC command set, 4 KiB subsector
   RMW for the 512-byte block view, erase skipped when bits only
-  clear), registered as `flash0`: the writable volume on this board
-  (`mkfs flash0 yes`, then mount/ls/cat, and loadable apps run
-  straight off it). Verified end to end: JEDEC id 20 BA 16, mkfs,
+  clear), registered as `flash0`: the writable volume on this board,
+  and the board's **root**, mounted at `/` before the first prompt. A
+  board whose NOR has never been formatted says so at boot and comes up
+  anyway; the one-time setup is `mkfs flash0 yes`, a reboot, then
+  `cargo xtask apps xmc` from the host to fill `/bin`. Until that is
+  done the commands that are programs now (`ps`, `stacks`, `kill`,
+  `echo`, `uptime`) are not there, and a mistyped word says why. Verified end to end: JEDEC id 20 BA 16, mkfs,
   FAT16 mount, multi-KB checksums, `/mnt/flash0/hello` executing.
   USIC-as-SPI facts that cost silicon time:
   - **`PCR.MSLSEN` is not optional in SSC master mode**: the internal
