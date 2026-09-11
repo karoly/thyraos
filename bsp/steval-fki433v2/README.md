@@ -62,15 +62,24 @@ deliberately fights the bus. Worth knowing before blaming a driver.
 ## The stack, which is the thing to watch here
 
 **`core::fmt` is deep, and this part has no MPU to catch an overflow.**
-The blink task's high-water mark is 1,308 bytes, which it reports on the
-console once a minute:
+The blink task's high-water mark is 1,716 bytes of 2,304, which it
+reports on the console every sixty-four sweeps:
 
 ```
-up 60 s, blink stack 1308/2048 bytes
+up 41 s, blink stack 1716/2304 bytes
 ```
 
-It was 1,108 before `radio_up()` ran in this task; bringing the radio up
-costs the other 200.
+It was 1,108 with only the blink, 1,308 once `radio_up()` ran in this
+task, and the sweep's own output line is the deepest thing here. Two
+kilobytes left 284 bytes spare at that mark, which is too little on a
+part that cannot fault on an overflow, so the task has 2,304 and the
+extra 256 bytes come out of the boot and interrupt stack. That leaves
+1,076 bytes there, above the kilobyte `link-cpu.ld` asserts for an
+eight-word exception frame.
+
+Note the figures are from the **debug** image, which is the one
+`cargo xtask run l053` builds and by far the deeper of the two: the
+same code marks 536 bytes built `--release`.
 
 That number was learned the hard way during bring-up. At 512 bytes the
 task printed one line, corrupted whatever lay below its stack, and
@@ -124,8 +133,76 @@ shutdown pin are all right together: any one of them wrong reads 0x00 or
 says so, which is the negative control -- and it returns rather than
 hanging, so the driver does not wedge on a silent bus.
 
-The board then runs with the radio awake indefinitely: `up 60 s`,
-`up 120 s`, stack flat at 1,308 bytes.
+The board then runs with the radio awake indefinitely.
+
+## The scanner, which is what one radio can do
+
+With no second board there is nothing to talk to, so the image does the
+one useful thing a lone receiver can: it sweeps the 433 MHz ISM band and
+prints what the air looks like.
+
+```
+scan: base 433.050 MHz, 64 channels of 27465 Hz, filter 26.9 kHz
+scan [::::.:.::.::::::::..::::::.::.:.::::.::.:::...:.:.::.::::::.::.:] peak 433.132 MHz -106 dBm, floor -114 dBm
+```
+
+One character per channel, quietest to loudest over ` .:-=+*#`, with the
+ramp spanning -130 to -60 dBm. A `?` marks a channel that did not reach
+RX or had no sample yet.
+
+How it is tuned, all of it from DS11896:
+
+| | |
+| --- | --- |
+| Base | 433.050 MHz, the bottom of the ISM band, by eq. (7) |
+| Step | `CHSPACE` 18, so 18 x fxo/2^15 = 27465 Hz, by eq. (6) |
+| Span | 64 channels, 433.05 to 434.78 MHz |
+| Filter | `CHFLT` 0x05: Table 44 M=0 E=5, 28.0 kHz scaled by fdig/26 MHz to 26.9 kHz |
+| Dwell | one tick |
+
+The filter is matched to the step deliberately: one much wider than the
+channel spacing smears neighbouring buckets into each other, and the
+picture stops meaning anything.
+
+**The dwell is the scheduler's, not the radio's.** The RSSI filter needs
+`24 * 2^CHFLT_E / fdig`, which is 31 us here; a tick is 10 ms, so the
+wait is three hundred times what the part asks for and the granularity
+is the kernel's. A sweep is 64 ticks plus change, about 656 ms, and the
+LED now marks a sweep rather than a half second, because there is no RAM
+on this part for a second task.
+
+**A floor around -113 dBm is the right answer.** Thermal noise in 26.9
+kHz is about -130 dBm, and this part's noise figure accounts for the
+rest, so the number being where it is means the measurement is real
+rather than a register that happens to be changing. What the ramp shows
+in a quiet room is that floor, with peaks a few dB above it that are
+noise, not signal.
+
+Two things that are not measured here: the reading is uncalibrated, as
+the datasheet says it is without laboratory calibration, so treat the
+numbers as relative; and the board's balun and harmonic filter are tuned
+for the 413-479 MHz band, so a sweep is always the front end's shape as
+much as the air's.
+
+### The crystal, which is not written on anything
+
+The frequency maths needs fxo and nothing states it. UM2149 says the
+boards carry an "8 MHz high frequency crystal", which cannot be right:
+DS11896 takes crystals only in [24-26] MHz and [48-52] MHz. Three things
+agree on **50 MHz**:
+
+- The base configuration UM2149 exports decodes through eq. (7) to
+  exactly 868.000 MHz at 50 MHz, and to nothing round at any other
+  permitted value.
+- That configuration leaves `BS` = 0, which confines it to the
+  826-1055 MHz band and so rules out the 24-26 MHz group outright.
+- `XO_RCO_CONF1` comes out of reset with `PD_CLKDIV` clear, which
+  section 4.7 says is the setting for a 48-52 MHz crystal and the wrong
+  one for a 24-26 MHz part.
+
+A successful PLL lock is **not** evidence here and was not used as any:
+at 48 or 52 MHz the part would lock just as happily and sit 17 MHz off
+where the scanner claims it is.
 
 ## Bring-up, and the traps that cost time
 

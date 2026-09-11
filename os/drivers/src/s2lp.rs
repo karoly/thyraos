@@ -27,10 +27,98 @@ const HEADER_WRITE: u8 = 0x00;
 /// Send a command: a command code follows.
 const HEADER_COMMAND: u8 = 0x80;
 
+/// `SYNT3`: charge pump current, band select, and `SYNT[27:24]`.
+pub const REG_SYNT3: u8 = 0x05;
+/// `CHSPACE`, the channel spacing word.
+pub const REG_CHSPACE: u8 = 0x0C;
+/// `CHNUM`, the channel index multiplied by the spacing.
+pub const REG_CHNUM: u8 = 0x0D;
+/// `CHFLT`, the RX channel filter as mantissa and exponent.
+pub const REG_CHFLT: u8 = 0x13;
+/// `MC_STATE0`, whose bits 7:1 are the state machine's state.
+pub const REG_MC_STATE0: u8 = 0x8E;
+/// `RSSI_LEVEL_RUN`, the continuous output of the RSSI filter.
+pub const REG_RSSI_LEVEL_RUN: u8 = 0xEF;
 /// `DEVICE_INFO1`, holding the part number.
 pub const REG_DEVICE_INFO1: u8 = 0xF0;
 /// `DEVICE_INFO0`, holding the version.
 pub const REG_DEVICE_INFO0: u8 = 0xF1;
+
+/// Start receiving; valid only from READY.
+pub const CMD_RX: u8 = 0x61;
+/// Go to READY; valid from STANDBY, SLEEP or LOCK.
+pub const CMD_READY: u8 = 0x62;
+/// Leave TX or RX for READY; valid only from TX or RX.
+pub const CMD_SABORT: u8 = 0x67;
+
+/// Radio in ready state.
+pub const STATE_READY: u8 = 0x00;
+/// High precision LO signal available.
+pub const STATE_LOCKON: u8 = 0x0C;
+/// Error state, a failure in the LOCK operation.
+pub const STATE_LOCKST: u8 = 0x14;
+/// Radio in receiver mode.
+pub const STATE_RX: u8 = 0x30;
+
+/// The out-of-loop synthesizer divider `B`, eq. (8): which one is legal
+/// follows from the frequency, and picking the wrong one does not
+/// reach the band at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Band {
+    /// 826 to 1055 MHz, `B` = 4, `BS` = 0.
+    High,
+    /// 413 to 527 MHz, `B` = 8, `BS` = 1.
+    Middle,
+}
+
+impl Band {
+    /// The band holding `hz`, or `None` outside both.
+    pub fn of(hz: u32) -> Option<Self> {
+        match hz {
+            413_000_000..=527_000_000 => Some(Self::Middle),
+            826_000_000..=1_055_000_000 => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    const fn b(self) -> u32 {
+        match self {
+            Self::High => 4,
+            Self::Middle => 8,
+        }
+    }
+
+    const fn bs(self) -> u8 {
+        match self {
+            Self::High => 0,
+            Self::Middle => 1,
+        }
+    }
+}
+
+/// The `SYNT` word placing the base frequency at `hz`, by eq. (7)
+/// solved for SYNT:
+///
+/// ```text
+/// SYNT = hz * (B/2) * D * 2^20 / fxo
+/// ```
+///
+/// `D` is 1, the reset state of `REFDIV`. The multiply overflows 32
+/// bits for every frequency this part can reach, so it is done in 64;
+/// it runs once per retune, not once per channel.
+pub fn synt_word(hz: u32, xtal_hz: u32, band: Band) -> u32 {
+    let n = hz as u64 * (band.b() as u64 / 2) * (1 << 20);
+    (n / xtal_hz as u64) as u32
+}
+
+/// Hertz per channel, from eq. (6): `CHSPACE * fxo / 2^15`.
+///
+/// The shift is split either side of the multiply so the product
+/// cannot overflow 32 bits at the largest crystal and spacing the part
+/// takes, which keeps a 64-bit divide out of an image this size.
+pub fn channel_step(xtal_hz: u32, chspace: u8) -> u32 {
+    ((xtal_hz >> 5) * chspace as u32) >> 10
+}
 
 /// What a working S2-LP answers with: part number 0x03, version 0xC1
 /// (datasheet register table).
@@ -42,6 +130,14 @@ pub const VERSION: u8 = 0xC1;
 pub struct State {
     pub mc_state1: u8,
     pub mc_state0: u8,
+}
+
+impl State {
+    /// The state machine's current state, one of the `STATE_*` codes.
+    /// It sits in `MC_STATE0[7:1]`.
+    pub fn state(self) -> u8 {
+        self.mc_state0 >> 1
+    }
 }
 
 /// The radio, the bus it sits on, and the two pins that are its own.
@@ -141,5 +237,58 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
     /// the datasheet says an S2-LP answers.
     pub fn present(&mut self) -> bool {
         self.device_info() == (PARTNUM, VERSION)
+    }
+
+    /// Point the synthesizer at `hz`, and set the charge pump current
+    /// `cp_isel` that its VCO frequency calls for.
+    ///
+    /// Returns `None` for a frequency in neither band. `SYNT3` carries
+    /// the charge pump current, the band select and the top four bits
+    /// of the word, so all of it is one burst of four registers.
+    pub fn set_base_frequency(&mut self, hz: u32, xtal_hz: u32, cp_isel: u8) -> Option<Band> {
+        let band = Band::of(hz)?;
+        let synt = synt_word(hz, xtal_hz, band);
+        let synt3 = (cp_isel & 0x7) << 5 | band.bs() << 4 | (synt >> 24) as u8 & 0x0F;
+        self.write(
+            REG_SYNT3,
+            &[synt3, (synt >> 16) as u8, (synt >> 8) as u8, synt as u8],
+        );
+        Some(band)
+    }
+
+    /// The channel spacing word; the channel step is
+    /// [`channel_step`] hertz.
+    pub fn set_channel_space(&mut self, chspace: u8) {
+        self.write(REG_CHSPACE, &[chspace]);
+    }
+
+    /// The channel index, counted from the base frequency in steps of
+    /// the spacing.
+    pub fn set_channel(&mut self, chnum: u8) {
+        self.write(REG_CHNUM, &[chnum]);
+    }
+
+    /// The RX channel filter, as the mantissa and exponent of Table 44.
+    pub fn set_channel_filter(&mut self, m: u8, e: u8) {
+        self.write(REG_CHFLT, &[(m & 0x0F) << 4 | (e & 0x0F)]);
+    }
+
+    /// The running RSSI in dBm.
+    ///
+    /// The register counts 1 dB steps from 0 at -146 dBm (section
+    /// 5.5.8.1), so the conversion is a subtraction and the result is
+    /// signed. Valid only while the part is in RX and the filter has
+    /// settled.
+    pub fn rssi_dbm(&mut self) -> i16 {
+        self.read_reg(REG_RSSI_LEVEL_RUN) as i16 - 146
+    }
+
+    /// The state machine's current state, one of the `STATE_*` codes.
+    ///
+    /// Read from the register rather than from the status bytes of
+    /// some earlier access, which report the state as it was when that
+    /// access went out.
+    pub fn state(&mut self) -> u8 {
+        self.read_reg(REG_MC_STATE0) >> 1
     }
 }

@@ -278,8 +278,21 @@ not work is fitting the shield to a powered board -- that left the MCU
 silent through a soft reset, and only asserting NRST recovered it. See
 [bsp/steval-fki433v2/README.md](bsp/steval-fki433v2/README.md).
 
+**And it scans (2026-09-11).** With no second board to talk to, the
+image does what one receiver can: it sweeps 64 channels of 27465 Hz
+across the 433 MHz ISM band and prints the air as one line, peak and
+floor named. The floor lands around -113 dBm, which is thermal noise in
+the 26.9 kHz filter plus this part's noise figure, so the number is a
+measurement rather than a register that happens to move.
+
+The frequency maths is DS11896 eq. (6) and (7), and the one fact it
+needs that no document states is the crystal: UM2149 claims 8 MHz, which
+is outside both ranges the part accepts. Three independent readings give
+50 MHz, and a PLL lock is not one of them, since the part locks just as
+well 17 MHz off. Reasoning in the board README.
+
 Next: the radio's four GPIOs and an interrupt on GPIO3 (PC0), then
-actually moving a packet. That needs UM2149's GPIO configuration.
+moving a packet, which needs a second radio or a cooperative one.
 
 ## Peripheral tracks (cross-cutting)
 
