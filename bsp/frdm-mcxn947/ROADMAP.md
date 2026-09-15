@@ -565,9 +565,14 @@ The road there, in order, each step a proof on this board:
    | +180 | all 32 | |
    | +3fc | none | identity, 0x21040733 |
 
-   `conv8` on the M33 in release: 37,004 us for the 294,912 MACs, 18
-   cycles each, against the block's 18,432 cycles. The M33 loop is the
-   plain reference, not a tuned kernel; the ratio to beat is about 300.
+   `conv8` on the M33 in release: 54,500 us for the 294,912 MACs, 27
+   cycles each, with the input and the weights read from flash, where
+   the image keeps them (MEASURED twice, 54,526 and 54,488 us). The
+   same layer with both in RAM took 37,004 us, 18 cycles each, with
+   the same output fold, so fetching operands from flash costs this
+   core about nine cycles per multiply-accumulate. Against the block's
+   18,432 cycles the ratio to beat is about 450 from flash and 300 from
+   RAM; the M33 loop is the plain reference, not a tuned kernel.
 2. **The oracle run.** NXP's own TFLM example with a one-layer model,
    run once with the 4 KiB window marked no-access in the MPU so the
    fault handler performs, logs and resumes every access. That yields
