@@ -31,6 +31,7 @@ pub mod gpio;
 pub mod gpioirq;
 pub mod i3c;
 pub mod lpuart;
+pub mod npu;
 pub mod port;
 pub mod rtc;
 pub mod syscon;

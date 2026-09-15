@@ -116,4 +116,43 @@ matching the recipe.
 3. The exact field encodings (FORMAT, LENGTH, DEQUANT, the CANVAS set),
    read off enough converted layers of varied shape to generalise.
 
+## What the first native attempt found (2026-09-15)
+
+`npuconv` (in the FRDM board image) replayed the first job of the
+16-channel conv above: it wrote every register at `regAddr * 4`, with
+the base registers relocated into a scratch buffer, and triggered.
+MEASURED:
+
+- The block is live: register 255 reads the identity 0x21040733.
+- The sequencer's logical register 0 is not a trigger from the M33.
+  Writing it does nothing; register 0 reads back 0. The trigger is the
+  word at +0x4c (register 19), which the earlier `npu trigger` had
+  already singled out.
+- Triggering at +0x4c after the writes sets the done bit: register 0
+  reads 0x8000000b, bit 31 done and the low bits error flags. So the
+  block ran a job and rejected the configuration.
+- No result was written and +0x0d4 stayed zero, because the base and
+  canvas registers are not at `regAddr * 4` in the M33's view either.
+
+The conclusion is that the sequencer's logical register space is a
+different addressing than the M33's memory-mapped register file. The
+control registers (1 to 18) coincide at `N*4`; the trigger, the status,
+and the base and canvas registers do not. So the M33 cannot drive a
+layer by replaying sequencer addresses. Two ways forward:
+
+1. **The oracle run.** Run NXP's `Conv2DStandardV1` kernel (from their
+   `libNeutronFirmware.a`) on the board with the 4 KiB window marked
+   no-access in the MPU, and log every access. That maps each logical
+   register to its physical offset directly, and the replay driver then
+   works unchanged but against the real offsets.
+2. **Feed the hardware sequencer.** If the block's sequencer reads the
+   bytecode from memory itself, place the bytecode and weights in SRAM,
+   point a base register at the bytecode, and trigger. This needs the
+   register that holds the bytecode base, which the oracle run also
+   reveals.
+
+The driver (`os/drivers/src/mcxn/npu.rs`) carries the verified trigger
+and status, the relocation scheme and the replay engine; only the
+per-register physical offsets are still to learn.
+
 The reproduction is in [tools/neutron](../../tools/neutron/README.md).
