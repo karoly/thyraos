@@ -23,6 +23,7 @@ members = [
     "os/wpa",
     "os/fdt",
     "os/gui",
+    "os/nn",
     # images and applications
     "projects/examples/thyraos",
     "projects/examples/boards/pico",

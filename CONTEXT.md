@@ -157,6 +157,14 @@ A NOR part registers as both a block device and a flash device; `mount`
 prefers the flash view when a littlefs volume is on it.
 _Avoid_: NOR (the part, not the role), raw device
 
+**Probed access**:
+A read or write of an address that may not answer, through the
+arch's fault-tolerant probe (`probe_read32`, `probe_write32`). A bus
+fault inside the probe is the probe's answer, reported to the caller,
+not a terminated thread. It is how a block whose register map nobody
+published gets mapped: word by word, keeping what answers.
+_Avoid_: safe read, try-read, peek (that is the shell command)
+
 **Default app (init)**:
 The one user-facing program the kernel starts after its services are up,
 chosen per image: the shell, a GUI shell, or a purpose-built

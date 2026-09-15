@@ -262,17 +262,22 @@ an LPUART inside each LP_FLEXCOMM).
   cross-core shared area over and is refused by the kernel's region
   table, which is the check a part that really does alias a bank would
   fail on (ADR 0005).
-- **The NPU** (phase 18, registered): the eIQ Neutron N1-16, four
+- **The NPU** (phase 18, being mapped): the eIQ Neutron N1-16, four
   compute pipes of four INT8 multiply-accumulate blocks, which NXP
   rates at 4.8 billion operations per second at 150 MHz. `/dev/npu0`
-  reports the only two things public knowledge allows, its clock gate
-  and its reset (`AHBCLKCTRL3` and `PRESETCTRL3` bit 21), and `npu
-  [on|off]` moves them; the ROM hands the block over clock gated and
-  out of reset (MEASURED). Its node carries no `reg` because there is
-  no register map to name: NXP's header defines a block for every
-  other peripheral on this part and none for this one. Running a
-  graph needs their closed Neutron library inside TensorFlow Lite for
-  Microcontrollers, or the register map reverse-engineered.
+  reports its clock gate and reset (`AHBCLKCTRL3` and `PRESETCTRL3`
+  bit 21) and where it sits: 0x400B_E000, one 4 KiB slot below the
+  PowerQUAD, from the reference manual's memory map (Rev. 7, which
+  arrived 2026-09-15). The manual then says the block has no
+  user-configurable registers, and NXP's header defines none; but
+  NXP's own runtime for this chip is Cortex-M33 code, one object per
+  operator, whose diagnostic strings name about two dozen registers,
+  so the block has a map and the M33 is its controller. `npu scan`
+  probes the window word by word through the arch's fault-tolerant
+  read, `npu rd` and `npu wr` poke it, and `conv8` times one INT8
+  convolution on the M33 against the accelerator's bound of 16 MACs
+  per cycle, which is the number a driver has to beat. The plan from
+  here is in `ROADMAP.md`, phase 18.
 - **NVIC**: 160 lines (ICTR 4), the arch table covers 150; the console
   is line 39. MPU has 8 regions and is off; the SAU is off and every
   interrupt is Secure, as the ROM leaves them.

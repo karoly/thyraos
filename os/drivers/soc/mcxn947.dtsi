@@ -151,26 +151,29 @@
      * four INT8 multiply-accumulate blocks each, which NXP rates at
      * 4.8 billion operations per second at 150 MHz. It has a clock
      * gate (`AHBCLKCTRL3` bit 21), a reset (`PRESETCTRL3` bit 21), an
-     * interrupt, a slave port for its control registers and two bus
-     * master ports of its own (the security-violation decoder names
-     * them "NPU Operands" and "NPU Data", so it fetches weights and
-     * activations independently).
+     * interrupt, and two bus master ports of its own (the reference
+     * manual's bus matrix: an "operand" port sharing master 7 with
+     * the PowerQUAD and a "data" port as master 11, with priority
+     * fields PRI_NPU_PQ and PRI_NPU_D in SYSCON), so it fetches
+     * weights and activations from ordinary SRAM by itself.
      *
-     * The node carries no `reg`, and that is the fact: NXP's header
-     * defines a register block for every other peripheral on this
-     * part and none for this one, and the datasheet says only that
-     * the bus initiators "have registers" without listing them. The
-     * supported path is NXP's closed Neutron library inside
-     * TensorFlow Lite for Microcontrollers, with models rewritten
-     * ahead of time by their converter. So the driver here can gate,
-     * reset and report the block, and cannot yet run a graph on it.
+     * The registers are at 0x400B_E000, one 4 KiB slot (30) below the
+     * PowerQUAD: the MCX N reference manual Rev. 7 memory map says so,
+     * and its chapter 20 then says the block "does not have any
+     * user-configurable registers", which is what NXP chose to
+     * publish rather than what the silicon has. NXP's header defines
+     * no block for it, and their runtime is Cortex-M33 code (one
+     * object per operator plus an interpreter for their converter's
+     * microcode) that programs this window, so the layout is
+     * recoverable by observation; `npu scan` is the first step.
      * The ROM hands over with the block CLOCK GATED and OUT OF RESET,
      * and both bits move and read back independently (MEASURED
      * 2026-09-09 on the FRDM). AN14241 is the integration note;
      * AN14132 the face-detection demo. */
-    npu {
+    npu@400be000 {
         label = "eIQ Neutron N1-16";
         compatible = "nxp,neutron-n1-16";
+        reg = <0x400be000 0x1000>;
         interrupts = <97>;
         thyra,export = "NPU";
     };

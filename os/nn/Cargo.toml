@@ -1,0 +1,13 @@
+[package]
+name = "thyra-nn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# Integer neural-network layers in plain Rust, with the arithmetic the
+# eIQ Neutron accelerator defines: the reference every accelerated layer
+# is checked against, and the layer itself on a core with no
+# accelerator. A zero-dependency leaf, host-tested.
+[lib]
+path = "src/lib.rs"

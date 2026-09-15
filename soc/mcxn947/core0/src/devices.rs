@@ -7,9 +7,11 @@
 
 use board_current as board;
 use thyra_drivers::mcxn::{adc, crc, ctimer, dma, freqme, rtc, syscon, wwdt};
+use thyra_arch_armv7em::{probe_read32, probe_write32, ProbeFault};
 use thyra_drivers::powerquad::{self, PowerQuad};
 use thyra_kernel::dev;
 use thyra_kernel::kprintln;
+use thyra_nn::{Conv2d, Shape};
 
 static CONSOLE_DEVICE: dev::Device = dev::Device {
     name: "console",
@@ -310,7 +312,10 @@ thyra_cmd::command!("adc", "adc <channel>: one averaged 16-bit reading of an ADC
 
 // ---- DMA -------------------------------------------------------------------
 
-static mut DMA_DST: [u32; 1024] = [0; 1024];
+/// 4 KiB of scratch the shell's commands share, one at a time: the DMA
+/// test's destination and the convolution bench's output. Shared
+/// because the debug suite image has about a kilobyte of RAM to spare.
+static mut SCRATCH_4K: [u32; 1024] = [0; 1024];
 
 fn dma_status() {
     dma::init();
@@ -335,7 +340,7 @@ static DMA_DEVICE: dev::Device = dev::Device {
 thyra_cmd::command!("dmatest", "dmatest: copy 4 KiB of flash into RAM through DMA0 and compare", |_| {
     dma::init();
     // SAFETY: the one caller of this buffer, the shell thread.
-    let dst = unsafe { &mut *core::ptr::addr_of_mut!(DMA_DST) };
+    let dst = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH_4K) };
     dst.fill(0);
     // The image's own text at 4 KiB, which is neither the vector table
     // nor anything that changes.
@@ -589,9 +594,9 @@ thyra_cmd::command!("pqmat", "pqmat: multiply two matrices on the PowerQUAD's ma
 
 // ---- the neural accelerator -------------------------------------------------
 
-/// `cat /sys/npu`: the block as the two registers that reach it say,
-/// which is everything public knowledge allows. `npu on` and `npu off`
-/// gate and reset it, so the pair can be seen to move.
+/// `cat /dev/npu0`: the gate and reset as SYSCON says them, and where
+/// the block sits, which the reference manual says and NXP's header
+/// does not.
 fn npu_status() {
     let (clocked, in_reset) = syscon::state(syscon::NEUTRON);
     kprintln!(
@@ -599,13 +604,16 @@ fn npu_status() {
         if clocked { "clocked" } else { "clock gated" },
         if in_reset { "held in reset" } else { "out of reset" }
     );
-    kprintln!("  no register map is published for this block; `npu on` gates and releases it");
+    kprintln!(
+        "  registers at {:#010x}, 4 KiB, layout unpublished: `npu scan` maps what answers",
+        board::NPU.base
+    );
 }
 
 static NPU_DEVICE: dev::Device = dev::Device {
     name: "npu0",
     class: dev::Class::Other("npu"),
-    info: "16 INT8 MACs, 4.8 GOPS at 150 MHz; no public register map, so nothing runs on it yet",
+    info: "16 INT8 MACs, 4.8 GOPS at 150 MHz; register layout unpublished, being mapped",
     node: Some(board::NPU_PATH),
     block: None,
     flash: None,
@@ -613,14 +621,369 @@ static NPU_DEVICE: dev::Device = dev::Device {
     status: Some(npu_status),
 };
 
-thyra_cmd::command!("npu", "npu [on|off]: gate and release the neural accelerator", |args| {
-    match args.trim() {
-        "on" => syscon::enable(syscon::NEUTRON),
-        "off" => syscon::hold_in_reset(syscon::NEUTRON),
-        "" => {}
-        _ => return kprintln!("usage: npu [on|off]   (state: cat /dev/npu0)"),
+/// A number as the shell types it: hex with or without `0x`.
+fn parse_hex(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let digits = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// One 16-word line of the scan, as the bus answered it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// Every word faulted.
+    Faulted,
+    /// Every word answered zero.
+    Zeros,
+    /// Something to look at: a value, or a mix of answers and faults.
+    Data,
+}
+
+/// `npu scan`: read all 1024 words of the block's window through the
+/// arch's fault-tolerant probe and print what answers. Lines that are
+/// all faults or all zeros are folded into ranges so the map fits on a
+/// screen; a line with a value or a mixed answer is printed in full,
+/// faulted words as dots.
+fn npu_scan() {
+    let base = board::NPU.base;
+    let (clocked, in_reset) = syscon::state(syscon::NEUTRON);
+    kprintln!(
+        "  {:#010x} to {:#010x}, block {}, {}",
+        base,
+        base + 0xfff,
+        if clocked { "clocked" } else { "clock gated" },
+        if in_reset { "in reset" } else { "out of reset" }
+    );
+    let mut answered = 0u32;
+    let mut faulted = 0u32;
+    let mut nonzero = 0u32;
+    let mut first_fault: Option<ProbeFault> = None;
+    let mut run_kind: Option<Line> = None;
+    let mut run_start = 0usize;
+    let flush = |kind: Option<Line>, from: usize, to: usize| {
+        if let Some(k) = kind {
+            let what = match k {
+                Line::Faulted => "bus fault",
+                Line::Zeros => "zeros",
+                Line::Data => return,
+            };
+            if to - from > 1 {
+                kprintln!("  +{:03x} to +{:03x}: {what}", from * 64, to * 64 - 1);
+            } else {
+                kprintln!("  +{:03x} to +{:03x}: {what}", from * 64, from * 64 + 63);
+            }
+        }
+    };
+    for line in 0..64 {
+        let mut vals: [Option<u32>; 16] = [None; 16];
+        for (i, v) in vals.iter_mut().enumerate() {
+            let off = line * 64 + i * 4;
+            match probe_read32(base + off) {
+                Ok(x) => {
+                    *v = Some(x);
+                    answered += 1;
+                    if x != 0 {
+                        nonzero += 1;
+                    }
+                }
+                Err(f) => {
+                    faulted += 1;
+                    if first_fault.is_none() {
+                        first_fault = Some(f);
+                    }
+                }
+            }
+        }
+        let kind = if vals.iter().all(|v| v.is_none()) {
+            Line::Faulted
+        } else if vals.iter().all(|v| *v == Some(0)) {
+            Line::Zeros
+        } else {
+            Line::Data
+        };
+        if run_kind != Some(kind) {
+            flush(run_kind, run_start, line);
+            run_kind = Some(kind);
+            run_start = line;
+        }
+        if kind == Line::Data {
+            let mut text = heapless_line(line * 64, &vals);
+            kprintln!("{}", text.as_str());
+            text.clear();
+        }
     }
-    npu_status();
+    flush(run_kind, run_start, 64);
+    kprintln!(
+        "  {answered} words answered ({nonzero} not zero), {faulted} faulted{}",
+        match first_fault {
+            Some(f) => {
+                kprintln!("  first fault: {} (cfsr {:#010x})", f.describe(), f.cfsr);
+                ""
+            }
+            None => "",
+        }
+    );
+}
+
+/// Format one scan line without allocating: `+off: v v v ...`, a
+/// faulted word as eight dots.
+fn heapless_line(off: usize, vals: &[Option<u32>; 16]) -> LineBuf {
+    let mut b = LineBuf::new();
+    b.push_str("  +");
+    b.push_hex(off as u32, 3);
+    b.push_str(":");
+    for v in vals {
+        b.push_str(" ");
+        match v {
+            Some(x) => b.push_hex(*x, 8),
+            None => b.push_str("........"),
+        }
+    }
+    b
+}
+
+/// A fixed line buffer for the scan's output.
+struct LineBuf {
+    bytes: [u8; 160],
+    len: usize,
+}
+
+impl LineBuf {
+    const fn new() -> Self {
+        LineBuf { bytes: [0; 160], len: 0 }
+    }
+    fn push_str(&mut self, s: &str) {
+        for &c in s.as_bytes() {
+            if self.len < self.bytes.len() {
+                self.bytes[self.len] = c;
+                self.len += 1;
+            }
+        }
+    }
+    fn push_hex(&mut self, v: u32, digits: usize) {
+        for i in (0..digits).rev() {
+            let nibble = ((v >> (i * 4)) & 0xf) as u8;
+            let c = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+            if self.len < self.bytes.len() {
+                self.bytes[self.len] = c;
+                self.len += 1;
+            }
+        }
+    }
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+/// `npu mask`: for each word of the 1 KiB register file, write all
+/// ones and read back (the bits that can be set), write zeros and read
+/// back (the bits that cannot be cleared), then restore what was there.
+/// Only words with a writable or a stuck bit are printed. Offset 0 is
+/// taken last: if anything in the file starts the block, it is the
+/// likeliest, and by then the rest of the map is already on the screen.
+fn npu_mask() {
+    let base = board::NPU.base;
+    let (clocked, in_reset) = syscon::state(syscon::NEUTRON);
+    if !clocked || in_reset {
+        return kprintln!("  the block is {}: `npu on` first", if in_reset { "in reset" } else { "clock gated" });
+    }
+    kprintln!("  offset   reads      settable   stuck-at-1");
+    let mut registers = 0;
+    for i in (1..256).chain(core::iter::once(0)) {
+        let addr = base + i * 4;
+        let (Ok(orig), Ok(())) = (probe_read32(addr), probe_write32(addr, 0xffff_ffff)) else {
+            kprintln!("  +{:03x}: fault", i * 4);
+            continue;
+        };
+        let ones = probe_read32(addr).unwrap_or(0);
+        let _ = probe_write32(addr, 0);
+        let zeros = probe_read32(addr).unwrap_or(0);
+        let _ = probe_write32(addr, orig);
+        if ones != 0 || zeros != 0 || orig != 0 {
+            registers += 1;
+            kprintln!("  +{:03x}    {orig:08x}   {ones:08x}   {zeros:08x}", i * 4);
+        }
+    }
+    kprintln!("  {registers} words hold something; +020 now reads {:#010x}", probe_read32(base + 0x20).unwrap_or(0));
+}
+
+/// `npu trigger`: which register, written on its own, makes the block
+/// do something? Write all ones to each word in turn, read the two
+/// words that moved during `npu mask` (+000 and +0d4), write the word
+/// back to zero, and report every write after which either is not
+/// zero; reset the block after such a write so the next word starts
+/// clean. The identity word and +000 itself are skipped.
+fn npu_trigger() {
+    let base = board::NPU.base;
+    let (clocked, in_reset) = syscon::state(syscon::NEUTRON);
+    if !clocked || in_reset {
+        return kprintln!("  the block is {}: `npu on` first", if in_reset { "in reset" } else { "clock gated" });
+    }
+    let status = || (probe_read32(base).unwrap_or(0), probe_read32(base + 0xd4).unwrap_or(0));
+    let mut hits = 0;
+    for i in 1..255 {
+        let addr = base + i * 4;
+        if probe_write32(addr, 0xffff_ffff).is_err() {
+            continue;
+        }
+        let (a, b) = status();
+        let _ = probe_write32(addr, 0);
+        let (c, d) = status();
+        if a != 0 || b != 0 || c != 0 || d != 0 {
+            hits += 1;
+            kprintln!(
+                "  +{:03x} <- ffffffff: +000 {a:#010x}, +0d4 {b:#010x}; after writing it back to 0: +000 {c:#010x}, +0d4 {d:#010x}",
+                i * 4
+            );
+            syscon::hold_in_reset(syscon::NEUTRON);
+            syscon::enable(syscon::NEUTRON);
+        }
+    }
+    let (a, b) = status();
+    kprintln!("  {hits} writes moved the block; it now reads +000 {a:#010x}, +0d4 {b:#010x}");
+}
+
+thyra_cmd::command!(
+    "npu",
+    "npu [on|off|scan|mask|trigger|rd <off>|wr <off> <val>]: gate, map and poke the neural accelerator",
+    |args| {
+        let mut words = args.split_whitespace();
+        match words.next().unwrap_or("") {
+            "on" => syscon::enable(syscon::NEUTRON),
+            "off" => syscon::hold_in_reset(syscon::NEUTRON),
+            "scan" => return npu_scan(),
+            "mask" => return npu_mask(),
+            "trigger" => return npu_trigger(),
+            "rd" => {
+                let Some(off) = words.next().and_then(parse_hex).filter(|o| *o < 0x1000) else {
+                    return kprintln!("usage: npu rd <offset below 0x1000, hex>");
+                };
+                return match probe_read32(board::NPU.base + off as usize) {
+                    Ok(v) => kprintln!("  +{off:03x} = {v:#010x}"),
+                    Err(f) => kprintln!("  +{off:03x}: {} (cfsr {:#010x})", f.describe(), f.cfsr),
+                };
+            }
+            "wr" => {
+                let off = words.next().and_then(parse_hex).filter(|o| *o < 0x1000);
+                let val = words.next().and_then(parse_hex);
+                let (Some(off), Some(val)) = (off, val) else {
+                    return kprintln!("usage: npu wr <offset below 0x1000, hex> <value, hex>");
+                };
+                return match probe_write32(board::NPU.base + off as usize, val) {
+                    Ok(()) => match probe_read32(board::NPU.base + off as usize) {
+                        Ok(v) => kprintln!("  +{off:03x} <- {val:#010x}, reads back {v:#010x}"),
+                        Err(f) => kprintln!("  +{off:03x} <- {val:#010x}, read back {}", f.describe()),
+                    },
+                    Err(f) => kprintln!("  +{off:03x} <- {val:#010x}: {} (cfsr {:#010x})", f.describe(), f.cfsr),
+                };
+            }
+            "" => {}
+            _ => return kprintln!("usage: npu [on|off|scan|mask|trigger|rd <off>|wr <off> <val>]   (state: cat /dev/npu0)"),
+        }
+        npu_status();
+    }
+);
+
+// ---- the number the accelerator has to beat ---------------------------------
+
+/// One convolution layer sized like the early layers of a small vision
+/// model: 16 by 16 pixels of 8 channels in, 16 filters of 3 by 3,
+/// stride 1, one pixel of padding. That is 294,912 multiply-accumulates,
+/// which the accelerator's 16 per cycle would finish in 18,432 cycles.
+const CONV_IN: Shape = Shape { h: 16, w: 16, c: 8 };
+const CONV_OC: usize = 16;
+const CONV_K: usize = 3;
+/// The input and the weights are fixed pseudo-random patterns computed
+/// at compile time, so they live in flash: every run and every
+/// implementation sees the same data, the output fold is comparable
+/// across them, and the debug suite image, which has about a kilobyte
+/// of RAM to spare, does not pay for them. The output goes to the shared
+/// scratch.
+static CONV_INPUT: [i8; CONV_IN.len()] = fill(0x1234_5678);
+static CONV_WEIGHTS: [i8; CONV_OC * CONV_K * CONV_K * CONV_IN.c] = fill(0x9abc_def0);
+const CONV_OUT_LEN: usize = CONV_IN.h * CONV_IN.w * CONV_OC;
+const _: () = assert!(CONV_OUT_LEN <= 4096, "the convolution's output must fit the shared scratch");
+
+/// A buffer of pseudo-random bytes from a linear congruential
+/// generator, evaluated by the compiler.
+const fn fill<const N: usize>(mut seed: u32) -> [i8; N] {
+    let mut buf = [0i8; N];
+    let mut i = 0;
+    while i < N {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        buf[i] = (seed >> 24) as i8;
+        i += 1;
+    }
+    buf
+}
+
+thyra_cmd::command!("conv8", "conv8: one INT8 convolution layer on this core, timed, the accelerator's number to beat", |_| {
+    // SAFETY: the shell thread is the only user of the scratch, and an
+    // array of words is a valid array of bytes.
+    let out = unsafe {
+        core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(SCRATCH_4K) as *mut i8, CONV_OUT_LEN)
+    };
+    let (input, weights) = (&CONV_INPUT, &CONV_WEIGHTS);
+    let bias = [0i32; CONV_OC];
+    // One part in 8192: 72 products of two 8-bit values reach about
+    // a million, so the outputs spread over the 8-bit range without
+    // all saturating.
+    let scale = [4u16; CONV_OC];
+    let shift = [15u8; CONV_OC];
+    let conv = Conv2d {
+        input: CONV_IN,
+        out_channels: CONV_OC,
+        kh: CONV_K,
+        kw: CONV_K,
+        stride: 1,
+        pad: 1,
+        weights,
+        bias: &bias,
+        scale: &scale,
+        shift: &shift,
+        in_zero: -3,
+        out_zero: 5,
+        relu: true,
+    };
+    let macs = conv.macs().unwrap_or(0);
+    let t0 = ctimer::micros();
+    let ran = conv.run(input, out);
+    let us = ctimer::micros().wrapping_sub(t0).max(1);
+    if let Err(e) = ran {
+        return kprintln!("conv8: the layer refused ({e:?})");
+    }
+    let mut fold = 0u32;
+    for (i, v) in out.iter().enumerate() {
+        fold = fold.rotate_left(5) ^ (*v as u8 as u32) ^ (i as u32);
+    }
+    let hz = thyra_kernel::measure_cpu_hz().max(1) as u64;
+    let cycles = us as u64 * hz / 1_000_000;
+    let npu_cycles = macs / 16;
+    kprintln!(
+        "  {}x{}x{} in, {} filters of {}x{}, {} MACs: {us} us, {} MACs/us, {} cycles/MAC (fold {fold:#010x})",
+        CONV_IN.h,
+        CONV_IN.w,
+        CONV_IN.c,
+        CONV_OC,
+        CONV_K,
+        CONV_K,
+        macs,
+        macs / us as u64,
+        cycles / macs.max(1)
+    );
+    kprintln!(
+        "  the accelerator's bound is 16 MACs/cycle: {npu_cycles} cycles, {} us at {} MHz{}",
+        npu_cycles * 1_000_000 / hz,
+        hz / 1_000_000,
+        if cfg!(debug_assertions) {
+            "; this is an unoptimised build, so the core's number is the build's, not the core's"
+        } else {
+            ""
+        }
+    );
 });
 
 pub fn register() {

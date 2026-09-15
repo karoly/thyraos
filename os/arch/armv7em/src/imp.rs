@@ -7,8 +7,11 @@
 
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use thyra_kernel::{kprintln, timer};
+
+pub use crate::ProbeFault;
 
 // PendSV performs every context switch (deferred model): it stacks the
 // callee-saved registers the hardware didn't, asks the scheduler to swap
@@ -509,6 +512,10 @@ pub fn unprotect_range(_addr: usize, _len: usize) {}
 // the dying thread in the kernel's exit path on a second, separate
 // stack); unrecoverable cases never return. EXC_RETURN rides in r4; the
 // interrupted thread is being killed, so clobbering its r4 is fine.
+// The MSP as it stood at entry rides in r3 and reaches Rust as the
+// third argument: that is where the hardware frame lies, and a probed
+// access that faulted (see `probe_read32`) resumes from that frame
+// with only its PC rewritten, so the thread lives on.
 // ARMv8-M adds one step before MSP moves: drop the stack limit. The
 // limit is still the dead thread's, and the handler stack is wherever
 // the linker put it, which on the LPC55S69 is BELOW every thread stack
@@ -547,48 +554,52 @@ global_asm!(concat!(
     .thumb_func
 _thyra_memmanage:
     mov     r4, lr
+    mrs     r3, msp
 "#,
     fault_disarm_limit!(),
     r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
-    mov     r2, r1
+    mov     r2, r3
     bl      _thyra_memmanage_rust
     msr     msp, r0
     bx      r4
     .thumb_func
 _thyra_hardfault:
     mov     r4, lr
+    mrs     r3, msp
 "#,
     fault_disarm_limit!(),
     r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
-    mov     r2, r1
+    mov     r2, r3
     bl      _thyra_hardfault_rust
     msr     msp, r0
     bx      r4
     .thumb_func
 _thyra_busfault:
     mov     r4, lr
+    mrs     r3, msp
 "#,
     fault_disarm_limit!(),
     r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
-    mov     r2, r1
+    mov     r2, r3
     bl      _thyra_busfault_rust
     msr     msp, r0
     bx      r4
     .thumb_func
 _thyra_usagefault:
     mov     r4, lr
+    mrs     r3, msp
 "#,
     fault_disarm_limit!(),
     r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
     msr     msp, r0
     mov     r0, r4
-    mov     r2, r1
+    mov     r2, r3
     bl      _thyra_usagefault_rust
     msr     msp, r0
     bx      r4
@@ -623,22 +634,22 @@ const SCB_HFSR: usize = 0xE000_ED2C;
 const SCB_BFAR: usize = 0xE000_ED38;
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_memmanage_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
-    fault_common(limit_at_entry, "MEMMANAGE FAULT", exc_return)
+unsafe extern "C" fn _thyra_memmanage_rust(exc_return: u32, limit_at_entry: u32, msp_at_entry: u32) -> u32 {
+    fault_common(limit_at_entry, "MEMMANAGE FAULT", exc_return, msp_at_entry)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_busfault_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
-    fault_common(limit_at_entry, "BUS FAULT", exc_return)
+unsafe extern "C" fn _thyra_busfault_rust(exc_return: u32, limit_at_entry: u32, msp_at_entry: u32) -> u32 {
+    fault_common(limit_at_entry, "BUS FAULT", exc_return, msp_at_entry)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_usagefault_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
-    fault_common(limit_at_entry, "USAGE FAULT", exc_return)
+unsafe extern "C" fn _thyra_usagefault_rust(exc_return: u32, limit_at_entry: u32, msp_at_entry: u32) -> u32 {
+    fault_common(limit_at_entry, "USAGE FAULT", exc_return, msp_at_entry)
 }
 
 #[no_mangle]
-unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32, limit_at_entry: u32) -> u32 {
+unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32, limit_at_entry: u32, msp_at_entry: u32) -> u32 {
     let hfsr = read_volatile(SCB_HFSR as *const u32);
     write_volatile(SCB_HFSR as *mut u32, hfsr); // W1C
     fault_common(
@@ -649,6 +660,7 @@ unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32, limit_at_entry: u32)
             "HARD FAULT"
         },
         exc_return,
+        msp_at_entry,
     )
 }
 
@@ -660,7 +672,7 @@ unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32, limit_at_entry: u32)
 /// "return" into the exit path with the original exception still
 /// active, which can never make progress (review C3/C4 for M-class).
 /// EXC_RETURN bit 3 is 1 when the fault interrupted thread mode.
-unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32) -> u32 {
+unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32, msp_at_entry: u32) -> u32 {
     let cfsr = read_volatile(SCB_CFSR as *const u32);
     let mmfar = read_volatile(SCB_MMFAR as *const u32);
     let bfar = read_volatile(SCB_BFAR as *const u32);
@@ -689,6 +701,19 @@ unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32) -> u32 
         crate::park();
     }
 
+    // A probed access that faulted is the probe's answer, not a dead
+    // thread. Record what the status register said, clear it, and land
+    // the thread at the probe's resume label; the hardware frame at
+    // `msp_at_entry` restores every other register as it was.
+    let resume = PROBE_RESUME.load(Ordering::Acquire);
+    if resume != 0 {
+        PROBE_CFSR.store(cfsr, Ordering::Release);
+        write_volatile(SCB_CFSR as *mut u32, cfsr); // W1C
+        let frame = msp_at_entry as *mut u32;
+        frame.add(6).write(resume & !1); // PC; EPSR.T stays set
+        return msp_at_entry;
+    }
+
     if MM_NESTED.swap(true, core::sync::atomic::Ordering::AcqRel)
         || thyra_kernel::sched::current_is_idle()
     {
@@ -715,6 +740,92 @@ unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32) -> u32 
 
     MM_NESTED.store(false, core::sync::atomic::Ordering::Release);
     frame as u32
+}
+
+// ---- Probing an address that may not answer --------------------------------
+
+/// Where a probed access resumes if it faults: the address of the
+/// label after the access, or 0 while no probe is in flight. One
+/// static is enough because every Cortex-M image here is one kernel
+/// per core.
+static PROBE_RESUME: AtomicU32 = AtomicU32::new(0);
+/// The fault status the handler saw for the last intercepted probe.
+static PROBE_CFSR: AtomicU32 = AtomicU32::new(0);
+
+/// Read a word from `addr`, and if the bus refuses, say so instead of
+/// terminating the thread.
+///
+/// This is how a block with no published register map is mapped: word
+/// by word, keeping the answers. A fault inside the window between
+/// arming and disarming `PROBE_RESUME` is caught by `fault_common`,
+/// which rewrites the stacked PC to the resume label. The `dsb` after
+/// the access keeps an imprecise fault inside that window; whether the
+/// silicon ever raises one for a read is a bet the first scan settles.
+pub fn probe_read32(addr: usize) -> Result<u32, ProbeFault> {
+    let val: u32;
+    let ok: u32;
+    unsafe {
+        asm!(
+            "adr {tmp}, 2f",
+            "str {tmp}, [{resume}]",
+            "dsb",
+            "ldr {val}, [{addr}]",
+            "dsb",
+            "movs {ok}, #1",
+            "b 3f",
+            ".p2align 2",
+            "2:",
+            "movs {ok}, #0",
+            "movs {val}, #0",
+            "3:",
+            "movs {tmp}, #0",
+            "str {tmp}, [{resume}]",
+            addr = in(reg) addr,
+            resume = in(reg) PROBE_RESUME.as_ptr(),
+            tmp = out(reg) _,
+            val = out(reg) val,
+            ok = out(reg) ok,
+        );
+    }
+    if ok != 0 {
+        Ok(val)
+    } else {
+        Err(ProbeFault { cfsr: PROBE_CFSR.swap(0, Ordering::AcqRel) })
+    }
+}
+
+/// Write a word to `addr` the same way. A store that the bus refuses
+/// may fault imprecisely; the `dsb` waits for the answer before the
+/// window closes.
+pub fn probe_write32(addr: usize, val: u32) -> Result<(), ProbeFault> {
+    let ok: u32;
+    unsafe {
+        asm!(
+            "adr {tmp}, 2f",
+            "str {tmp}, [{resume}]",
+            "dsb",
+            "str {val}, [{addr}]",
+            "dsb",
+            "movs {ok}, #1",
+            "b 3f",
+            ".p2align 2",
+            "2:",
+            "movs {ok}, #0",
+            "3:",
+            "movs {tmp}, #0",
+            "str {tmp}, [{resume}]",
+            addr = in(reg) addr,
+            val = in(reg) val,
+            resume = in(reg) PROBE_RESUME.as_ptr(),
+            tmp = out(reg) _,
+            ok = out(reg) ok,
+        );
+    }
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(ProbeFault { cfsr: PROBE_CFSR.swap(0, Ordering::AcqRel) })
+    }
 }
 
 // ---- D-cache maintenance (for DMA coherency) -------------------------------

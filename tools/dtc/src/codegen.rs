@@ -314,7 +314,8 @@ fn gen_device(node: &Node, out: &mut String) -> Result<(), CodegenError> {
         // A block with no registers anyone has published: the tree can
         // say it exists, what it is called and which interrupt it
         // raises, and nothing more, so only the path const follows.
-        // The MCXN947's NPU is why this case exists.
+        // The MCXN947's NPU was the first such block, until its
+        // reference manual placed it.
     } else {
         out.push_str(&format!(
             "pub const {export}: thyra_hal::dt::MmioNode = {};\n",

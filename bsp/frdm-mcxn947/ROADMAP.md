@@ -10,10 +10,12 @@ reader can check it without trusting this file.
 
 The register truth is NXP's `MCXN947_cm33_core0.h` from the MCUXpresso
 SDK, cited as "header", and its drivers (`fsl_clock.c` and friends),
-cited as "SDK driver". The reference manual (MCXNx4xRM) is NOT in
-`docs/MCXN947/` as of 2026-09-08; where a phase needs a register
-sequence the header alone does not settle, the roadmap says so and
-names the SDK driver that carries it. The datasheet (MCXNP184M150F70,
+cited as "SDK driver". The reference manual (MCX N Reference Manual,
+Rev. 7, 2025-10-10) arrived in `docs/MCXN947/` on 2026-09-15 as
+`MCXNP184M150F70RM.pdf`, with the security reference manual beside it;
+the phases written before that date cite the header and the SDK driver
+where the manual would have settled a sequence, and are right where
+the board proved them. The datasheet (MCXNP184M150F70,
 revision 8.2) is cited as "DS" with a table or section; the application
 notes by number: AN14132 and AN14241 (the NPU), AN14148 (secure boot),
 AN14151 (the PDM microphone interface), AN14172, AN14184, AN14509,
@@ -493,19 +495,91 @@ Enabling the engines goes through the kernel's region table (ADR
 anything else operates there. The transform and filter engines are
 the same shape and are next.
 
-The eIQ Neutron N1-16 is in `/dev` as `npu0` on `/sys/npu`: its clock
-gate (`AHBCLKCTRL3` bit 21), its reset (`PRESETCTRL3` bit 21) and its
-interrupt (97), with `npu [on|off]` moving the pair and `cat` reading
-it back. The ROM hands the block over clock gated and out of reset
-(MEASURED). That is the whole of what public knowledge allows: NXP's
-header defines a register block for every other peripheral on this
-part and none for this one, and the datasheet says only that the bus
-initiators "have registers". Running a graph means either NXP's
-closed Neutron library inside TensorFlow Lite for Microcontrollers
-(with models rewritten by their converter, INT8 per-channel only) or
-reverse-engineering the register map, which is a research project
-rather than a phase. The honest first step toward either is an INT8
-convolution on the M33, so there is a number to beat.
+The eIQ Neutron N1-16 is in `/dev` as `npu0` on `/sys/npu@400be000`:
+its clock gate (`AHBCLKCTRL3` bit 21), its reset (`PRESETCTRL3` bit
+21) and its interrupt (97), with `npu [on|off]` moving the pair and
+`cat` reading it back. The ROM hands the block over clock gated and
+out of reset (MEASURED).
+
+What the reference manual added on 2026-09-15: the block sits at
+0x400B_E000, AHB slot 30, one 4 KiB window below the PowerQUAD (memory
+map, chapter 2); it is a bus master on two ports, an "operand" port
+sharing master 7 with the PowerQUAD and a "data" port as master 11,
+with the priority fields `PRI_NPU_PQ` and `PRI_NPU_D` in SYSCON
+(bus matrix table and the SYSCON chapter); and it is clocked straight
+from `system_clk` (section 33.3.17). Chapter 20 gives the operator
+list, the data types, the rescale formula (a 10-bit scale and a 6-bit
+downshift on a 32-bit accumulator), the padding, stride and kernel
+limits, and the weight codebook, then says in 20.4 that the block
+"does not have any user-configurable registers". That sentence is
+what NXP chose to publish, not what the silicon has: NXP's runtime for
+this chip, in their public eIQ middleware repository
+(`neutron/mcxn/libNeutronFirmware.a`, a Cortex-M33 archive), is one
+object file per operator plus an interpreter for the converter's
+microcode, and its own diagnostic strings name the registers it
+programs (CTRL, FORMAT, LENGTH, BATCH, WEIGHTBASE, WEIGHTCTRL,
+BIASBASE, SCALEBASE, SHIFTBASE, CIRCADDR, DEQUANT, FLUSH, RESCTRL,
+RES_X, RES_Y, RELUCTRL, the CANVAS set and a CODEBOOK table). So the
+N1-16 has no controller and no firmware of its own; the M33 is its
+controller, and a driver is a matter of learning about two dozen
+register offsets and their bit layouts.
+
+The road there, in order, each step a proof on this board:
+
+1. **The number to beat, and the map.** `conv8` runs one INT8
+   convolution layer (16 by 16 by 8 in, 16 filters of 3 by 3) on the
+   M33 through `thyra-nn`, the plain-Rust reference layer with the
+   manual's rescale, and prints the time beside the accelerator's
+   bound of 16 MACs per cycle. `npu scan` reads all 1024 words of the
+   window through the arch's fault-tolerant probe (`probe_read32`,
+   which lands a faulting thread back at the probe instead of killing
+   it) and prints what answers; `npu rd` and `npu wr` poke single
+   words.
+
+   Run on 2026-09-15 (release image), and every line below is
+   MEASURED. All 1024 words answer, clocked, gated or in reset; there
+   is no bus fault anywhere in the window, and in reset every word
+   reads zero. The register file is 1 KiB, mirrored once at +0x400;
+   +0x800 to +0xfff reads zero and ignores writes. `npu mask` (write
+   all ones, read, write zero, read, restore) finds 43 live words:
+
+   | offset | bits that take a write | what it looks like |
+   |---|---|---|
+   | +000 | none; reads 0 after reset, 0x80000003 after a job | status: bit 31 and two flags |
+   | +004 | all but bit 23 | |
+   | +008 to +018 | all 32 | five words: base addresses, in all likelihood |
+   | +01c | 18 | a length |
+   | +020 | all but 6 and 7; 4 and 5 read 1 always | reads 0x30 out of reset |
+   | +024 | 16 | |
+   | +028 | 0x601f0f0f | four packed fields |
+   | +02c, +030 | all 32 | |
+   | +03c | 2 | |
+   | +040 | 0xf3 | |
+   | +044 | 8 | |
+   | +048, +050 to +058 | all 32 | |
+   | +04c | all 32 | **the kick**: writing it starts a job (`npu trigger`) |
+   | +060 to +09c | all 32, sixteen words | 64 bytes: the codebook's size |
+   | +0d0, +0d8 | all 32 | |
+   | +0d4 | all 32 | a job leaves 0x301 in it |
+   | +100 | bits 2 to 31 | a word-aligned address |
+   | +180 | all 32 | |
+   | +3fc | none | identity, 0x21040733 |
+
+   `conv8` on the M33 in release: 37,004 us for the 294,912 MACs, 18
+   cycles each, against the block's 18,432 cycles. The M33 loop is the
+   plain reference, not a tuned kernel; the ratio to beat is about 300.
+2. **The oracle run.** NXP's own TFLM example with a one-layer model,
+   run once with the 4 KiB window marked no-access in the MPU so the
+   fault handler performs, logs and resumes every access. That yields
+   the register sequence per operator by observation alone, which is
+   the boundary the archives' licence (LA_OPT_NXP_Software_License
+   v63, clause 3.3) draws around decompiling them.
+3. **A native driver**, `thyra_drivers::mcxn::npu`: convolution first,
+   then fully connected and pooling, verified bit for bit against
+   `thyra-nn` on the same data. No converter, no microcode: the driver
+   takes a layer description. That is the point where the closed
+   binary is gone.
+4. A small graph runner over those layers, if a model wants one.
 
 Everything else the datasheet lists that no phase above needs, with where
 its pins reach this board: FlexIO (P4.22/P4.23 on the header, function

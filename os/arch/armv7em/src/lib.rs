@@ -45,9 +45,42 @@ mod stub {
     pub fn unprotect_range(_addr: usize, _len: usize) {}
     pub fn dcache_clean(_addr: usize, _len: usize) {}
     pub fn dcache_invalidate(_addr: usize, _len: usize) {}
+    pub fn probe_read32(_addr: usize) -> Result<u32, crate::ProbeFault> {
+        Err(crate::ProbeFault { cfsr: 0 })
+    }
+    pub fn probe_write32(_addr: usize, _val: u32) -> Result<(), crate::ProbeFault> {
+        Err(crate::ProbeFault { cfsr: 0 })
+    }
 }
 #[cfg(not(target_arch = "arm"))]
 pub use stub::*;
+
+/// What a probed access (`probe_read32`, `probe_write32`) ran into, as
+/// the Configurable Fault Status Register reported it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbeFault {
+    pub cfsr: u32,
+}
+
+impl ProbeFault {
+    /// The fault in words: which of the bus fault flags was set.
+    pub fn describe(&self) -> &'static str {
+        let bfsr = (self.cfsr >> 8) & 0xff;
+        if bfsr & (1 << 1) != 0 {
+            "precise bus fault"
+        } else if bfsr & (1 << 2) != 0 {
+            "imprecise bus fault"
+        } else if bfsr & 1 != 0 {
+            "instruction bus fault"
+        } else if self.cfsr & 0xff != 0 {
+            "memory management fault"
+        } else if (self.cfsr >> 16) != 0 {
+            "usage fault"
+        } else {
+            "fault with no status flag"
+        }
+    }
+}
 
 /// The scheduler hooks bundled for `BootInfo::sched_api`.
 pub const SCHED_API: thyra_kernel::sched::ArchApi = thyra_kernel::sched::ArchApi {
