@@ -29,3 +29,6 @@ default = ["examples", "frdm-mcxn947"]
 examples = ["dep:thyra-examples"]
 # The boards that carry this chip; the harness selects one.
 frdm-mcxn947 = ["board-current/frdm-mcxn947"]
+# Link NXP's Neutron runtime and run one convolution on the NPU
+# through it. Off by default; vendored binaries live in npu-nxp/.
+npu-nxp = []

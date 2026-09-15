@@ -1,0 +1,5 @@
+# NXP's Neutron runtime (LA_OPT_NXP license, not redistributed) and the
+# model blobs derived from it. Regenerate with tools/neutron. Everything
+# in this directory is a build input, never committed.
+*.a
+*.bin

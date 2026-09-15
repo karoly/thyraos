@@ -589,6 +589,16 @@ The road there, in order, each step a proof on this board:
    sequencer) in
    [docs/MCXN947/npu-register-recipe.md](../../docs/MCXN947/npu-register-recipe.md).
    This replaces the need to decompile NXP's runtime.
+1c. **The NPU runs, through NXP's runtime (2026-09-15).** Linking NXP's
+   version-matched `libNeutronFirmware.a` and `libNeutronDriver.a` (SDK
+   `target/mcxn94x/mcxn/`) into a board image behind the `npu-nxp`
+   feature, a 16-channel conv ran on the accelerator and matched the
+   host golden to 1 LSB (`npunxp`). Cost: +46 KiB flash, +17 KiB RAM,
+   the FPU turned on, and ~200 lines of FFI; the archives need only
+   memcpy/memset and three stubbed logging calls. Full account and the
+   trade against a native driver in
+   [docs/MCXN947/npu-nxp-runtime.md](../../docs/MCXN947/npu-nxp-runtime.md).
+   This image is also the oracle for the native register map.
 2. **The oracle run.** NXP's own TFLM example with a one-layer model,
    run once with the 4 KiB window marked no-access in the MPU so the
    fault handler performs, logs and resumes every access. That yields

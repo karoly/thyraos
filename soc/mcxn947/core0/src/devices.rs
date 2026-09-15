@@ -1096,6 +1096,11 @@ thyra_cmd::command!("npuconv", "npuconv: replay one compiler-generated conv job 
         res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7]);
 });
 
+#[cfg(feature = "npu-nxp")]
+thyra_cmd::command!("npunxp", "npunxp: run one convolution on the NPU through NXP's runtime and check it against the host golden", |_| {
+    crate::neutron::run();
+});
+
 pub fn register() {
     // Latch why the part came up before anything else can reset it.
     let _ = wwdt::last_reset();

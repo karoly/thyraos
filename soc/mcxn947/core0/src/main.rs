@@ -15,6 +15,8 @@
 #![no_main]
 
 mod devices;
+#[cfg(feature = "npu-nxp")]
+mod neutron;
 mod peer;
 
 use core::sync::atomic::{AtomicU32, Ordering};
