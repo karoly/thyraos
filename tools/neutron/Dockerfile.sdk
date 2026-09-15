@@ -1,0 +1,11 @@
+FROM --platform=linux/amd64 ubuntu:22.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 libstdc++6 zlib1g python3 python3-numpy ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY bin /opt/neutron/bin
+COPY lib /opt/neutron/lib
+COPY include /opt/neutron/include
+COPY scripts /opt/neutron/scripts
+COPY docs /opt/neutron/docs
+ENV PATH=/opt/neutron/bin:$PATH
+WORKDIR /work

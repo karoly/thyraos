@@ -573,6 +573,22 @@ The road there, in order, each step a proof on this board:
    core about nine cycles per multiply-accumulate. Against the block's
    18,432 cycles the ratio to beat is about 450 from flash and 300 from
    RAM; the M33 loop is the plain reference, not a tuned kernel.
+1b. **The register recipe, from the vendor's compiler (2026-09-15).**
+   NXP's eIQ Neutron SDK 3.2.3 ships `neutron-compiler`, whose
+   sequencer mode prints the exact `(register, value)` writes the
+   hardware performs for a layer. Run through Docker
+   (`tools/neutron/`), converting a known 3x3 conv for target
+   `mcxn94x` (internal `n010c`, 4x4 MACs), it emitted the full
+   convolution recipe: FORMAT, LENGTH, WEIGHTBASE, BIASBASE,
+   SCALEBASE, SHIFTBASE, DEQUANT, BATCH, RES_X/Y, the CANVAS set,
+   DATABASE, RESBASE, and register 0 as the kick (write 7). The
+   control registers' logical indices equal the board's byte offsets
+   over four, confirmed against `npu mask`; the base and canvas
+   registers are a sequencer-side bank. Full table and the two
+   execution models (M33-interpreted microcode versus hardware
+   sequencer) in
+   [docs/MCXN947/npu-register-recipe.md](../../docs/MCXN947/npu-register-recipe.md).
+   This replaces the need to decompile NXP's runtime.
 2. **The oracle run.** NXP's own TFLM example with a one-layer model,
    run once with the 4 KiB window marked no-access in the MPU so the
    fault handler performs, logs and resumes every access. That yields
