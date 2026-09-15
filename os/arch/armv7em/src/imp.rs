@@ -557,7 +557,7 @@ _thyra_memmanage:
     mrs     r3, msp
 "#,
     fault_disarm_limit!(),
-    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 2048
     msr     msp, r0
     mov     r0, r4
     mov     r2, r3
@@ -570,7 +570,7 @@ _thyra_hardfault:
     mrs     r3, msp
 "#,
     fault_disarm_limit!(),
-    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 2048
     msr     msp, r0
     mov     r0, r4
     mov     r2, r3
@@ -583,7 +583,7 @@ _thyra_busfault:
     mrs     r3, msp
 "#,
     fault_disarm_limit!(),
-    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 2048
     msr     msp, r0
     mov     r0, r4
     mov     r2, r3
@@ -596,7 +596,7 @@ _thyra_usagefault:
     mrs     r3, msp
 "#,
     fault_disarm_limit!(),
-    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 1024
+    r#"    ldr     r0, =_THYRA_FAULT_HANDLER_STACK + 2048
     msr     msp, r0
     mov     r0, r4
     mov     r2, r3
@@ -615,10 +615,21 @@ extern "C" {
 
 /// Stack the fault handlers execute on (MSP is retargeted here before any
 /// handler code pushes; the faulting thread's SP may be unusable).
+///
+/// Sized for the report `fault_common` prints: `kprintln!` through
+/// `core::fmt` is several frames deep (about 1.1 KiB high-water was
+/// measured on the STM32L053), so 1 KiB was marginal. It has to be,
+/// because an underflow here does not fault; it writes straight into
+/// whatever the linker placed just below, and `PROBE_RESUME` landed
+/// there once, so a corrupted latch made the next real fault mistake
+/// itself for a probe. The four shims load `+ HANDLER_STACK_LEN`; the
+/// assert keeps that literal and this array in step.
+const HANDLER_STACK_LEN: usize = 2048;
 #[repr(align(8))]
-struct HandlerStack(#[allow(dead_code)] [u8; 1024]);
+struct HandlerStack(#[allow(dead_code)] [u8; HANDLER_STACK_LEN]);
 #[no_mangle]
-static mut _THYRA_FAULT_HANDLER_STACK: HandlerStack = HandlerStack([0; 1024]);
+static mut _THYRA_FAULT_HANDLER_STACK: HandlerStack = HandlerStack([0; HANDLER_STACK_LEN]);
+const _: () = assert!(HANDLER_STACK_LEN == 2048, "the four fault shims load + 2048; keep them in step");
 
 static MM_NESTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
