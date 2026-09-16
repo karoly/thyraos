@@ -7,8 +7,17 @@
 //!
 //! `check` is phase 2's proof: 64 held-out windows through the block,
 //! against the converter's own int8 interpreter.
+//!
+//! Phase 5: the model can also be a file, `/model` on the root
+//! filesystem (`wire::model_file` is its layout). `load_file` reads it
+//! into RAM buffers and switches the block to it; `use_builtin` goes
+//! back. The classifier task calls them between windows, so nothing
+//! swaps under a running job.
 
 use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use thyra_npu_demo_wire::model_file;
 
 use thyra_drivers::mcxn::{ctimer, npu, syscon};
 use thyra_kernel::prelude::*;
@@ -25,7 +34,7 @@ pub const WINDOW: usize = 960;
 pub const CLASSES: usize = 4;
 /// The compiler's standard dump reports the scratch a program needs
 /// (`scratchSize`): 2880 bytes for the 960-sample model.
-const SCRATCH: usize = 3072;
+const SCRATCH: usize = 2880;
 const _: () = assert!(GOLDEN_IN.len() == 64 * WINDOW && GOLDEN_OUT.len() == 64 * CLASSES, "the golden files do not match the window");
 
 /// Buffers the block reaches over the bus, 16-byte aligned.
@@ -33,6 +42,107 @@ const _: () = assert!(GOLDEN_IN.len() == 64 * WINDOW && GOLDEN_OUT.len() == 64 *
 struct Aligned<const N: usize>([u8; N]);
 
 static mut INPUT_BUF: Aligned<WINDOW> = Aligned([0; WINDOW]);
+/// The model from the file, when there is one: the program and the
+/// weights in RAM (the block reads the weights over the bus).
+// Sized to the model this image ships (2592 and 7372 bytes) with a
+// little room; the image is at the edge of the RAM its debug build
+// fits in, so a larger model needs the release build or a trim.
+const PROGRAM_MAX: usize = 2624;
+const WEIGHTS_MAX: usize = 7424;
+static mut PROGRAM_RAM: [u8; PROGRAM_MAX] = [0; PROGRAM_MAX];
+static mut WEIGHTS_RAM: Aligned<WEIGHTS_MAX> = Aligned([0; WEIGHTS_MAX]);
+static FROM_FILE: AtomicBool = AtomicBool::new(false);
+static FILE_PROGRAM_LEN: AtomicUsize = AtomicUsize::new(0);
+static FILE_WEIGHTS_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Which model the block runs: (from the file?, program bytes, weight bytes).
+pub fn source() -> (bool, usize, usize) {
+    if FROM_FILE.load(Ordering::Acquire) {
+        (true, FILE_PROGRAM_LEN.load(Ordering::Relaxed), FILE_WEIGHTS_LEN.load(Ordering::Relaxed))
+    } else {
+        (false, PROGRAM.len(), WEIGHTS.0.len())
+    }
+}
+
+/// Back to the model built into the image.
+pub fn use_builtin() {
+    FROM_FILE.store(false, Ordering::Release);
+}
+
+/// Read `/model` into the RAM buffers and switch to it. The caller
+/// must not be running a job.
+pub fn load_file() -> Result<model_file::Header, &'static str> {
+    let mut header: Option<model_file::Header> = None;
+    let mut head = [0u8; model_file::HEADER_LEN];
+    let mut pos = 0usize;
+    let mut bad: Option<&'static str> = None;
+    let read = thyra_platform::mounts::with_volume("/model", |vol, inner| {
+        vol.read_with(inner, |chunk| {
+            for &b in chunk {
+                if pos < model_file::HEADER_LEN {
+                    head[pos] = b;
+                    if pos == model_file::HEADER_LEN - 1 {
+                        match model_file::Header::decode(&head) {
+                            Some(h) if h.window as usize == WINDOW && h.classes as usize == CLASSES && h.program_len as usize <= PROGRAM_MAX && h.weights_len as usize <= WEIGHTS_MAX && h.scratch as usize <= SCRATCH => header = Some(h),
+                            Some(_) => bad = Some("the file's model does not fit this image (window, classes, sizes or scratch)"),
+                            None => bad = Some("not a model file"),
+                        }
+                    }
+                } else if let Some(h) = header {
+                    let off = pos - model_file::HEADER_LEN;
+                    let (pl, wl) = (h.program_len as usize, h.weights_len as usize);
+                    // SAFETY: the classifier is the only user, and it is the caller.
+                    unsafe {
+                        if off < pl {
+                            (*ptr::addr_of_mut!(PROGRAM_RAM))[off] = b;
+                        } else if off < pl + wl {
+                            (*ptr::addr_of_mut!(WEIGHTS_RAM)).0[off - pl] = b;
+                        } else {
+                            bad = Some("the file is longer than its header says");
+                        }
+                    }
+                }
+                pos += 1;
+                if bad.is_some() {
+                    return false;
+                }
+            }
+            true
+        })
+    });
+    match read {
+        Err(e) => return Err(e),
+        Ok(Err(_)) => return Err("no /model on the root filesystem"),
+        Ok(Ok(_)) => {}
+    }
+    if let Some(e) = bad {
+        return Err(e);
+    }
+    let h = header.ok_or("the file is shorter than a header")?;
+    if pos != h.file_len() {
+        return Err("the file is shorter than its header says");
+    }
+    FILE_PROGRAM_LEN.store(h.program_len as usize, Ordering::Relaxed);
+    FILE_WEIGHTS_LEN.store(h.weights_len as usize, Ordering::Relaxed);
+    FROM_FILE.store(true, Ordering::Release);
+    Ok(h)
+}
+
+/// The program the block runs now, and where its regions are.
+fn active() -> (&'static [u8], npu::Regions) {
+    // SAFETY: the buffers are this module's and only the classifier
+    // (or the shell, when nothing streams) runs a job.
+    unsafe {
+        let mut r = npu::Regions::new(ptr::addr_of!(INPUT_BUF) as u32, WEIGHTS.0.as_ptr() as u32, ptr::addr_of!(OUTPUT_BUF) as u32);
+        r.scratch = ptr::addr_of!(SCRATCH_BUF) as u32;
+        if FROM_FILE.load(Ordering::Acquire) {
+            r.consts = ptr::addr_of!(WEIGHTS_RAM) as u32;
+            (core::slice::from_raw_parts(ptr::addr_of!(PROGRAM_RAM) as *const u8, FILE_PROGRAM_LEN.load(Ordering::Relaxed)), r)
+        } else {
+            (PROGRAM, r)
+        }
+    }
+}
 static mut SCRATCH_BUF: Aligned<SCRATCH> = Aligned([0; SCRATCH]);
 static mut OUTPUT_BUF: Aligned<16> = Aligned([0; 16]);
 
@@ -41,35 +151,26 @@ pub fn golden() -> (&'static [u8], &'static [u8]) {
     (GOLDEN_IN, GOLDEN_OUT)
 }
 
-/// Bring the block up and name its regions; call once.
-pub fn prepare() -> npu::Regions {
+/// Bring the block up; call once, before the first `infer`.
+pub fn prepare() {
     syscon::hold_in_reset(syscon::NEUTRON);
     syscon::enable(syscon::NEUTRON);
     npu::irq_install();
-    // SAFETY: the buffers are this module's; the block reads them only
-    // while `run_program` runs, on this core.
-    unsafe {
-        let mut r = npu::Regions::new(
-            ptr::addr_of!(INPUT_BUF) as u32,
-            WEIGHTS.0.as_ptr() as u32,
-            ptr::addr_of!(OUTPUT_BUF) as u32,
-        );
-        r.scratch = ptr::addr_of!(SCRATCH_BUF) as u32;
-        r
-    }
 }
 
 /// Classify one window: the four class scores as the model's int8
 /// output, and the microseconds the block took. `None` if the block
 /// flagged an error or a job timed out.
-pub fn infer(regions: &npu::Regions, window: &[u8; WINDOW]) -> Option<([i8; CLASSES], u32)> {
-    // SAFETY: as in `prepare`.
+pub fn infer(window: &[u8; WINDOW]) -> Option<([i8; CLASSES], u32)> {
+    // SAFETY: the buffers are this module's; the block reads them only
+    // while `run_program` runs, on this core.
     unsafe {
         (*ptr::addr_of_mut!(INPUT_BUF)).0.copy_from_slice(window);
         (*ptr::addr_of_mut!(OUTPUT_BUF)).0 = [0; 16];
     }
+    let (program, regions) = active();
     let t0 = ctimer::micros();
-    let run = npu::run_program(PROGRAM, regions, 2_000_000);
+    let run = npu::run_program(program, &regions, 2_000_000);
     let us = ctimer::micros().wrapping_sub(t0);
     if run.status & npu::STATUS_ERROR != 0 || run.timed_out.is_some() {
         return None;
@@ -88,13 +189,13 @@ fn argmax(s: &[i8; CLASSES]) -> usize {
     best
 }
 
-/// Phase 2's proof: the 64 held-out windows, against the interpreter.
-/// `fourth` relocates the program's one unexplained base pointer into
-/// the constants at that offset instead of leaving it as written.
-pub fn check(fourth: Option<u32>) {
-    let mut regions = prepare();
-    if let Some(off) = fourth {
-        regions.fourth = regions.consts.wrapping_add(off);
+/// Phase 2's proof: the 64 held-out windows, against the interpreter
+/// (of the built-in model: with a file loaded, the differences are the
+/// two models' and say so).
+pub fn check() {
+    let (from_file, _, _) = source();
+    if from_file {
+        kprintln!("  the model from /model is loaded; the golden scores are the built-in model's");
     }
     let n = GOLDEN_IN.len() / WINDOW;
     let (mut exact, mut within_one, mut wrong, mut same_class, mut failed) = (0, 0, 0, 0, 0);
@@ -108,7 +209,7 @@ pub fn check(fourth: Option<u32>) {
     for i in 0..n {
         let mut w = [0u8; WINDOW];
         w.copy_from_slice(&GOLDEN_IN[i * WINDOW..(i + 1) * WINDOW]);
-        let Some((got, us)) = infer(&regions, &w) else {
+        let Some((got, us)) = infer(&w) else {
             failed += 1;
             continue;
         };

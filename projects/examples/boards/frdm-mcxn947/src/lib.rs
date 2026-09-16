@@ -13,7 +13,10 @@
 //! through a kernel queue, so the port is drained while the block runs.
 //! `demo-classify` runs the model on the accelerator (`model.rs`),
 //! applies the LED rules (`wire::rules`), drives the three LEDs and
-//! answers the window's sender with the verdict.
+//! answers the window's sender with the verdict. A model can arrive
+//! over the same port into `/model` (`wire::model_file`; `demo-rx`
+//! writes it), and the classifier loads it between windows, so a new
+//! model is a copy, not a build.
 
 #![no_std]
 
@@ -38,8 +41,18 @@ pub fn spawn_all(core: CoreId, cluster: ClusterId) {
     thyra_kernel::task::spawn_registered(core, cluster);
 }
 
-/// The ring the bound port delivers into: four full-size datagrams.
-static mut RX_RING: [u8; 4 * net::UDP_SLOT] = [0; 4 * net::UDP_SLOT];
+/// The ring the bound port delivers into: three full-size datagrams
+/// (windows and model uploads share the port; the uploader waits for
+/// each acknowledgement, so it never holds more than one).
+static mut RX_RING: [u8; 3 * net::UDP_SLOT] = [0; 3 * net::UDP_SLOT];
+/// Set when `/model` changed; the classifier reloads between windows.
+static RELOAD: AtomicBool = AtomicBool::new(false);
+/// Upload datagrams taken, and where the upload path is (a debugger
+/// reads it when the console is gone): 0 idle, 1 creating, 2 writing,
+/// 3 finishing, 4 verifying, 5 removing, 9 done.
+static UPLOADS: AtomicU32 = AtomicU32::new(0);
+static UPLOAD_STEP: AtomicU32 = AtomicU32::new(0);
+static FILE_LOADS: AtomicU32 = AtomicU32::new(0);
 
 static SEEN: AtomicU32 = AtomicU32::new(0);
 static ANSWERED: AtomicU32 = AtomicU32::new(0);
@@ -84,10 +97,20 @@ static SLOT_BUSY: [AtomicBool; SLOTS] = [AtomicBool::new(false), AtomicBool::new
 
 #[task(name = "demo-net", prio = 3, stack = 4096, on = Placement::core(0))]
 fn demo_net(_: usize) {
-    // Let the boot banner and the platform's bring-up land first.
+    // Let the boot banner and the platform's bring-up land first, then
+    // bring the link up, and keep trying: a cable plugged in later, or
+    // a lease that did not come the first time, should not need a hand.
     sleep_ms(1500);
-    if let Err(e) = net::up(net::Want::Wired) {
-        kprintln!("demo: network: {e}; `net eth` by hand, then `demo`");
+    let mut attempt = 0u32;
+    while let Err(e) = net::up(net::Want::Wired) {
+        attempt += 1;
+        if attempt <= 3 {
+            kprintln!("demo: network attempt {attempt}: {e}; trying again in 5 s");
+        }
+        sleep_ms(5000);
+    }
+    if attempt > 0 {
+        kprintln!("demo: network up after {} attempts", attempt + 1);
     }
     let mut buf = [0u8; wire::BEACON_LEN];
     loop {
@@ -110,7 +133,94 @@ fn demo_net(_: usize) {
     }
 }
 
-#[task(name = "demo-rx", prio = 2, stack = 6144, on = Placement::core(0))]
+/// A model upload in progress: the file's writer and the next offset.
+/// Static, not on the receive task's stack: a littlefs writer carries
+/// a cluster of cache.
+static mut UPLOAD: Upload = Upload::new();
+
+struct Upload {
+    writer: Option<thyra_platform::mounts::Writer>,
+    expected: u32,
+}
+
+impl Upload {
+    const fn new() -> Self {
+        Upload { writer: None, expected: 0 }
+    }
+
+    /// One upload datagram: write, commit or remove; returns the status
+    /// to acknowledge with.
+    fn take(&mut self, u: &wire::model_file::Upload, body: &[u8]) -> u8 {
+        use thyra_platform::mounts::with_volume;
+        use wire::model_file as mf;
+        UPLOADS.fetch_add(1, Ordering::Relaxed);
+        let status = match u.kind {
+            mf::KIND_CHUNK => {
+                if u.offset == 0 {
+                    // A new upload: a fresh file, whatever came before.
+                    UPLOAD_STEP.store(1, Ordering::Relaxed);
+                    self.writer = with_volume("/model", |vol, inner| vol.create(inner).ok()).ok().flatten();
+                    self.expected = 0;
+                }
+                if u.offset != self.expected {
+                    return mf::ERR_ORDER;
+                }
+                UPLOAD_STEP.store(2, Ordering::Relaxed);
+                match self.writer.as_mut() {
+                    Some(w) => match with_volume("/model", |vol, _| w.write(vol, body)) {
+                        Ok(Ok(())) => {
+                            self.expected += body.len() as u32;
+                            mf::OK
+                        }
+                        _ => mf::ERR_WRITE,
+                    },
+                    None => mf::ERR_WRITE,
+                }
+            }
+            mf::KIND_COMMIT => match self.writer.take() {
+                Some(w) if self.expected == u.total => {
+                    UPLOAD_STEP.store(3, Ordering::Relaxed);
+                    let finished = with_volume("/model", |vol, _| w.finish(vol));
+                    UPLOAD_STEP.store(4, Ordering::Relaxed);
+                    // Read it back: length and checksum as the sender computed them.
+                    let (mut len, mut sum) = (0u32, 0u32);
+                    let verified = matches!(finished, Ok(Ok(_)))
+                        && with_volume("/model", |vol, inner| {
+                            vol.read_with(inner, |chunk| {
+                                len += chunk.len() as u32;
+                                sum = chunk.iter().fold(sum, |a, &b| a.wrapping_mul(31).wrapping_add(b as u32));
+                                true
+                            })
+                        })
+                        .map(|r| r.is_ok())
+                        .unwrap_or(false);
+                    if verified && len == u.total && sum == u.sum {
+                        RELOAD.store(true, Ordering::Release);
+                        mf::OK
+                    } else if !verified {
+                        mf::ERR_WRITE
+                    } else {
+                        mf::ERR_SUM
+                    }
+                }
+                Some(_) => mf::ERR_ORDER,
+                None => mf::ERR_BAD,
+            },
+            mf::KIND_REMOVE => {
+                self.writer = None;
+                UPLOAD_STEP.store(5, Ordering::Relaxed);
+                let _ = with_volume("/model", |vol, inner| vol.remove(inner));
+                RELOAD.store(true, Ordering::Release);
+                mf::OK
+            }
+            _ => mf::ERR_BAD,
+        };
+        UPLOAD_STEP.store(9, Ordering::Relaxed);
+        status
+    }
+}
+
+#[task(name = "demo-rx", prio = 2, stack = 10240, on = Placement::core(0))]
 fn demo_rx(_: usize) {
     // SAFETY: this task is the ring's only user; the port keeps it forever.
     let ring = unsafe { &mut *core::ptr::addr_of_mut!(RX_RING) };
@@ -118,10 +228,24 @@ fn demo_rx(_: usize) {
         Ok(p) => p,
         Err(e) => return kprintln!("demo: {e}"),
     };
-    let mut buf = [0u8; net::UDP_SLOT - 8];
+    // The datagram buffer and the upload state are static, not on
+    // this task's stack: the filesystem path below the upload needs the
+    // stack (the debug build overflowed 10 KiB creating the file).
+    static mut RX_BUF: [u8; net::UDP_SLOT - 8] = [0; net::UDP_SLOT - 8];
+    // SAFETY: this task is the only user of both.
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(RX_BUF) };
+    let upload = unsafe { &mut *core::ptr::addr_of_mut!(UPLOAD) };
     loop {
-        let Some(d) = port.recv(&mut buf, 500) else { continue };
+        let Some(d) = port.recv(buf, 500) else { continue };
         RING_DROPPED.store(port.dropped.load(Ordering::Relaxed), Ordering::Relaxed);
+        if let Some((u, body)) = wire::model_file::Upload::decode(&buf[..d.len]) {
+            let status = upload.take(&u, body);
+            let mut ack = [0u8; wire::model_file::ACK_LEN];
+            if let Some(n) = (wire::model_file::Ack { status, expected: upload.expected }).encode(&mut ack) {
+                net::udp_send(d.src_ip, d.src_port, wire::PORT_WINDOW, &ack[..n]);
+            }
+            continue;
+        }
         let Some((w, samples)) = wire::Window::decode(&buf[..d.len]) else {
             BAD.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -215,9 +339,25 @@ impl Leds {
     }
 }
 
-#[task(name = "demo-classify", prio = 2, stack = 6144, on = Placement::core(0))]
+/// Load `/model` if there is one, else the built-in model; say which.
+fn reload_model() {
+    match model::load_file() {
+        Ok(h) => {
+            FILE_LOADS.fetch_add(1, Ordering::Relaxed);
+            kprintln!("demo: model from /model ({} bytes of program, {} of weights, scratch {})", h.program_len, h.weights_len, h.scratch);
+        }
+        Err(e) => {
+            model::use_builtin();
+            kprintln!("demo: built-in model ({e})");
+        }
+    }
+}
+
+#[task(name = "demo-classify", prio = 2, stack = 12288, on = Placement::core(0))]
 fn demo_classify(_: usize) {
-    let regions = model::prepare();
+    model::prepare();
+    sleep_ms(2000); // the root filesystem mounts during boot
+    reload_model();
     let mut leds = Leds::take();
     let mut state = rules::State::new();
     leds.show(state.led());
@@ -225,6 +365,9 @@ fn demo_classify(_: usize) {
     let mut gap_age = u32::MAX;
     let mut last_at = timer::ticks();
     loop {
+        if RELOAD.swap(false, Ordering::AcqRel) {
+            reload_model();
+        }
         let Some(job) = JOBS.recv_timeout(100) else {
             // A stream that stops for longer than the restart gap starts
             // its calibration again when it returns.
@@ -244,7 +387,7 @@ fn demo_classify(_: usize) {
         let recent_gap = gap_age < rules::MAJORITY_OF as u32;
         // SAFETY: the slot is ours until released below.
         let samples = unsafe { &(*core::ptr::addr_of!(SLOT_SAMPLES))[job.slot as usize] };
-        let result = model::infer(&regions, samples);
+        let result = model::infer(samples);
         SLOT_BUSY[job.slot as usize].store(false, Ordering::Release);
         match result {
             Some((scores, us)) => {
@@ -266,12 +409,13 @@ fn demo_classify(_: usize) {
     }
 }
 
-thyra_cmd::command!("demo", "demo [model [OFFSET] | poke REG VAL]: the NPU demo's state and counters; `model` runs the held-out check on the accelerator, `poke` writes one of the block's registers (word index, hex)", |args| {
+thyra_cmd::command!("demo", "demo [model | reload | poke REG VAL]: the NPU demo's state and counters; `model` runs the held-out check on the accelerator, `reload` re-reads /model, `poke` writes one of the block's registers (word index, hex)", |args| {
     let mut words = args.split_whitespace();
     match words.next() {
-        Some("model") => {
-            let fourth = words.next().and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok());
-            return model::check(fourth);
+        Some("model") => return model::check(),
+        Some("reload") => {
+            RELOAD.store(true, Ordering::Release);
+            return kprintln!("  the classifier reloads /model before its next window");
         }
         Some("poke") => {
             let reg = words.next().and_then(|w| w.parse::<u16>().ok());
@@ -296,14 +440,16 @@ thyra_cmd::command!("demo", "demo [model [OFFSET] | poke REG VAL]: the NPU demo'
         BEACONS_FAILED.load(Ordering::Relaxed)
     );
     kprintln!(
-        "  windows seen {}, answered {}, sequence gaps {}, dropped by the ring {}, queue full {}, malformed {}, block failed {}",
+        "  windows seen {}, answered {}, sequence gaps {}, dropped by the ring {}, queue full {}, malformed {}, block failed {}; upload datagrams {}, upload step {}",
         SEEN.load(Ordering::Relaxed),
         ANSWERED.load(Ordering::Relaxed),
         GAPS.load(Ordering::Relaxed),
         RING_DROPPED.load(Ordering::Relaxed),
         QUEUE_FULL.load(Ordering::Relaxed),
         BAD.load(Ordering::Relaxed),
-        BLOCK_FAILED.load(Ordering::Relaxed)
+        BLOCK_FAILED.load(Ordering::Relaxed),
+        UPLOADS.load(Ordering::Relaxed),
+        UPLOAD_STEP.load(Ordering::Relaxed)
     );
     let (irqs, irq_status) = thyra_drivers::mcxn::npu::irq_stats();
     let ticks = timer::ticks().max(1);
@@ -311,6 +457,12 @@ thyra_cmd::command!("demo", "demo [model [OFFSET] | poke REG VAL]: the NPU demo'
         "  core 0 idle {} % of {} s; block interrupts {irqs}, status seen {irq_status:#010x}",
         thyra_kernel::sched::idle_cpu_ticks(0).saturating_mul(100) / ticks,
         ticks / timer::TICK_HZ as u32
+    );
+    let (from_file, plen, wlen) = model::source();
+    kprintln!(
+        "  model: {} ({plen} bytes of program, {wlen} of weights), loaded from the file {} times",
+        if from_file { "/model" } else { "built in" },
+        FILE_LOADS.load(Ordering::Relaxed)
     );
     let last = LAST_CLASS.load(Ordering::Relaxed) as usize;
     kprintln!(

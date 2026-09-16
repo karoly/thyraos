@@ -121,7 +121,8 @@ cannot.
   selected by the image's `board-app` feature and built with
   `cargo xtask run pico --board-app`
   (`projects/examples/boards/pico`, `soc/imx7d/a7/Cargo.toml:33-34`).
-  The FRDM image has no such feature yet.
+  The FRDM image has one now: `cargo xtask build mcxn --board-app
+  --release` (release, since phase 5).
 - **The dataset** is "Bearing database, Evaluation of isolated cases"
   (Zenodo record 8241764, CC-BY 4.0, 728 MB): a spherical roller
   bearing on a test rig at 500 rpm under a 400 kg load, three
@@ -380,6 +381,66 @@ program without the core and would raise one interrupt at the end;
 its bytecode base register is still the open bet in the recipe. `demo`
 prints the idle fraction and the interrupt count.
 
+**Phase 5 (built 16 September 2026; its proof on the board follows).**
+The model is a file: `/model` on the root filesystem (the QSPI
+flash), a 32-byte header (`wire::model_file`: window, classes, the
+program's and the weights' lengths, the scratch) followed by the
+compiler's program and the weights. The classifier reads it into RAM
+buffers at start and whenever it changes, between windows, and runs
+the built-in model when there is none or when the file does not fit
+this image. `npu-demo model pack` builds the file from a model
+directory, `put` sends it to the board over the window port, a
+kilobyte at a time with an acknowledgement each and a checksum on the
+commit, straight into the file as it arrives; `remove` deletes it.
+The receive task writes the file, so no task or ring was added; two
+stacks grew for the filesystem's needs (the receive task's to 10 KiB,
+the classifier's to 12 KiB) and the ring lost a slot to pay for them.
+
+Getting there took a detour worth recording. The first uploads killed
+the board silently, and the console had died with the MCU-Link, so
+the fault handler and the panic handler now leave a record in RAM
+(`_thyra_last_fault`, `_thyra_last_panic`) that the debug probe reads.
+It said: the receive task overflowed its 10 KiB stack inside
+littlefs's path resolution while creating the file (the debug build's
+frames; a read from the 12 KiB classifier had passed), and the thread
+died holding the mounts mutex, at which the kernel's exit path hits
+its debug assertion ("thread exited holding a mutex") and parks the
+core: one overflow, a dead board. The debug image was at the edge of
+its RAM (the loader's 32 KiB arena and the shell's 24 KiB stack are
+the large fixed costs), so the demo image is now built in release
+(`cargo xtask build mcxn --board-app --release`), where the same
+stacks are ample. Two things for the kernel's list: a thread the
+fault handler terminates should release its mutexes rather than
+assert, and the crash records deserve a `crash` command.
+
+The release image then never got a DHCP lease, deterministically,
+where the debug image leases in 20 ms, and the suite had only ever
+run this board in debug. The debug probe found it: every Ethernet
+register identical to the working image, frames queued in the MAC's
+receive FIFO, and the DMA's current-descriptor registers zero, so
+the DMA engine had never fetched a descriptor. The cause was in the
+driver's DMA software reset: it polled the self-clearing reset bit
+for "clear" straight after setting it, and an optimized build reads
+it back before the block has raised it, takes that for done, and
+programs the rings while the reset is still in flight. The wait now
+sees the bit rise first, and so does the MDIO busy wait, which had
+the same shape (`os/drivers/src/dwmac.rs`, shared with the i.MX 7).
+A general rule for this tree's drivers: a self-clearing bit is
+waited up before it is waited down.
+
+With that, the proof (MEASURED, 16 September 2026, the release image,
+200 healthy held-out windows each time): the built-in model answers
+92.0 % right; `npu-demo model put` sends a different model (the
+un-averaged one, 9,996 bytes in 0.6 s) and the same windows come back
+71.4 % right, no rebuild; a reset through the probe and the board
+loads the file at boot and answers 71.5 %; `remove` and it is back at
+92.0 %; the built-in model sent as a file gives 92.0 % again. Two
+side results. The release build takes 0.86 ms per window on the
+block with the weights in flash and 0.68 ms with the file's weights
+in RAM, against 4.6 ms in debug, so the interrupt path's cost in
+phase 4 was the debug build's context switch, not the block's; and
+the demo image is a release image from here on.
+
 ## Phases and their proofs
 
 Each phase is useful on its own and leaves the tree working.
@@ -407,7 +468,8 @@ Each phase is useful on its own and leaves the tree working.
    second, and the suite still passes. (Done: 99 %, as the status
    records; the wait is a kernel semaphore released by the handler.)
 5. **The model as a file.** Proof: replacing `/model` on the root
-   filesystem changes the verdicts without a rebuild.
+   filesystem changes the verdicts without a rebuild, and the file
+   survives a reboot. (Done, as the status records.)
 
 ## The bets
 

@@ -21,3 +21,23 @@ and the measurements are in `docs/plan-npu-demo.md`.
 
 Trained on "Bearing database, Evaluation of isolated cases" (Zenodo
 record 8241764, Universidad Politécnica de Madrid, CC-BY 4.0).
+
+## As a file on the board
+
+The same model can live on the board's root filesystem as `/model`
+instead of in the image (the board loads the file when it exists and
+falls back to the built-in model otherwise):
+
+```sh
+npu-demo model pack --dir projects/examples/boards/frdm-mcxn947/model \
+  --out model.bin --scratch 2880      # the compiler's scratchSize
+npu-demo model put --board 192.168.1.56 --file model.bin
+npu-demo model remove --board 192.168.1.56
+```
+
+The file is a 32-byte header (`wire::model_file`), the program, the
+weights. It must match the image's window (960), classes (4) and
+buffer sizes (program up to 2624 bytes, weights up to 7424, scratch up
+to 2880: the shipped model's sizes, since the debug image is at the
+edge of its RAM); a file that does not is refused with a message and
+the built-in model stays.

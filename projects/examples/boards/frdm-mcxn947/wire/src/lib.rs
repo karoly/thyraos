@@ -12,6 +12,8 @@ pub const VERSION: u8 = 1;
 pub const KIND_WINDOW: u8 = 1;
 pub const KIND_VERDICT: u8 = 2;
 pub const KIND_BEACON: u8 = 3;
+pub const KIND_MODEL: u8 = 4;
+pub const KIND_MODEL_ACK: u8 = 5;
 
 /// Windows go to this port on the board.
 pub const PORT_WINDOW: u16 = 7700;
@@ -526,5 +528,174 @@ mod rule_tests {
         t.restart();
         assert!(t.calibrating());
         assert_eq!(t.led(), LED_BLUE);
+    }
+}
+
+/// The model as a file (`/model` on the board's root filesystem) and
+/// the datagrams that put it there. The file is a 32-byte header, the
+/// compiler's sequencer program, then the weights; the board loads it
+/// into RAM at start and whenever it changes, and falls back to the
+/// model built into the image when there is none.
+pub mod model_file {
+    use super::{get16, get32, put16, put32};
+
+    pub const MAGIC: u32 = 0x4D59_4854; // "THYM"
+    pub const VERSION: u16 = 1;
+    pub const HEADER_LEN: usize = 32;
+    /// Uploads go to the window port; the kind tells them apart.
+    pub const PORT: u16 = super::PORT_WINDOW;
+    /// Upload datagrams: a chunk of the file at an offset, the commit
+    /// once every chunk is in, or a request to remove the file.
+    pub const KIND_CHUNK: u8 = 1;
+    pub const KIND_COMMIT: u8 = 2;
+    pub const KIND_REMOVE: u8 = 3;
+    pub const UPLOAD_HEADER_LEN: usize = 16;
+    pub const CHUNK_MAX: usize = 512;
+    pub const ACK_LEN: usize = 16;
+    /// Ack statuses.
+    pub const OK: u8 = 0;
+    pub const ERR_ORDER: u8 = 1;
+    pub const ERR_WRITE: u8 = 2;
+    pub const ERR_SUM: u8 = 3;
+    pub const ERR_BAD: u8 = 4;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Header {
+        pub window: u16,
+        pub classes: u8,
+        pub program_len: u32,
+        pub weights_len: u32,
+        /// The scratch the program needs (the compiler's `scratchSize`).
+        pub scratch: u32,
+    }
+
+    impl Header {
+        pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+            if out.len() < HEADER_LEN {
+                return None;
+            }
+            out[..HEADER_LEN].fill(0);
+            put32(&mut out[0..], MAGIC);
+            put16(&mut out[4..], VERSION);
+            put16(&mut out[6..], self.window);
+            out[8] = self.classes;
+            put32(&mut out[12..], self.program_len);
+            put32(&mut out[16..], self.weights_len);
+            put32(&mut out[20..], self.scratch);
+            Some(HEADER_LEN)
+        }
+
+        pub fn decode(buf: &[u8]) -> Option<Header> {
+            if buf.len() < HEADER_LEN || get32(buf) != MAGIC || get16(&buf[4..]) != VERSION {
+                return None;
+            }
+            Some(Header { window: get16(&buf[6..]), classes: buf[8], program_len: get32(&buf[12..]), weights_len: get32(&buf[16..]), scratch: get32(&buf[20..]) })
+        }
+
+        pub fn file_len(&self) -> usize {
+            HEADER_LEN + self.program_len as usize + self.weights_len as usize
+        }
+    }
+
+    /// A simple sum over the file's bytes, carried by the commit.
+    pub fn checksum(bytes: &[u8]) -> u32 {
+        bytes.iter().fold(0u32, |a, &b| a.wrapping_mul(31).wrapping_add(b as u32))
+    }
+
+    /// An upload datagram's header: kind, offset, total length, and for
+    /// the commit the checksum; the chunk's bytes follow.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Upload {
+        pub kind: u8,
+        pub offset: u32,
+        pub total: u32,
+        pub sum: u32,
+    }
+
+    impl Upload {
+        pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+            if out.len() < UPLOAD_HEADER_LEN {
+                return None;
+            }
+            super::common(out, super::KIND_MODEL);
+            out[6] = self.kind;
+            put32(&mut out[8..], self.offset);
+            put32(&mut out[12..], self.total);
+            // The checksum rides in the window's slot of a commit.
+            if self.kind == KIND_COMMIT {
+                put32(&mut out[8..], self.sum);
+            }
+            Some(UPLOAD_HEADER_LEN)
+        }
+
+        pub fn decode(buf: &[u8]) -> Option<(Upload, &[u8])> {
+            if super::kind(buf)? != super::KIND_MODEL || buf.len() < UPLOAD_HEADER_LEN {
+                return None;
+            }
+            let kind = buf[6];
+            let (offset, sum) = if kind == KIND_COMMIT { (0, get32(&buf[8..])) } else { (get32(&buf[8..]), 0) };
+            let u = Upload { kind, offset, total: get32(&buf[12..]), sum };
+            if u.kind == KIND_CHUNK && buf.len() - UPLOAD_HEADER_LEN > CHUNK_MAX {
+                return None;
+            }
+            Some((u, &buf[UPLOAD_HEADER_LEN..]))
+        }
+    }
+
+    /// The board's answer to an upload datagram: the offset it now
+    /// expects, and a status.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Ack {
+        pub status: u8,
+        pub expected: u32,
+    }
+
+    impl Ack {
+        pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+            if out.len() < ACK_LEN {
+                return None;
+            }
+            super::common(out, super::KIND_MODEL_ACK);
+            out[6] = self.status;
+            put32(&mut out[8..], self.expected);
+            put32(&mut out[12..], 0);
+            Some(ACK_LEN)
+        }
+
+        pub fn decode(buf: &[u8]) -> Option<Ack> {
+            if super::kind(buf)? != super::KIND_MODEL_ACK || buf.len() < ACK_LEN {
+                return None;
+            }
+            Some(Ack { status: buf[6], expected: get32(&buf[8..]) })
+        }
+    }
+}
+
+#[cfg(test)]
+mod model_file_tests {
+    use super::model_file::*;
+
+    #[test]
+    fn the_header_and_the_upload_datagrams_round_trip() {
+        let h = Header { window: 960, classes: 4, program_len: 2592, weights_len: 7372, scratch: 2880 };
+        let mut b = [0u8; HEADER_LEN];
+        h.encode(&mut b).unwrap();
+        assert_eq!(Header::decode(&b), Some(h));
+        assert_eq!(h.file_len(), 32 + 2592 + 7372);
+        let u = Upload { kind: KIND_CHUNK, offset: 1024, total: 9996, sum: 0 };
+        let mut d = [0u8; UPLOAD_HEADER_LEN + 3];
+        u.encode(&mut d).unwrap();
+        d[UPLOAD_HEADER_LEN..].copy_from_slice(&[7, 8, 9]);
+        let (back, body) = Upload::decode(&d).unwrap();
+        assert_eq!(back, u);
+        assert_eq!(body, &[7, 8, 9]);
+        let c = Upload { kind: KIND_COMMIT, offset: 0, total: 9996, sum: checksum(&[1, 2, 3]) };
+        let mut e = [0u8; UPLOAD_HEADER_LEN];
+        c.encode(&mut e).unwrap();
+        assert_eq!(Upload::decode(&e).unwrap().0, c);
+        let a = Ack { status: ERR_ORDER, expected: 2048 };
+        let mut f = [0u8; ACK_LEN];
+        a.encode(&mut f).unwrap();
+        assert_eq!(Ack::decode(&f), Some(a));
     }
 }

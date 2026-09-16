@@ -24,9 +24,17 @@
 //!       live controls, the verdicts, the LED, the tally (`serve.rs`,
 //!       `page.html`). The board's address can be set on the page.
 //!
+//!   npu-demo model pack --dir MODELDIR --out model.bin [--scratch N]
+//!   npu-demo model put --board IP --file model.bin
+//!   npu-demo model remove --board IP
+//!       The model as a file on the board (`modelfile.rs`): built from
+//!       a model directory, sent to /model, or removed so the board
+//!       falls back to the model in its image.
+//!
 //! Standard library only (docs/plan-npu-demo.md).
 
 mod dataset;
+mod modelfile;
 mod serve;
 mod stream;
 
@@ -98,12 +106,27 @@ fn main() {
                 }
             }
         }
+        Some("model") => {
+            let board = arg(&args, "--board").and_then(|s| s.parse::<Ipv4Addr>().ok());
+            match (args.get(2).map(String::as_str), board, arg(&args, "--dir"), arg(&args, "--out"), arg(&args, "--file")) {
+                (Some("pack"), _, Some(dir), Some(out), _) => modelfile::pack(std::path::Path::new(&dir), std::path::Path::new(&out), arg(&args, "--scratch").and_then(|s| s.parse().ok()).unwrap_or(2880)),
+                (Some("put"), Some(board), _, _, Some(file)) => modelfile::put(board, std::path::Path::new(&file)),
+                (Some("remove"), Some(board), _, _, _) => modelfile::remove(board),
+                _ => {
+                    eprintln!("usage: npu-demo model pack --dir MODELDIR --out model.bin [--scratch N]");
+                    eprintln!("       npu-demo model put --board IP --file model.bin");
+                    eprintln!("       npu-demo model remove --board IP");
+                    2
+                }
+            }
+        }
         _ => {
             eprintln!("usage: npu-demo discover [--secs N]");
             eprintln!("       npu-demo check --board IP [--windows N] [--rate PER_S] [--soak SECS] [--samples W] [--axes 1|3]");
             eprintln!("       npu-demo dataset --dir PATH [--samples W]");
             eprintln!("       npu-demo stream --board IP --dir PATH --model model.json [options]");
             eprintln!("       npu-demo serve --dir PATH --model model.json [--board IP] [--http PORT]");
+            eprintln!("       npu-demo model pack|put|remove ...");
             2
         }
     };
