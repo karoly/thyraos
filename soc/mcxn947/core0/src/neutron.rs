@@ -145,7 +145,7 @@ pub fn run_model(mode: &str) {
     unsafe { neutronDeinit() };
 
     // Now ours, on the same block, after its own reset pulse.
-    let regions = model::prepare();
+    model::prepare();
     let (mut agree, mut ours_failed) = (0, 0);
     let mut nxp_vs_host = [0u32; 5];
     let mut first_diff: Option<(usize, [i8; 4], [i8; 4])> = None;
@@ -154,7 +154,7 @@ pub fn run_model(mode: &str) {
         let mut w = [0u8; model::WINDOW];
         w.copy_from_slice(&golden_in[i * model::WINDOW..(i + 1) * model::WINDOW]);
         let nxp = unsafe { (*ptr::addr_of!(NXP_OUT))[i] };
-        let Some((ours, us)) = model::infer(&regions, &w) else {
+        let Some((ours, us)) = model::infer(&w) else {
             ours_failed += 1;
             continue;
         };
