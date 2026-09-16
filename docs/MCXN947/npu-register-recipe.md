@@ -179,4 +179,6 @@ the gap to the bound is twelve jobs of programming and polling). No
 NXP code runs on the board; the compiler's program and weights are the
 only vendor artifacts, and they are data.
 
-The reproduction is in [tools/neutron](../../tools/neutron/README.md).
+What the accelerator is for in practice, with these numbers, is
+[os/drivers/src/mcxn/npu.md](../../os/drivers/src/mcxn/npu.md). The
+reproduction is in [tools/neutron](../../tools/neutron/README.md).

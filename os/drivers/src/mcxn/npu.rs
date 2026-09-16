@@ -1,5 +1,7 @@
 //! The eIQ Neutron N1-16 neural accelerator (target `mcxn94x`, internal
-//! `n010c`): a Neutron-C part, so the Cortex-M33 is its controller. It
+//! `n010c`): a Neutron-C part, so the Cortex-M33 is its controller.
+//! What the block is for, in this board's measured numbers, is in
+//! `npu.md` beside this file. It
 //! has no published register map; this driver is built from what NXP's
 //! own eIQ Neutron compiler prints in sequencer mode, the exact
 //! `(register, value)` writes the hardware performs for a layer, read
