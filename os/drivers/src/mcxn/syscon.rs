@@ -215,6 +215,8 @@ pub const POWERQUAD: Periph = Periph { set: 2, bit: 1 << 19 };
 /// The Ethernet MAC: `AHBCLKCTRL2` and `PRESETCTRL2` bit 2, NXP's
 /// `kCLOCK_Enet` and `kENET_RST_SHIFT_RSTn`.
 pub const ENET: Periph = Periph { set: 2, bit: 1 << 2 };
+/// FlexCAN0 (`AHBCLKCTRL2.FLEXCAN0`, bit 14, header).
+pub const FLEXCAN0: Periph = Periph { set: 2, bit: 1 << 14 };
 pub const PORT2: Periph = Periph { set: 0, bit: 1 << 15 };
 pub const PORT3: Periph = Periph { set: 0, bit: 1 << 16 };
 pub const PORT4: Periph = Periph { set: 0, bit: 1 << 17 };
@@ -286,6 +288,21 @@ pub enum FlexcommClock {
 /// Feed LP_FLEXCOMM `index` from `clock`, through an undivided and
 /// un-halted divider. The divider word is written the way NXP's
 /// driver writes it: reset first, then the divisor.
+/// `FLEXCAN0CLKSEL` at 0x5A0 and `FLEXCAN0CLKDIV` at 0x5A4, then the
+/// same pair for FLEXCAN1 at 0x5A8 (header). The selector: 1 PLL0,
+/// 2 CLKIN, 3 FRO_HF, 5 PLL1_clk0, 6 USB PLL; 0, 4 and 7 no clock.
+const FLEXCANCLKSEL: usize = SYSCON + 0x5A0;
+const FLEXCANCLKDIV: usize = SYSCON + 0x5A4;
+pub const FLEXCAN_CLK_FRO_HF: u32 = 3;
+
+/// Feed FlexCAN `index` from `sel`, divided by `div` (1 to 256), with
+/// the divider held in reset while the source changes.
+pub fn flexcan_clock(index: usize, sel: u32, div: u32) {
+    set(FLEXCANCLKDIV + index * 8, CLKDIV_RESET | CLKDIV_HALT);
+    set(FLEXCANCLKSEL + index * 8, sel & 7);
+    set(FLEXCANCLKDIV + index * 8, div.clamp(1, 256) - 1);
+}
+
 pub fn flexcomm_clock(index: usize, clock: FlexcommClock) {
     set(FLEXCOMMCLKDIV + index * 4, CLKDIV_RESET | CLKDIV_HALT);
     set(FCCLKSEL + index * 4, clock as u32);

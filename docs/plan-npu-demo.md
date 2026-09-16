@@ -245,6 +245,11 @@ three tasks and a command:
   the held-out margins set.
 - `demo` at the shell prints the state and the counters (phase 4 adds
   the core's idle fraction).
+- `demo-can` (added 16 September 2026, with the CAN driver): CAN0 at
+  500 kbit/s, a heartbeat every second on identifier 0x321 carrying the
+  LED state, the last class, and the windows seen, and every frame on
+  0x123 echoed back on 0x321, so a node on the bus can check the link
+  and read the machine's state without Ethernet or the console.
 
 In the first version the compiled program and weights are embedded in
 the image, as `npunxp` embeds them today; the fourth phase moves them to

@@ -988,6 +988,73 @@ thyra_cmd::command!("conv8", "conv8: one INT8 convolution layer on this core, ti
     );
 });
 
+fn can_frame_line(f: &thyra_drivers::mcxn::flexcan::Frame) -> ([u8; 40], usize) {
+    // "id 0x123 std len 8  00 11 22 ..." without core::fmt in the hot path.
+    let mut out = [0u8; 40];
+    let mut n = 0;
+    for &b in &f.data[..f.len as usize] {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        out[n] = HEX[(b >> 4) as usize];
+        out[n + 1] = HEX[(b & 15) as usize];
+        out[n + 2] = b' ';
+        n += 3;
+    }
+    (out, n)
+}
+
+thyra_cmd::command!("can", "can up [BITRATE] [loop] | send ID [HEX..] | recv [N] [MS] | stat | listen on|off | rd OFF: FlexCAN0 on P1.10/P1.11", |args| {
+    use thyra_drivers::mcxn::flexcan;
+    let mut w = args.split_whitespace();
+    match w.next() {
+        Some("up") => {
+            let rate = w.next().and_then(|s| s.parse().ok()).unwrap_or(500_000);
+            let lb = w.next() == Some("loop");
+            match flexcan::up(rate, lb) {
+                Ok(()) => kprintln!("  CAN0 up at {rate} bit/s{}", if lb { " (loopback)" } else { "" }),
+                Err(e) => kprintln!("  can: {e}"),
+            }
+        }
+        Some("send") => {
+            let Some(id) = w.next().and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()) else {
+                return kprintln!("  usage: can send ID [HEX..]");
+            };
+            let mut data = [0u8; 8];
+            let mut n = 0;
+            for b in w.take(8) {
+                if let Ok(v) = u8::from_str_radix(b, 16) {
+                    data[n] = v;
+                    n += 1;
+                }
+            }
+            let f = flexcan::Frame::new(id, &data[..n]);
+            kprintln!("  {}", if flexcan::send(&f, 2_000_000) { "sent" } else { "not acknowledged (no other node? bus off?)" });
+        }
+        Some("recv") => {
+            let count: u32 = w.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+            let ms: u32 = w.next().and_then(|s| s.parse().ok()).unwrap_or(2000);
+            for _ in 0..count {
+                match flexcan::recv(ms / 10) {
+                    Some(f) => {
+                        let (line, n) = can_frame_line(&f);
+                        kprintln!("  id {:#05x} {} len {} {}", f.id, if f.extended { "ext" } else { "std" }, f.len, core::str::from_utf8(&line[..n]).unwrap_or(""));
+                    }
+                    None => return kprintln!("  nothing in {ms} ms"),
+                }
+            }
+        }
+        Some("stat") => {
+            let (fault, txe, rxe, tx, rx, irqs, over) = flexcan::stats();
+            kprintln!("  fault state {} (0 active, 1 passive, 2 bus off), errors tx {txe} rx {rxe}; frames sent {tx}, received {rx}, interrupts {irqs}, overruns {over}", fault);
+        }
+        Some("listen") => flexcan::listen_only(w.next() == Some("on")),
+        Some("rd") => {
+            let off = w.next().and_then(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+            kprintln!("  +{off:#05x} = {:#010x}", flexcan::raw(off));
+        }
+        _ => kprintln!("  usage: can up [BITRATE] [loop] | send ID [HEX..] | recv [N] [MS] | stat | listen on|off | rd OFF"),
+    }
+});
+
 #[cfg(feature = "npu-nxp")]
 thyra_cmd::command!("npunxp", "npunxp [trace|native|replay|model]: run one convolution on the NPU through NXP's runtime and check it; `trace` logs every register write, `native` replays the program through our own driver", |args| {
     match args.trim() {

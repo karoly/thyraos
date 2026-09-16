@@ -385,9 +385,31 @@ Type-C only; bet: FS is not connected, settled by the schematic).
 **Verification**: the host enumerates a CDC ACM device and the shell
 answers on it.
 
-## Phase 13: CAN
+## Phase 13: CAN (classic frames done 2026-09-16)
 
 **What**: CAN FD frames through the TJA1152.
+
+Done and verified: `thyra_drivers::mcxn::flexcan` brings CAN0 up at a
+chosen bit rate from FRO_HF (48 MHz, 16 quanta per bit, the sample
+point at 81 %), receives every identifier into eight message buffers
+by interrupt, and sends from a ninth. Against a CANalyst-II class USB
+adapter on the header at 500 kbit/s (`tools/can/canpeer.py`): the
+demo image's heartbeat once a second on 0x321, and 200 frames sent on
+0x123 all echoed back within 0.2 s (MEASURED). The transceiver passed
+frames in its default state, as bet; the board example for this part
+does not configure it either. Register facts from the device header
+(`MCXN947_cm33_core0.h`: base, IRQ 62, the clock selector at 0x5A0
+with 3 = FRO_HF, `AHBCLKCTRL2` bit 14, 32 buffers with FD) and the
+example's pin table (P1.10 and P1.11 on function 11). The `can` shell
+command (up, send, recv, stat, listen, rd) is built but untried: the
+MCU-Link's console side was dead the day this was done, and the task
+path proved the driver. Two things remain: FD frames (the block has
+them; the adapter at hand is classic only, so a second FD node is
+needed to prove them) and a `/dev/can0`.
+
+Two facts about that adapter: python-can's `canalystii` backend numbers
+the socket labelled CAN1 as channel 0, and it pads every frame's data to
+8 bytes, so the DLC is the truth.
 
 **Registers**: `CAN0` at 0x400D_4000, IRQ 62, pins P1.10/P1.11 (SDK
 flexcan examples; the mux number is in the example's pin_mux.c

@@ -7,6 +7,11 @@
 //! page and its test. The plan, the wire format and the numbers that
 //! judge each phase are in `docs/plan-npu-demo.md`.
 //!
+//! The image is built in release (`cargo xtask build mcxn --board-app
+//! --release`): the debug build's frames overflowed these stacks in the
+//! filesystem paths, and the image sits at the edge of the RAM the
+//! linker gives this core; the stacks below are release sizes.
+//!
 //! Three tasks. `demo-net` brings the link up and sends a beacon once
 //! a second. `demo-rx` owns the window port: it checks each window's
 //! header, notes sequence gaps, and hands the samples to `demo-classify`
@@ -220,7 +225,7 @@ impl Upload {
     }
 }
 
-#[task(name = "demo-rx", prio = 2, stack = 10240, on = Placement::core(0))]
+#[task(name = "demo-rx", prio = 2, stack = 8192, on = Placement::core(0))]
 fn demo_rx(_: usize) {
     // SAFETY: this task is the ring's only user; the port keeps it forever.
     let ring = unsafe { &mut *core::ptr::addr_of_mut!(RX_RING) };
@@ -353,7 +358,7 @@ fn reload_model() {
     }
 }
 
-#[task(name = "demo-classify", prio = 2, stack = 12288, on = Placement::core(0))]
+#[task(name = "demo-classify", prio = 2, stack = 8192, on = Placement::core(0))]
 fn demo_classify(_: usize) {
     model::prepare();
     sleep_ms(2000); // the root filesystem mounts during boot
@@ -409,6 +414,61 @@ fn demo_classify(_: usize) {
     }
 }
 
+/// The bus side of the demo: CAN0 at 500 kbit/s, a heartbeat every
+/// second on identifier 0x321 (the LED state, the last class and its
+/// confidence, the windows seen), and every frame received on 0x123
+/// echoed back on 0x321 with its data, so a peer on the bus can check
+/// the link without the console. Frames sent and received are counted
+/// for `demo`.
+static CAN_TX: AtomicU32 = AtomicU32::new(0);
+static CAN_RX: AtomicU32 = AtomicU32::new(0);
+static CAN_UP: AtomicBool = AtomicBool::new(false);
+pub const CAN_HEARTBEAT_ID: u32 = 0x321;
+pub const CAN_ECHO_ID: u32 = 0x123;
+
+#[task(name = "demo-can", prio = 3, stack = 2048, on = Placement::core(0))]
+fn demo_can(_: usize) {
+    use thyra_drivers::mcxn::flexcan;
+    sleep_ms(1000);
+    if let Err(e) = flexcan::up(500_000, false) {
+        return kprintln!("demo: CAN: {e}");
+    }
+    CAN_UP.store(true, Ordering::Release);
+    let mut last_beat = timer::ticks();
+    loop {
+        if let Some(f) = flexcan::recv(20) {
+            CAN_RX.fetch_add(1, Ordering::Relaxed);
+            if f.id == CAN_ECHO_ID && !f.extended {
+                let mut reply = f;
+                reply.id = CAN_HEARTBEAT_ID;
+                if flexcan::send(&reply, 200_000) {
+                    CAN_TX.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        if timer::ticks().wrapping_sub(last_beat) >= timer::TICK_HZ as u32 {
+            last_beat = timer::ticks();
+            let seen = SEEN.load(Ordering::Relaxed);
+            let beat = flexcan::Frame::new(
+                CAN_HEARTBEAT_ID,
+                &[
+                    LED.load(Ordering::Relaxed) as u8,
+                    LAST_CLASS.load(Ordering::Relaxed) as u8,
+                    0,
+                    0,
+                    seen as u8,
+                    (seen >> 8) as u8,
+                    (seen >> 16) as u8,
+                    (seen >> 24) as u8,
+                ],
+            );
+            if flexcan::send(&beat, 200_000) {
+                CAN_TX.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 thyra_cmd::command!("demo", "demo [model | reload | poke REG VAL]: the NPU demo's state and counters; `model` runs the held-out check on the accelerator, `reload` re-reads /model, `poke` writes one of the block's registers (word index, hex)", |args| {
     let mut words = args.split_whitespace();
     match words.next() {
@@ -458,6 +518,15 @@ thyra_cmd::command!("demo", "demo [model | reload | poke REG VAL]: the NPU demo'
         thyra_kernel::sched::idle_cpu_ticks(0).saturating_mul(100) / ticks,
         ticks / timer::TICK_HZ as u32
     );
+    {
+        let (fault, txe, rxe, _, _, irqs, over) = thyra_drivers::mcxn::flexcan::stats();
+        kprintln!(
+            "  CAN0 {}: sent {}, received {}, fault state {fault}, errors tx {txe} rx {rxe}, interrupts {irqs}, overruns {over}",
+            if CAN_UP.load(Ordering::Acquire) { "up at 500 kbit/s" } else { "down" },
+            CAN_TX.load(Ordering::Relaxed),
+            CAN_RX.load(Ordering::Relaxed)
+        );
+    }
     let (from_file, plen, wlen) = model::source();
     kprintln!(
         "  model: {} ({plen} bytes of program, {wlen} of weights), loaded from the file {} times",
