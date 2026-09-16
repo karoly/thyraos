@@ -18,5 +18,6 @@ thyra-kernel = { path = "../../../../os/kernel" }
 thyra-cmd = { path = "../../../../os/cmd" }
 thyra-shell = { path = "../../../../os/shell" }
 thyra-platform = { path = "../../../../os/platform", features = ["eth-mcxn", "root-mount"] }
+thyra-drivers = { path = "../../../../os/drivers" }
 board-current = { path = "../../../../bsp/current" }
 thyra-npu-demo-wire = { path = "wire" }

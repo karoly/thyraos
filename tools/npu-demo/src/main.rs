@@ -6,12 +6,29 @@
 //!       window that each board answers unicast (that path works behind
 //!       a host firewall that drops unsolicited datagrams).
 //!   npu-demo check --board IP [--windows N] [--rate PER_S] [--soak SECS]
-//!       Stream synthetic windows, collect the verdicts, report what was
+//!       Stream synthetic windows (--axes 1 or 3), collect the verdicts, report what was
 //!       answered, lost, or answered late, and exit non-zero on any loss.
 //!       With --soak, stream for that many seconds instead of N windows.
+//!   npu-demo dataset --dir PATH [--samples W]
+//!       What the prepared dataset directory holds, and the window
+//!       count at that cut (the reader is `dataset.rs`).
+//!   npu-demo stream --board IP --dir PATH --model model.json [--rate PER_S]
+//!       [--held-out] [--class K] [--gain G] [--noise S] [--drop P]
+//!       [--windows N] [--min-accuracy PCT] [--quiet]
+//!       The records to the board, the verdicts back, the accuracy and
+//!       the LED states seen (`stream.rs`); exits non-zero below the
+//!       accuracy bar when one is given.
 //!
-//! Standard library only. The dataset reader and the page follow in the
-//! later phases (docs/plan-npu-demo.md).
+//!   npu-demo serve --dir PATH --model model.json [--board IP] [--http PORT]
+//!       The demo's page at http://localhost:8080/: the stream under
+//!       live controls, the verdicts, the LED, the tally (`serve.rs`,
+//!       `page.html`). The board's address can be set on the page.
+//!
+//! Standard library only (docs/plan-npu-demo.md).
+
+mod dataset;
+mod serve;
+mod stream;
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -28,9 +45,65 @@ fn main() {
     let code = match args.get(1).map(String::as_str) {
         Some("discover") => discover(arg(&args, "--secs").and_then(|s| s.parse().ok()).unwrap_or(5)),
         Some("check") => check(&args),
+        Some("dataset") => match arg(&args, "--dir") {
+            Some(dir) => dataset::inventory(std::path::Path::new(&dir), arg(&args, "--samples").and_then(|s| s.parse().ok()).unwrap_or(256)),
+            None => {
+                eprintln!("usage: npu-demo dataset --dir PATH [--samples W]");
+                2
+            }
+        },
+        Some("stream") => {
+            let board = arg(&args, "--board").and_then(|s| s.parse::<Ipv4Addr>().ok());
+            let dir = arg(&args, "--dir");
+            let model = arg(&args, "--model").map(|m| stream::Model::load(std::path::Path::new(&m)));
+            match (board, dir, model) {
+                (Some(board), Some(dir), Some(Ok(model))) => stream::run(&stream::Options {
+                    board,
+                    dir: std::path::PathBuf::from(dir),
+                    model,
+                    rate: arg(&args, "--rate").and_then(|s| s.parse().ok()).unwrap_or(3.0),
+                    held_out: args.iter().any(|a| a == "--held-out"),
+                    class: arg(&args, "--class").and_then(|s| s.parse().ok()),
+                    gain: arg(&args, "--gain").and_then(|s| s.parse().ok()).unwrap_or(1.0),
+                    noise: arg(&args, "--noise").and_then(|s| s.parse().ok()).unwrap_or(0.0),
+                    drop: arg(&args, "--drop").and_then(|s| s.parse().ok()).unwrap_or(0.0),
+                    windows: arg(&args, "--windows").and_then(|s| s.parse().ok()),
+                    min_accuracy: arg(&args, "--min-accuracy").and_then(|s| s.parse().ok()),
+                    quiet: args.iter().any(|a| a == "--quiet"),
+                }),
+                (_, _, Some(Err(e))) => {
+                    eprintln!("{e}");
+                    1
+                }
+                _ => {
+                    eprintln!("usage: npu-demo stream --board IP --dir PATH --model model.json [--rate PER_S] [--held-out] [--class K] [--gain G] [--noise S] [--drop P] [--windows N] [--min-accuracy PCT] [--quiet]");
+                    2
+                }
+            }
+        }
+        Some("serve") => {
+            // The board's address may also be set from the page.
+            let board = Some(arg(&args, "--board").and_then(|s| s.parse::<Ipv4Addr>().ok()).unwrap_or(Ipv4Addr::UNSPECIFIED));
+            let dir = arg(&args, "--dir");
+            let model = arg(&args, "--model").map(|m| stream::Model::load(std::path::Path::new(&m)));
+            match (board, dir, model) {
+                (Some(board), Some(dir), Some(Ok(model))) => serve::run(board, std::path::Path::new(&dir), model, arg(&args, "--http").and_then(|s| s.parse().ok()).unwrap_or(8080)),
+                (_, _, Some(Err(e))) => {
+                    eprintln!("{e}");
+                    1
+                }
+                _ => {
+                    eprintln!("usage: npu-demo serve --dir PATH --model model.json [--board IP] [--http PORT]");
+                    2
+                }
+            }
+        }
         _ => {
             eprintln!("usage: npu-demo discover [--secs N]");
-            eprintln!("       npu-demo check --board IP [--windows N] [--rate PER_S] [--soak SECS] [--samples W]");
+            eprintln!("       npu-demo check --board IP [--windows N] [--rate PER_S] [--soak SECS] [--samples W] [--axes 1|3]");
+            eprintln!("       npu-demo dataset --dir PATH [--samples W]");
+            eprintln!("       npu-demo stream --board IP --dir PATH --model model.json [options]");
+            eprintln!("       npu-demo serve --dir PATH --model model.json [--board IP] [--http PORT]");
             2
         }
     };
@@ -58,7 +131,7 @@ fn discover(secs: u64) -> i32 {
     probe.set_broadcast(true).ok();
     probe.set_read_timeout(Some(Duration::from_millis(100))).ok();
     // A minimal probe window: one sample per axis, sequence all-ones.
-    let header = wire::Window { label: wire::CLASS_UNKNOWN, seq: u32::MAX, rate_hz: 0, samples: 1, scale_micro: 0, zero_point: 0, speed: 0 };
+    let header = wire::Window { axes: 1, label: wire::CLASS_UNKNOWN, seq: u32::MAX, rate_hz: 0, samples: 1, scale_micro: 0, zero_point: 0, speed: 0 };
     let mut datagram = vec![0u8; header.datagram_len()];
     header.encode(&mut datagram).unwrap();
     // Probe the limited broadcast and every interface's own directed
@@ -193,9 +266,10 @@ fn check(args: &[String]) -> i32 {
     let windows: u32 = arg(args, "--windows").and_then(|s| s.parse().ok()).unwrap_or(300);
     let rate: f64 = arg(args, "--rate").and_then(|s| s.parse().ok()).unwrap_or(3.0);
     let soak: Option<u64> = arg(args, "--soak").and_then(|s| s.parse().ok());
-    let samples: u16 = arg(args, "--samples").and_then(|s| s.parse().ok()).unwrap_or(256);
-    if samples == 0 || samples > wire::MAX_SAMPLES {
-        eprintln!("check: --samples must be 1 to {}", wire::MAX_SAMPLES);
+    let samples: u16 = arg(args, "--samples").and_then(|s| s.parse().ok()).unwrap_or(480);
+    let axes: u8 = arg(args, "--axes").and_then(|s| s.parse().ok()).unwrap_or(1);
+    if samples == 0 || axes == 0 || axes > wire::AXES_MAX || samples as usize * axes as usize > wire::MAX_SAMPLE_BYTES {
+        eprintln!("check: --samples times --axes must be 1 to {}", wire::MAX_SAMPLE_BYTES);
         return 2;
     }
 
@@ -214,18 +288,19 @@ fn check(args: &[String]) -> i32 {
         None => windows,
     };
     println!(
-        "streaming {total} windows of {samples} samples x 3 axes to {to} at {rate}/s ({} bytes each)",
-        wire::WINDOW_HEADER_LEN + samples as usize * 3
+        "streaming {total} windows of {samples} samples x {axes} axes to {to} at {rate}/s ({} bytes each)",
+        wire::WINDOW_HEADER_LEN + samples as usize * axes as usize
     );
 
     let mut header = wire::Window {
+        axes,
         label: wire::CLASS_UNKNOWN,
         seq: 0,
-        rate_hz: 679,
+        rate_hz: 5000,
         samples,
         scale_micro: 3922,
-        zero_point: -128,
-        speed: 30,
+        zero_point: 0,
+        speed: 50,
     };
     let mut datagram = vec![0u8; header.datagram_len()];
     let mut sent_at: BTreeMap<u32, Instant> = BTreeMap::new();

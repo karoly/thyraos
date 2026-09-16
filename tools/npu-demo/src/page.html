@@ -1,0 +1,164 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThyraOS bearing monitor</title>
+<style>
+  :root { --bg: #f4f5f2; --card: #fff; --ink: #1f2328; --muted: #6b7280; --line: #e5e7eb; }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 20px; background: var(--bg); color: var(--ink); }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; flex: 1 1 280px; }
+  .state { display: flex; align-items: center; gap: 18px; }
+  .led { width: 88px; height: 88px; border-radius: 50%; border: 3px solid #cbd5e1; background: #dbe4ff; transition: background .3s; box-shadow: inset 0 -6px 12px rgba(0,0,0,.08); }
+  .led.blue { background: #3b6cff; } .led.green { background: #2ecc40; } .led.yellow { background: #f5c400; } .led.red { background: #e0301e; }
+  .big { font-size: 24px; font-weight: 650; }
+  .words { color: var(--muted); }
+  .age { margin-top: 6px; }
+  .age input[type=range] { width: 100%; height: 34px; accent-color: #1f2328; }
+  .ticks { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; }
+  .faults { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .faults button, .pause { padding: 8px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; cursor: pointer; font: inherit; }
+  .faults button.on { background: #1f2328; color: #fff; border-color: #1f2328; }
+  .pause { margin-top: 12px; }
+  svg.chart { display: block; width: 100%; height: 130px; background: #fafafa; border: 1px solid var(--line); border-radius: 6px; margin-top: 6px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px; vertical-align: -1px; }
+  details { margin-top: 16px; color: var(--muted); }
+  details .card { margin-top: 8px; }
+  label { display: block; margin: 6px 0; }
+  table { border-collapse: collapse; margin-top: 8px; } td, th { padding: 2px 10px; text-align: right; border-bottom: 1px solid var(--line); } th:first-child, td:first-child { text-align: left; }
+  .kv { display: grid; grid-template-columns: auto auto; gap: 2px 14px; margin-top: 8px; }
+  .kv b { font-weight: 600; }
+  .kv input { font: inherit; padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 6px; }
+  .faults-btn { padding: 3px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
+</style>
+<h1>Bearing monitor</h1>
+<p class="sub">A recorded bearing streams to the FRDM-MCXN947 over Ethernet; its neural accelerator listens and the LED shows what it hears.</p>
+<div class="row">
+  <div class="card">
+    <div class="state">
+      <div id="led" class="led"></div>
+      <div>
+        <div id="ledname" class="big">waiting for the board</div>
+        <div id="says" class="words"></div>
+        <div id="truth" class="words"></div>
+      </div>
+    </div>
+    <div class="kv" style="margin-top:12px">
+      <span>board</span><b><input id="board" type="text" size="15" placeholder="192.168.1.56" spellcheck="false"> <button id="use" class="faults-btn">use</button> <span id="boardstate" class="words"></span></b>
+      <span>accelerator</span><b id="npu">0 us per window</b>
+      <span>round trip</span><b id="rtt">0 ms</b>
+      <span>right so far</span><b id="acc">0 % of 0</b>
+      <span>windows lost</span><b id="lost">0</b>
+    </div>
+  </div>
+  <div class="card">
+    <b>Wear level</b>
+    <div class="age">
+      <input id="wear" type="range" min="0" max="100" step="1" value="0">
+      <div class="ticks"><span style="flex:0 0 30%">none</span><span style="flex:0 0 23%">slight</span><span style="flex:0 0 24%">moderate</span><span style="flex:0 0 16%">heavy</span><span>severe</span></div>
+    </div>
+    <div style="margin-top:14px"><b>Where it wears</b></div>
+    <div class="faults">
+      <button data-f="OR" class="on">outer race</button>
+      <button data-f="IR">inner race</button>
+      <button data-f="RE">rolling element</button>
+    </div>
+    <button id="pause" class="pause">Pause the machine</button>
+  </div>
+</div>
+<div class="row" style="margin-top:16px">
+  <div class="card"><b>What the sensor sends</b> <span class="words">(the last window, as the board receives it)</span>
+    <svg id="wave" class="chart" viewBox="0 0 960 130" preserveAspectRatio="none"></svg></div>
+  <div class="card"><b>What the board answered</b> <span class="words">(newest right; bar: its class, strip above: the LED)</span>
+    <svg id="hist" class="chart" viewBox="0 0 960 130" preserveAspectRatio="none"></svg>
+    <div class="legend"><span><i style="background:#2ecc40"></i>healthy</span><span><i style="background:#e0301e"></i>outer race</span><span><i style="background:#8e44ad"></i>inner race</span><span><i style="background:#f5c400"></i>rolling element</span><span><i style="background:#bbb"></i>wrong verdicts are faded</span></div></div>
+</div>
+<details>
+  <summary>Advanced: rate, gain, noise, dropped windows, the tally</summary>
+  <div class="card">
+    <label>Windows per second <input id="rate" type="range" min="1" max="20" step="1" value="3"> <span id="ratev">3</span></label>
+    <label>Gain <input id="gain" type="range" min="0.2" max="3" step="0.1" value="1"> <span id="gainv">1.0</span></label>
+    <label>Added noise, in steps of the model's input <input id="noise" type="range" min="0" max="60" step="1" value="0"> <span id="noisev">0</span></label>
+    <label>Dropped windows, % <input id="drop" type="range" min="0" max="80" step="5" value="0"> <span id="dropv">0</span></label>
+    <button id="reset" class="pause">Reset the tally</button>
+    <table id="conf_t"><tr><th>playing \ board said</th><th>normal</th><th>outer</th><th>inner</th><th>rolling</th></tr></table>
+    <p class="words">LED seen: blue <span id="l0">0</span>, green <span id="l1">0</span>, yellow <span id="l2">0</span>, red <span id="l3">0</span>; sent <span id="sent">0</span>, answered <span id="answered">0</span>, dropped by the board <span id="bdropped">0</span>; playing <span id="record"></span></p>
+  </div>
+</details>
+<script>
+const $ = id => document.getElementById(id);
+const names = ["healthy", "outer race fault", "inner race fault", "rolling element fault"];
+const ledNames = ["blue", "green", "yellow", "red"];
+const ledWords = ["calibrating", "all is well", "warning", "fault"];
+const colors = ["#2ecc40", "#e0301e", "#8e44ad", "#f5c400"];
+let paused = false, fault = "OR";
+function send() {
+  const q = new URLSearchParams({
+    wear: $("wear").value, fault, rate: $("rate").value, gain: $("gain").value,
+    noise: $("noise").value, drop: $("drop").value, paused: paused ? 1 : 0,
+  });
+  fetch("/set?" + q.toString()).catch(() => {});
+}
+for (const id of ["wear", "rate", "gain", "noise", "drop"]) {
+  $(id).addEventListener("input", () => {
+    $("ratev").textContent = $("rate").value; $("gainv").textContent = (+$("gain").value).toFixed(1);
+    $("noisev").textContent = $("noise").value; $("dropv").textContent = $("drop").value;
+    send();
+  });
+}
+for (const b of document.querySelectorAll(".faults button")) {
+  b.onclick = () => { fault = b.dataset.f; document.querySelectorAll(".faults button").forEach(x => x.classList.toggle("on", x === b)); send(); };
+}
+let boardShown = false;
+$("use").onclick = () => fetch("/set?board=" + encodeURIComponent($("board").value.trim())).catch(() => {});
+$("board").addEventListener("keydown", e => { if (e.key === "Enter") $("use").onclick(); });
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Start the machine" : "Pause the machine"; send(); };
+$("reset").onclick = () => fetch("/reset").catch(() => {});
+function drawWave(q) {
+  const svg = $("wave"); const W = 960, H = 130;
+  if (!q || !q.length) { svg.innerHTML = ""; return; }
+  const pts = [];
+  for (let i = 0; i < q.length; i++) pts.push((i / (q.length - 1) * W).toFixed(1) + "," + (H / 2 - q[i] / 128 * (H / 2 - 6)).toFixed(1));
+  svg.innerHTML =
+    '<line x1="0" y1="' + H / 2 + '" x2="' + W + '" y2="' + H / 2 + '" stroke="#ddd" vector-effect="non-scaling-stroke"/>' +
+    '<polyline points="' + pts.join(" ") + '" fill="none" stroke="#334155" stroke-width="1.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
+}
+function drawHist(h) {
+  const svg = $("hist"); const W = 960, H = 130, N = 120;
+  if (!h || !h.length) { svg.innerHTML = ""; return; }
+  const w = W / N;
+  let out = "";
+  for (let i = 0; i < h.length; i++) {
+    const [cls, led, right] = h[i], x = ((N - h.length + i) * w).toFixed(2);
+    out += '<rect x="' + x + '" y="8" width="' + w.toFixed(2) + '" height="12" fill="' + (["#3b6cff", "#2ecc40", "#f5c400", "#e0301e"][led] || "#bbb") + '" shape-rendering="crispEdges"/>';
+    out += '<rect x="' + x + '" y="26" width="' + (w - 1).toFixed(2) + '" height="' + (H - 34) + '" fill="' + (cls < 4 ? colors[cls] : "#bbb") + '"' + (right ? "" : ' opacity="0.3"') + ' shape-rendering="crispEdges"/>';
+  }
+  svg.innerHTML = out;
+}
+async function poll() {
+  try {
+    const s = await (await fetch("/status")).json();
+    if (!boardShown && s.board && s.board !== "0.0.0.0") { $("board").value = s.board; boardShown = true; }
+    const quiet = s.quiet_ms < 0 || s.quiet_ms > 3000;
+    const hasVerdict = s.verdict < 4 && !quiet;
+    $("boardstate").textContent = s.board === "0.0.0.0" ? "set the board's address" : quiet ? "no answer from " + s.board : "answering";
+    $("led").className = "led " + (hasVerdict ? ledNames[s.led] : "");
+    $("ledname").textContent = hasVerdict ? ledWords[s.led] : (s.board === "0.0.0.0" ? "no board set" : "waiting for the board");
+    $("says").textContent = hasVerdict ? "the board hears: " + names[s.verdict] + " (confidence " + Math.round(s.confidence / 2.55) + " %)" : "";
+    $("truth").textContent = s.truth ? "playing: " + s.truth : "";
+    $("npu").textContent = s.npu_us + " us per window"; $("rtt").textContent = s.rtt_ms.toFixed(0) + " ms";
+    $("acc").textContent = (s.answered ? (100 * s.correct / s.answered).toFixed(0) : "0") + " % of " + s.answered;
+    $("lost").textContent = s.lost;
+    $("sent").textContent = s.sent; $("answered").textContent = s.answered; $("bdropped").textContent = s.board_dropped; $("record").textContent = s.record;
+    for (let k = 0; k < 4; k++) $("l" + k).textContent = s.leds[k];
+    const t = $("conf_t"); while (t.rows.length > 1) t.deleteRow(1);
+    s.confusion.forEach((row, k) => { const r = t.insertRow(); r.insertCell().textContent = names[k]; row.forEach(v => r.insertCell().textContent = v); });
+    drawWave(s.wave); drawHist(s.history);
+  } catch (e) {}
+  setTimeout(poll, 400);
+}
+send();
+poll();
+</script>

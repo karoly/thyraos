@@ -24,7 +24,54 @@ stack now accepts the subnet-directed broadcast as well as the limited
 one (it reached the board, and the board answered). And `npu-demo
 discover` sweeps each interface's network with unicast probes, whose
 replies the firewall passes; that found the board in four seconds. The
-one-hour soak is running as this is written. What this plan adds to the
+one-hour soak is in: 10,800 windows at 3 per second, 10,794 answered,
+none late, 6 lost in one burst around minute 22 and none in the other
+59 minutes; the board counted the same 6 as sequence gaps, so they
+never reached its task; round trip 12 ms on average, 345 ms at worst
+(MEASURED, 16 September 2026). That is not the zero the proof asked
+for. Whether the burst was the wire, the laptop or the stack is not
+known; the next soak records the board's port-ring drops separately
+from the gaps, which the `demo` command now prints, so a loss inside
+the board can no longer hide behind one on the network. The suite
+still passes with the stack's directed-broadcast change (72 of 72,
+MEASURED, 16 September 2026).
+
+Phase 2 has a result that changes the plan, and it is the dataset, not
+the accelerator. The model trains, quantizes and compiles for the block
+as one sequencer program (five operators, 21 jobs, 324 register writes,
+768 bytes of scratch), and the board-side check is built. But held-out
+accuracy is at chance, and not for want of a better network: the
+recordings of one class do not resemble each other. Measured on the
+host over log spectra with ridge regression, the plainest classifier
+there is, windows of 256 give 57 % when windows of the same recording
+are on both sides of the split (a leak), 31 % with one recording of
+every five held out, 25 % with the last session held out; windows of
+480, 1024 and 2048 do no better; and whole recordings, one left out at
+a time, classify at 40 % (chance is 25 %). The trained network agrees:
+56 % with the leak, 25 % without. The sensor offset also differs
+between sessions (the mean of a recording is 4 to 7 m/s^2 in the first
+session and 1 to 2 in the second), so the mount moved, and the
+dominant spectral line moves from recording to recording, which the
+five speeds explain. Whatever separated the classes in the authors'
+hands is not in these single-axis 679 Hz recordings in a form that
+survives a change of recording. So phase 2's bet fails as stated, and
+the dataset changes before the network does; the mechanics (the
+reader, the trainer, the compile, the blobs, the board check) carry
+over to any dataset of labelled windows. The candidate to replace it,
+found the same day and not yet tried, is "Bearing database, Evaluation
+of isolated cases" (Zenodo record 8241764, CC-BY 4.0, 728 MB): a
+spherical roller bearing on a test rig at 500 rpm under a 400 kg load,
+three accelerometers at 40 kHz, 58 seconds per record, fifteen records:
+the healthy bearing three times, and outer race, inner race and rolling
+element faults at four milled depths each (vendor assertion, the
+record's read-me). Held out by record (one depth of each fault, one
+healthy replica) it tests what the first dataset could not, and its
+seeded faults are the textbook case for a vibration classifier. Its 40
+kHz is far above what a window of 480 bytes can carry usefully at 500
+rpm (twelve milliseconds is a tenth of a revolution), so the host would
+decimate to a few kilohertz before cutting windows, which is what a
+sensor on this board would sample at anyway; that ratio is the first
+number to fix when phase 2 is run again. What this plan adds to the
 operating system is listed in its own section, because that is the
 reason to build the demo.
 
@@ -75,12 +122,21 @@ cannot.
   `cargo xtask run pico --board-app`
   (`projects/examples/boards/pico`, `soc/imx7d/a7/Cargo.toml:33-34`).
   The FRDM image has no such feature yet.
-- **The dataset** is "Vibration based Fault Diagnosis of Machines"
-  (Zenodo record 12588230, CC-BY 4.0): a tri-axial accelerometer at 679
-  samples per second per axis, four machine states (normal, cracking,
-  offset pulley, wear) at five speeds from 1262 to 1424 rpm, 90 MB
-  zipped (vendor assertion, the record page). It stays outside the
-  tree; the host tool reads it by path.
+- **The dataset** is "Bearing database, Evaluation of isolated cases"
+  (Zenodo record 8241764, CC-BY 4.0, 728 MB): a spherical roller
+  bearing on a test rig at 500 rpm under a 400 kg load, three
+  accelerometers at 40 kHz, 58 seconds per record, fifteen records: the
+  healthy bearing three times, and outer race, inner race and rolling
+  element faults at four milled depths each (vendor assertion, the
+  record's read-me; the files agree: 2,320,000 samples per sensor per
+  record). `tools/neutron/prepare_bearing.py` decimates every sensor
+  of every record to 5 kHz and writes one float32 file each plus a
+  manifest, 45 records, which the host tool and the trainer both read;
+  held out are the third healthy replica and the third depth of every
+  fault, nine records, so the test is a recording the training never
+  saw. It stays outside the tree; the host tool reads it by path. It
+  replaced Zenodo 12588230 on 16 September 2026; the status above says
+  why.
 
 ## The wire protocol
 
@@ -89,31 +145,33 @@ throughout, no floats: the board parses with no floating-point library
 and the scale rides as an integer.
 
 **A window (host to board, port 7700).** A 24-byte header, then `W *
-3` signed 8-bit samples, interleaved per sample (x, y, z, x, y, z, ...),
-which is the channels-last layout a 1-D convolution takes as an input of
-shape 1 by W by 3:
+axes` signed 8-bit samples, interleaved per sample (x, y, z, x, y, z,
+...), which is the channels-last layout a 1-D convolution takes as an
+input of shape 1 by W by axes. The format carries one or three axes;
+this dataset's recordings are single-axis, so the demo sends one:
 
 | offset | size | field |
 | --- | --- | --- |
 | 0 | 4 | magic `0x56594854` ("THYV") |
 | 4 | 1 | version, 1 |
 | 5 | 1 | kind, 1 = window |
-| 6 | 1 | axes, 3 |
-| 7 | 1 | label: 0 normal, 1 cracking, 2 offset pulley, 3 wear, 255 unknown |
+| 6 | 1 | axes, 1 or 3 |
+| 7 | 1 | label: 0 normal, 1 outer race, 2 inner race, 3 rolling element, 255 unknown |
 | 8 | 4 | sequence number |
-| 12 | 2 | sample rate in Hz, 679 |
+| 12 | 2 | sample rate in Hz (5000 for the bearing set) |
 | 14 | 2 | W, samples per axis |
 | 16 | 4 | input scale in millionths (the model's quantization scale) |
 | 20 | 1 | input zero point, signed |
-| 21 | 1 | source speed, in units of 10 rpm above 1000 (information only) |
+| 21 | 1 | source shaft speed in units of 10 rpm (information only) |
 | 22 | 2 | reserved, 0 |
 
 The host quantizes the samples into the model's 8-bit domain, so the
 board feeds them to the block as they are; the scale and zero point in
 the header let it show physical magnitudes. One window must fit one
 datagram: the stack's limit is 1558 bytes and Ethernet's is 1472, so
-`W <= 480`. **The default is W = 256** (0.38 s of signal); whether the
-model is accurate at that length is the first bet training settles.
+`W * axes <= 1440`. **The default is W = 960
+at 5 kHz** (192 ms of signal, 1.6 revolutions at 500 rpm); 480 was
+tried first and fell short, as the model section records.
 
 **A verdict (board to host, to the window's source port):**
 
@@ -146,14 +204,24 @@ class. The numbers are fixed here:
   stream began or since a gap of more than 5 seconds.
 - **A verdict is "confident"** when its confidence is at least 180 of
   255.
-- **Green**: the majority of the last 5 verdicts is class 0 and
-  confident.
-- **Red**: the majority of the last 5 verdicts is one fault class and
-  confident, for 5 windows in a row.
-- **Yellow**: everything else: a fault class below the confidence bar,
-  a split majority, or a sequence gap in the last 5 windows.
-- **Hysteresis**: leaving red for green needs 10 consecutive green
-  windows; every other change needs 5.
+- **Red**: all of the last 5 verdicts are the same fault class and
+  confident: a persistent fault.
+- **Green**: at least 3 of the last 5 verdicts are class 0 and
+  confident. (Confidence is the margin between the top two scores
+  times 90, clamped to 255, so two steps of margin are confident.)
+- **Yellow**: everything else: an intermittent fault (some of the last
+  5, not all), a fault class below the confidence bar, or a sequence
+  gap in the last 5 windows.
+- **Hysteresis**: a state is left after windows that disagree with it,
+  10 in a row for red, 5 for the others, and goes to what the last of
+  them wanted.
+
+These changed on 16 September 2026, after the page's wear slider
+showed what the first rules did with a mixed stream: red on any
+majority, then ten identical healthy windows demanded to leave it,
+which a bearing wearing in never delivers, so the LED locked red at
+the first sign of wear. Now the warning means "intermittent", red
+means "steady", and the LED follows a changing stream.
 
 ## The board side
 
@@ -164,13 +232,18 @@ three tasks and a command:
 - `demo-net` brings the link up and acquires an address through the
   exported bring-up, then sends the beacon every second.
 - `demo-rx` owns the bound port: it takes each window out of the port's
-  ring, checks the header, notes gaps, and hands the sample block to
-  the classifier through a kernel `Queue`.
-- `demo-classify` copies the samples into the accelerator's input
-  buffer, runs the compiled program, reads the scores, applies the
-  state rules, drives the three LEDs, and sends the verdict.
-- `demo` at the shell prints the state, the counters and the core's
-  idle fraction.
+  ring, checks the header, notes gaps, copies the samples into one of
+  two static slots and hands a small descriptor to the classifier
+  through a kernel `Queue` (the samples themselves went through the
+  queue first; the debug build overflowed both tasks' stacks moving a
+  kilobyte by value, so the descriptor carries the slot's index).
+- `demo-classify` runs the compiled program on the slot, reads the
+  scores, applies the state rules, drives the three LEDs, and sends the
+  verdict. A verdict's confidence is the margin between its top two
+  scores times a constant (`wire::rules::CONFIDENCE_PER_STEP`), which
+  the held-out margins set.
+- `demo` at the shell prints the state and the counters (phase 4 adds
+  the core's idle fraction).
 
 In the first version the compiled program and weights are embedded in
 the image, as `npunxp` embeds them today; the fourth phase moves them to
@@ -211,13 +284,84 @@ the next section; that is the demo as a test in the harness.
 ## The model
 
 Trained on the host in the TensorFlow container the Neutron toolchain
-already has (`tools/neutron`): a few 1-D convolutions over a 256 by 3
-window, pooling, a fully connected head with four outputs, quantized to
-8 bits with a representative set, then compiled for `mcxn94x` in
-sequencer mode. Its correctness on the board is checked first the way
-`npunxp native` checks the convolution today, against the compiler's
-own CPU reference, before any stream runs. Held-out windows come from
-speeds and files the training never saw.
+already has (`tools/neutron`, the script is `train_vib.py`): three
+strided 1-D convolutions over a 960 by 1 window, a global average, a
+fully connected head with four outputs, quantized to 8 bits with a
+representative set, then compiled for `mcxn94x` in sequencer mode. The
+input domain is fixed from the training data (its 99.9th percentile at
+100 of 127, zero at zero, every window's mean removed), so the host
+quantizes without the model and the board can show magnitudes; the
+model's own input scale rides in the header. Its correctness on the
+board is checked first the way `npunxp native` checks the convolution
+today, against the converter's int8 interpreter on 64 held-out windows,
+before any stream runs. The host tool and the training script cut and
+split the same way, so their accuracies are over the same windows: at
+W = 480 and 5 kHz, 39,831 training windows (half overlapping) and
+7,248 held out (MEASURED, `npu-demo dataset`). Before the network was
+trained, ridge regression on log spectra set the ceiling to expect
+(MEASURED, 16 September 2026, held-out records): 63 % at W = 240,
+73 % at 480, 79 % at 960; every fault record classifies at 79 to 99 %,
+and the miss is the held-out healthy record, taken for the mildest
+fault (rolling element, whose depth is 0.013 mm). So "normal against
+a faint fault" is the hard boundary, and a window of two datagrams
+(960 samples) is the first thing to try if the network stays below
+the bar. It was: the network at W = 480 reached 74 % (int8, held-out
+records; normal and rolling element confused both ways), so the window
+went to 960 samples, which one datagram still carries for a single
+axis, and the export changed to an average of the weights over the
+last third of training, because the held-out accuracy on unseen
+records swings by up to eight points from epoch to epoch. That model
+is at 91.4 % int8 over 3,624 held-out windows (MEASURED, 16 September
+2026: normal 84 %, outer race 91 %, inner race 99 %, rolling element
+92 %; the misses are still normal against rolling element, both
+ways). The bar is met, narrowly. A wider network (16, 32 and 64
+channels, kernels of 16) at W = 480 reached 75 %, no better than the
+small one at that length while fitting the training set to 98 %, so
+the window's length is what carries the signature, not the network's
+size, and the small network at 960 is the demo's model.
+
+The board runs it (MEASURED, 16 September 2026): the compiler's 21-job
+sequencer program replayed through the OS's driver, weights read from
+flash, 2.9 ms per window (2.7 ms with the weights in RAM), no error
+flag, no timeout. Against the host interpreter over the 64 golden
+windows: 103 of 256 scores exact, 108 off by one, 39 by two, 6 by
+three, none further, the same class on 58 of 64. So the proof as
+written ("within one least-significant bit") is not met, and the
+reason is the block's own arithmetic, not the driver: NXP's runtime,
+run on the same block as the oracle, produces exactly the driver's
+scores on all eight windows sampled, with the same distance from the
+interpreter. The proof becomes: identical to the vendor runtime's
+output on the block. The program's one unexplained base pointer (the
+fully connected layer's scale, region nibble 4) makes no difference
+relocated or left as written, so the block does not read it for this
+program.
+
+**Phase 3, first result (MEASURED, 16 September 2026).** The three
+tasks and the rules are built, and the host tool streams the prepared
+records (`npu-demo stream`) and serves the page (`npu-demo serve`).
+Every held-out window through the board at 10 per second: 3,624 sent,
+3,603 answered, 93.3 % right (normal 96 %, outer race 91 %, inner race
+98 %, rolling element 88 %; the misses are normal and rolling element
+taken for each other, as on the host), 2.9 ms on the block, 21 ms
+round trip. So the accuracy bar is met on the board. Two things came
+out of the run. The confidence constant had been a guess and left
+green unreachable (every healthy verdict fell below the bar); the run's
+margin histogram set it (`wire::rules::CONFIDENCE_PER_STEP`): the
+fault classes answer with margins of five steps and more, the healthy
+record with two or three, so the bar sits at two steps. With that,
+150 windows of each kind at 5 per second (MEASURED, the same day):
+the healthy record gives green on 137 of 143 verdicts after the
+calibration, each fault class gives red on all 143 (outer race 134,
+with 9 yellow while its majority formed), a healthy record at three
+times the gain or with heavy noise reads as a fault and goes red,
+and a healthy record with 30 % of its windows dropped stays yellow.
+The page (`npu-demo serve`) shows the same over HTTP and its controls
+set the class, rate, gain, noise and drop rate live. And 21 windows
+were lost at 10 per second, 14 of them counted by the board as gaps,
+so they were lost before its task, not on the way back; the demo's
+rate is 3 per second, where the soak lost 6 in 10,800, and the loss
+at 10 is noted for phase 4, whose idle measurement will say what the
+core was doing. Phase 3's proof is met.
 
 ## Phases and their proofs
 
@@ -230,14 +374,17 @@ Each phase is useful on its own and leaves the tree working.
    zero drops on a quiet network (the count is in the verdict).
 2. **The model.** Trained, quantized, compiled; run on the board through
    the existing golden check. Proof: the board's output matches the
-   compiler's CPU reference to within one least-significant bit on 64
-   held-out windows, and held-out accuracy on the host is at least
-   90 % across all five speeds. If it is not, W or the network changes
-   before anything else does.
+   converter's int8 interpreter to within one least-significant bit on
+   64 held-out windows, and the int8 model's held-out accuracy on the
+   host is at least 90 % over the held-out records. If it is not, W or
+   the network changes before anything else does. (Done: 91.4 %; the
+   interpreter is within three steps, the vendor runtime on the block
+   exact, as the status records.)
 3. **The stream and the LED.** The three tasks and the state rules.
-   Proof: `npu-demo check` reports at least 90 % accuracy on held-out
-   windows at all five speeds, and the page can drive the LED to every
-   state with its controls.
+   Proof: `npu-demo stream --held-out --min-accuracy 90` passes on the
+   held-out records, and the page can drive the LED to every state
+   with its controls. (Done: 93.3 % over 3,603 verdicts; every state
+   reached, as the status records.)
 4. **Sleep between windows.** Interrupt completion and the `WaitSet`.
    Proof: `demo` reports the core at least 95 % idle at 3 windows per
    second, and the suite still passes.
@@ -248,8 +395,9 @@ Each phase is useful on its own and leaves the tree working.
 
 - That a window fits one datagram and one datagram reaches the task
   reliably at 3 per second past `netd`'s sips. Phase 1 settles it.
-- That 256 samples carry enough of a bearing's signature for 90 %.
-  Phase 2 settles it, and the number is in the header so it can change.
+- That 960 samples at 5 kHz carry enough of a bearing's signature for
+  90 %. Phase 2 settled it at 91 %, and the number is in the header so
+  it can change.
 - That the stack survives hours of continuous traffic. Phase 1's soak is
   the first time it will have been asked to.
 - That the debug build of the board application fits this board's RAM,

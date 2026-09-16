@@ -18,18 +18,23 @@ pub const PORT_WINDOW: u16 = 7700;
 /// Beacons are broadcast to this port.
 pub const PORT_BEACON: u16 = 7702;
 
-pub const AXES: u8 = 3;
-/// Samples per axis that fit one datagram, with the header.
-pub const MAX_SAMPLES: u16 = 480;
+/// Axes per sample a window may carry: one (a single-axis recording,
+/// which is what the chosen dataset provides) or three.
+pub const AXES_MAX: u8 = 3;
+/// Sample bytes that fit one datagram beside the header: `samples *
+/// axes` may not exceed it (1440 single-axis samples, or 480 by three).
+pub const MAX_SAMPLE_BYTES: usize = 1440;
 pub const WINDOW_HEADER_LEN: usize = 24;
 pub const VERDICT_LEN: usize = 36;
 pub const BEACON_LEN: usize = 28;
 
+/// The classes, as the bearing dataset names its seeded faults.
 pub const CLASS_NORMAL: u8 = 0;
-pub const CLASS_CRACKING: u8 = 1;
-pub const CLASS_OFFSET_PULLEY: u8 = 2;
-pub const CLASS_WEAR: u8 = 3;
+pub const CLASS_OUTER_RACE: u8 = 1;
+pub const CLASS_INNER_RACE: u8 = 2;
+pub const CLASS_ROLLING_ELEMENT: u8 = 3;
 pub const CLASS_UNKNOWN: u8 = 255;
+pub const CLASS_NAMES: [&str; 4] = ["normal", "outer race", "inner race", "rolling element"];
 
 pub const LED_BLUE: u8 = 0;
 pub const LED_GREEN: u8 = 1;
@@ -69,10 +74,11 @@ pub fn kind(buf: &[u8]) -> Option<u8> {
     Some(buf[5])
 }
 
-/// A window's header; the samples follow it, `samples * AXES` signed
+/// A window's header; the samples follow it, `samples * axes` signed
 /// bytes interleaved per sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
+    pub axes: u8,
     pub label: u8,
     pub seq: u32,
     pub rate_hz: u16,
@@ -80,23 +86,23 @@ pub struct Window {
     /// The model's input scale in millionths.
     pub scale_micro: u32,
     pub zero_point: i8,
-    /// Source speed in units of 10 rpm above 1000; information only.
+    /// Source shaft speed in units of 10 rpm; information only.
     pub speed: u8,
 }
 
 impl Window {
     /// The whole datagram's length for this header.
     pub fn datagram_len(&self) -> usize {
-        WINDOW_HEADER_LEN + self.samples as usize * AXES as usize
+        WINDOW_HEADER_LEN + self.samples as usize * self.axes as usize
     }
 
     /// Write the header; the caller appends the samples.
     pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
-        if out.len() < WINDOW_HEADER_LEN || self.samples > MAX_SAMPLES {
+        if out.len() < WINDOW_HEADER_LEN || self.axes == 0 || self.axes > AXES_MAX || self.datagram_len() > WINDOW_HEADER_LEN + MAX_SAMPLE_BYTES {
             return None;
         }
         common(out, KIND_WINDOW);
-        out[6] = AXES;
+        out[6] = self.axes;
         out[7] = self.label;
         put32(&mut out[8..], self.seq);
         put16(&mut out[12..], self.rate_hz);
@@ -110,12 +116,13 @@ impl Window {
     }
 
     /// Parse a datagram: the header and the sample block, which must be
-    /// exactly `samples * AXES` bytes.
+    /// exactly `samples * axes` bytes.
     pub fn decode(buf: &[u8]) -> Option<(Window, &[u8])> {
-        if kind(buf)? != KIND_WINDOW || buf.len() < WINDOW_HEADER_LEN || buf[6] != AXES {
+        if kind(buf)? != KIND_WINDOW || buf.len() < WINDOW_HEADER_LEN || buf[6] == 0 || buf[6] > AXES_MAX {
             return None;
         }
         let w = Window {
+            axes: buf[6],
             label: buf[7],
             seq: get32(&buf[8..]),
             rate_hz: get16(&buf[12..]),
@@ -124,7 +131,7 @@ impl Window {
             zero_point: buf[20] as i8,
             speed: buf[21],
         };
-        if w.samples > MAX_SAMPLES || buf.len() != w.datagram_len() {
+        if w.datagram_len() > WINDOW_HEADER_LEN + MAX_SAMPLE_BYTES || buf.len() != w.datagram_len() {
             return None;
         }
         Some((w, &buf[WINDOW_HEADER_LEN..]))
@@ -234,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_window_round_trips_with_its_samples() {
-        let w = Window { label: 2, seq: 77, rate_hz: 679, samples: 4, scale_micro: 3922, zero_point: -128, speed: 30 };
+        let w = Window { axes: 3, label: 2, seq: 77, rate_hz: 5000, samples: 4, scale_micro: 3922, zero_point: -128, speed: 50 };
         let mut buf = [0u8; WINDOW_HEADER_LEN + 12];
         assert_eq!(w.encode(&mut buf), Some(WINDOW_HEADER_LEN));
         buf[WINDOW_HEADER_LEN..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
@@ -246,12 +253,23 @@ mod tests {
 
     #[test]
     fn a_window_with_the_wrong_length_is_refused() {
-        let w = Window { label: 0, seq: 1, rate_hz: 679, samples: 4, scale_micro: 1, zero_point: 0, speed: 0 };
+        let w = Window { axes: 3, label: 0, seq: 1, rate_hz: 5000, samples: 4, scale_micro: 1, zero_point: 0, speed: 0 };
         let mut buf = [0u8; WINDOW_HEADER_LEN + 11];
         w.encode(&mut buf).unwrap();
         assert!(Window::decode(&buf).is_none());
-        let too_many = Window { samples: MAX_SAMPLES + 1, ..w };
+        let too_many = Window { samples: 481, ..w };
         assert!(too_many.encode(&mut [0u8; 64]).is_none());
+        let one_axis_full = Window { axes: 1, samples: 1440, ..w };
+        assert_eq!(one_axis_full.encode(&mut [0u8; 64]), Some(WINDOW_HEADER_LEN));
+        let one_axis_over = Window { axes: 1, samples: 1441, ..w };
+        assert!(one_axis_over.encode(&mut [0u8; 64]).is_none());
+        let no_axes = Window { axes: 0, ..w };
+        assert!(no_axes.encode(&mut [0u8; 64]).is_none());
+        // A single-axis window, as the dataset's recordings are.
+        let one = Window { axes: 1, samples: 3, ..w };
+        let mut b = [0u8; WINDOW_HEADER_LEN + 3];
+        one.encode(&mut b).unwrap();
+        assert_eq!(Window::decode(&b).unwrap().0.axes, 1);
     }
 
     #[test]
@@ -266,5 +284,247 @@ mod tests {
         assert_eq!(Beacon::decode(&c), Some(k));
         assert_eq!(kind(&b), Some(KIND_VERDICT));
         assert_eq!(kind(&[0u8; 8]), None);
+    }
+}
+
+/// The LED rules over verdicts, as `docs/plan-npu-demo.md` fixes them:
+/// blue until 8 windows have been classified since the stream began
+/// (or since a gap of more than 5 seconds), so the eighth verdict is
+/// the first that can change it; a verdict is confident at 180 of 255;
+/// green when at least 3 of the last 5 verdicts are normal and
+/// confident; red when all of the last 5 are the same fault class and
+/// confident (a persistent fault); yellow otherwise (an intermittent
+/// fault, an unsure verdict, a gap); a state is left after windows
+/// that disagree with it, 10 in a row for red, 5 for the others, and
+/// goes to what the last of them wanted. Shared with the host so a
+/// page can predict the LED.
+pub mod rules {
+    use super::*;
+
+    pub const CALIBRATION_WINDOWS: u32 = 8;
+    pub const CONFIDENT: u8 = 180;
+    pub const MAJORITY_OF: usize = 5;
+    /// Disagreeing windows in a row before a state is left.
+    pub const CHANGE_AFTER: u32 = 5;
+    /// Red is left more slowly: a fault should not blink away.
+    pub const RED_TO_GREEN_AFTER: u32 = 10;
+    pub const RESTART_GAP_MS: u32 = 5000;
+    /// Confidence per step of margin between the top two scores, set
+    /// from the held-out runs of 16 September 2026: the fault classes
+    /// answer with margins of five and more, but three quarters of the
+    /// right verdicts on the healthy record sit at two or three steps
+    /// (its rival is the faintest fault), so two steps (1.7 logits at
+    /// the model's output scale) reach the bar of 180, and the
+    /// majority-of-five and the hysteresis absorb the wrong verdicts
+    /// that pass it.
+    pub const CONFIDENCE_PER_STEP: i32 = 90;
+
+    /// The verdict's confidence from its four scores: the margin
+    /// between the top two, scaled and clamped.
+    pub fn confidence(scores: &[i8; 4]) -> u8 {
+        let mut top = i32::MIN;
+        let mut second = i32::MIN;
+        for &s in scores {
+            let s = s as i32;
+            if s > top {
+                second = top;
+                top = s;
+            } else if s > second {
+                second = s;
+            }
+        }
+        ((top - second) * CONFIDENCE_PER_STEP).clamp(0, 255) as u8
+    }
+
+    pub fn class_of(scores: &[i8; 4]) -> u8 {
+        let mut best = 0;
+        for k in 1..4 {
+            if scores[k] > scores[best] {
+                best = k;
+            }
+        }
+        best as u8
+    }
+
+    /// The machine's state as the LED shows it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct State {
+        led: u8,
+        /// Verdicts since the stream began or restarted.
+        seen: u32,
+        /// The last five (class, confident) verdicts, newest last.
+        recent: [(u8, bool); MAJORITY_OF],
+        /// Windows in a row that wanted something other than the LED.
+        disagree: u32,
+    }
+
+    impl State {
+        pub const fn new() -> Self {
+            State { led: LED_BLUE, seen: 0, recent: [(CLASS_UNKNOWN, false); MAJORITY_OF], disagree: 0 }
+        }
+
+        pub fn led(&self) -> u8 {
+            self.led
+        }
+
+        pub fn calibrating(&self) -> bool {
+            self.seen < CALIBRATION_WINDOWS
+        }
+
+        /// The stream stopped for longer than the restart gap: back to
+        /// calibrating.
+        pub fn restart(&mut self) {
+            *self = State::new();
+        }
+
+        /// What the last five verdicts ask for: green, red or yellow.
+        fn wanted(&self, gap: bool) -> u8 {
+            if gap {
+                return LED_YELLOW;
+            }
+            let mut count = [0u8; 4];
+            for &(class, confident) in &self.recent {
+                if confident && (class as usize) < 4 {
+                    count[class as usize] += 1;
+                }
+            }
+            let majority = (MAJORITY_OF / 2 + 1) as u8;
+            if count[1..].iter().any(|&c| c as usize == MAJORITY_OF) {
+                LED_RED
+            } else if count[CLASS_NORMAL as usize] >= majority {
+                LED_GREEN
+            } else {
+                LED_YELLOW
+            }
+        }
+
+        /// One verdict: its class and confidence, and whether a
+        /// sequence gap was seen in the last five windows. Returns the
+        /// LED state after it.
+        pub fn push(&mut self, class: u8, confidence: u8, gap: bool) -> u8 {
+            self.recent.copy_within(1.., 0);
+            self.recent[MAJORITY_OF - 1] = (class, confidence >= CONFIDENT);
+            self.seen = self.seen.saturating_add(1);
+            if self.calibrating() {
+                self.led = LED_BLUE;
+                return self.led;
+            }
+            let wanted = self.wanted(gap);
+            if wanted == self.led {
+                self.disagree = 0;
+                return self.led;
+            }
+            self.disagree = self.disagree.saturating_add(1);
+            let needed = match self.led {
+                LED_BLUE => 1,
+                LED_RED => RED_TO_GREEN_AFTER,
+                _ => CHANGE_AFTER,
+            };
+            if self.disagree >= needed {
+                self.led = wanted;
+                self.disagree = 0;
+            }
+            self.led
+        }
+    }
+
+    impl Default for State {
+        fn default() -> Self {
+            State::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::rules::*;
+    use super::*;
+
+    #[test]
+    fn confidence_is_the_margin_between_the_top_two() {
+        assert_eq!(confidence(&[20, 50, 38, 62]), 255);
+        assert_eq!(confidence(&[0, 1, 0, 0]), 90);
+        assert_eq!(confidence(&[0, 2, 0, 0]), 180);
+        assert_eq!(confidence(&[0, 5, 0, 0]), 255);
+        assert_eq!(confidence(&[10, 10, 10, 10]), 0);
+        assert_eq!(confidence(&[-100, 100, 0, 0]), 255);
+        assert_eq!(class_of(&[20, 50, 38, 62]), 3);
+    }
+
+    #[test]
+    fn blue_until_eight_then_green_on_confident_normals() {
+        let mut s = State::new();
+        for i in 0..7 {
+            assert_eq!(s.push(CLASS_NORMAL, 255, false), LED_BLUE, "window {i}");
+            assert!(s.calibrating());
+        }
+        // The eighth verdict completes the calibration and may change it.
+        assert_eq!(s.push(CLASS_NORMAL, 255, false), LED_GREEN);
+        assert!(!s.calibrating());
+    }
+
+    #[test]
+    fn red_needs_five_in_a_row_and_leaving_it_takes_ten() {
+        let mut s = State::new();
+        for _ in 0..9 {
+            s.push(CLASS_NORMAL, 255, false);
+        }
+        assert_eq!(s.led(), LED_GREEN);
+        // Faults start: green is wanted while three normals remain (two
+        // faults), yellow from the third fault, red once all five are
+        // faults; green is left after five disagreeing windows, at the
+        // seventh, to what that window wants, which is red by then.
+        let mut leds = Vec::new();
+        for _ in 0..8 {
+            leds.push(s.push(CLASS_INNER_RACE, 255, false));
+        }
+        assert_eq!(leds, vec![LED_GREEN, LED_GREEN, LED_GREEN, LED_GREEN, LED_GREEN, LED_GREEN, LED_RED, LED_RED]);
+        // Back to normal: every window disagrees with red from the first
+        // normal; red is left after ten, to green (three normals of five
+        // by then).
+        let mut greens = 0;
+        for i in 0..20 {
+            if s.push(CLASS_NORMAL, 255, false) == LED_GREEN {
+                greens = i + 1;
+                break;
+            }
+        }
+        assert_eq!(greens, 10);
+    }
+
+    #[test]
+    fn faint_faults_and_gaps_are_yellow() {
+        let mut s = State::new();
+        for _ in 0..9 {
+            s.push(CLASS_NORMAL, 255, false);
+        }
+        for _ in 0..8 {
+            s.push(CLASS_OUTER_RACE, 100, false);
+        }
+        assert_eq!(s.led(), LED_YELLOW);
+        // An intermittent fault, two windows in five, is a warning too.
+        let mut u = State::new();
+        for _ in 0..9 {
+            u.push(CLASS_NORMAL, 255, false);
+        }
+        for i in 0..20 {
+            u.push(if i % 5 < 2 { CLASS_OUTER_RACE } else { CLASS_NORMAL }, 255, false);
+        }
+        assert_ne!(u.led(), LED_RED);
+        for i in 0..20 {
+            u.push(if i % 5 < 3 { CLASS_OUTER_RACE } else { CLASS_NORMAL }, 255, false);
+        }
+        assert_eq!(u.led(), LED_YELLOW);
+        let mut t = State::new();
+        for _ in 0..9 {
+            t.push(CLASS_NORMAL, 255, false);
+        }
+        for _ in 0..5 {
+            t.push(CLASS_NORMAL, 255, true);
+        }
+        assert_eq!(t.led(), LED_YELLOW);
+        t.restart();
+        assert!(t.calibrating());
+        assert_eq!(t.led(), LED_BLUE);
     }
 }
