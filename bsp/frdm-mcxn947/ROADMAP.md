@@ -228,10 +228,40 @@ against the SDK's `fsl_p3t1755.c`.
 that rises when the sensor is touched; the ADC's on-chip sensor
 (phase 7) agrees within a few degrees.
 
-## Phase 6: LP_FLEXCOMM as I2C and SPI on the headers
+## Phase 6: LP_FLEXCOMM as I2C and SPI on the headers (done 2026-09-16; I2C awaits a device)
 
 **What**: the generic bus drivers the flash layer and future boards
 need: LPI2C and LPSPI inside an LP_FLEXCOMM.
+
+Built: `thyra_drivers::mcxn::lpi2c` (the `I2cBus` trait: write, read,
+write then repeated-start read; the command FIFO driven by polling;
+NACK, arbitration and FIFO errors mapped to `BusError`) and
+`thyra_drivers::mcxn::lpspi` (the `SpiBus` trait, 8-bit frames, one
+frame in and one out in step; chip select left to a GPIO, as the trait
+wants, since PCS0's pad is the green LED). Both from FRO12M through
+the same clock path as the console; the timing formulas are the
+header's. `port::function_open_drain` for the I2C pads. Shell:
+`i2c scan [KHZ] | rd ADDR REG [N] | wr ADDR HEX..` on LP_FLEXCOMM 2
+(P4.0 SDA, P4.1 SCL) and `spi loop [N] [KHZ] [MODE] | xfer HEX..` on
+LP_FLEXCOMM 1 (P0.24 SOUT, P0.25 SIN, P0.26 SCK).
+
+Verified on the board (MEASURED, 2026-09-16): `spi loop` with Arduino
+D11 wired to D12 clocks 4096 random bytes out and back with no
+mismatch at every rate up to the top, 24 MHz, in modes 0, 1 and 3;
+`spi xfer` returns what it sends. The SPI runs from FRO_HF (48 MHz
+through the undivided `fro_hf_div`, so 24 MHz is the block's ceiling
+on this source), keeps its transmit FIFO full with the receive FIFO
+drained behind it, and puts no delays around chip select (a GPIO) or
+between frames. What the wire carries with 8-bit frames: 1.04 Mbit/s
+at 1 MHz, 5.4 at 6, 9.3 at 12, 12.6 at 24; past 12 MHz the core's
+per-frame loop (about 0.6 us) is the limit, and 32-bit frames or DMA
+would be the next step, not needed yet. `i2c scan` with nothing on
+the header finds the bus idle and every address declining cleanly at
+100 kHz, and a NACK leaves the bus idle (the STOP behind a NACKed
+command has to be sent by hand, which the driver does). At 400 kHz
+with only the pads' weak pull-ups one phantom address answered, a slow
+edge read as an acknowledge: a device brings its pull-ups, and a read
+of a real device (`i2c rd ADDR REG`) is the one step still owed.
 
 **Registers**: `LPI2Cn` sits at the LP_FLEXCOMM base plus 0x800,
 `LPSPIn` at the base itself (header: `LPI2C2` 0x4009_4800, `LPSPI2`
@@ -401,9 +431,8 @@ does not configure it either. Register facts from the device header
 (`MCXN947_cm33_core0.h`: base, IRQ 62, the clock selector at 0x5A0
 with 3 = FRO_HF, `AHBCLKCTRL2` bit 14, 32 buffers with FD) and the
 example's pin table (P1.10 and P1.11 on function 11). The `can` shell
-command (up, send, recv, stat, listen, rd) is built but untried: the
-MCU-Link's console side was dead the day this was done, and the task
-path proved the driver. Two things remain: FD frames (the block has
+command (up, send, recv, stat, listen, rd) sends too: a frame typed
+at the shell arrived at the adapter as typed. Two things remain: FD frames (the block has
 them; the adapter at hand is classic only, so a second FD node is
 needed to prove them) and a `/dev/can0`.
 

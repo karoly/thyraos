@@ -988,6 +988,156 @@ thyra_cmd::command!("conv8", "conv8: one INT8 convolution layer on this core, ti
     );
 });
 
+/// The header buses: I2C on LP_FLEXCOMM 2 (P4.0 SDA, P4.1 SCL) and SPI
+/// on LP_FLEXCOMM 1 (P0.24 SOUT, P0.25 SIN, P0.26 SCK), the pins the
+/// SDK's examples use for the Arduino and mikroBUS headers.
+const I2C_FLEXCOMM: usize = 2;
+const I2C_SDA: (u8, u8, u8) = (4, 0, 2);
+const I2C_SCL: (u8, u8, u8) = (4, 1, 2);
+const SPI_FLEXCOMM: usize = 1;
+const SPI_SOUT: (u8, u8, u8) = (0, 24, 2);
+const SPI_SIN: (u8, u8, u8) = (0, 25, 2);
+const SPI_SCK: (u8, u8, u8) = (0, 26, 2);
+
+fn hex_bytes<'a>(words: impl Iterator<Item = &'a str>, out: &mut [u8]) -> usize {
+    let mut n = 0;
+    for w in words {
+        if n == out.len() {
+            break;
+        }
+        if let Ok(v) = u8::from_str_radix(w.trim_start_matches("0x"), 16) {
+            out[n] = v;
+            n += 1;
+        }
+    }
+    n
+}
+
+thyra_cmd::command!("i2c", "i2c scan [KHZ] | rd ADDR REG [N] | wr ADDR HEX.. : LPI2C on LP_FLEXCOMM 2 (P4.0 SDA, P4.1 SCL)", |args| {
+    use thyra_drivers::mcxn::lpi2c::I2c;
+    use thyra_hal::{BusError, I2cBus};
+    let mut w = args.split_whitespace();
+    let sub = w.next().unwrap_or("");
+    let khz: u32 = if sub == "scan" { w.clone().next().and_then(|s| s.parse().ok()).unwrap_or(100) } else { 100 };
+    let Some(mut bus) = I2c::new(I2C_FLEXCOMM, khz * 1000, I2C_SDA, I2C_SCL) else {
+        return kprintln!("  no I2C timing for {khz} kHz from 12 MHz");
+    };
+    match sub {
+        "scan" => {
+            if !bus.idle() {
+                kprintln!("  the bus is not idle (a line held low? no pull-ups?), status {:#010x}", bus.status());
+            }
+            let mut found = 0;
+            for addr in 0x08u8..0x78 {
+                match bus.write(addr, &[]) {
+                    Ok(()) => {
+                        kprintln!("  device at {addr:#04x}");
+                        found += 1;
+                    }
+                    Err(BusError::Nack) => {}
+                    Err(e) => return kprintln!("  at {addr:#04x}: {e:?}, status {:#010x}; stopping", bus.status()),
+                }
+            }
+            kprintln!("  {found} device(s) at {khz} kHz");
+        }
+        "rd" => {
+            let addr = w.next().and_then(|s| u8::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+            let reg = w.next().and_then(|s| u8::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+            let n: usize = w.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+            let (Some(addr), Some(reg)) = (addr, reg) else { return kprintln!("  usage: i2c rd ADDR REG [N]") };
+            let mut buf = [0u8; 32];
+            let n = n.min(buf.len());
+            match bus.write_read(addr, &[reg], &mut buf[..n]) {
+                Ok(()) => {
+                    let mut line = [0u8; 96];
+                    let mut k = 0;
+                    for b in &buf[..n] {
+                        const HEX: &[u8; 16] = b"0123456789abcdef";
+                        line[k] = HEX[(b >> 4) as usize];
+                        line[k + 1] = HEX[(b & 15) as usize];
+                        line[k + 2] = b' ';
+                        k += 3;
+                    }
+                    kprintln!("  {addr:#04x}[{reg:#04x}]: {}", core::str::from_utf8(&line[..k]).unwrap_or(""));
+                }
+                Err(e) => kprintln!("  {e:?}, status {:#010x}", bus.status()),
+            }
+        }
+        "wr" => {
+            let Some(addr) = w.next().and_then(|s| u8::from_str_radix(s.trim_start_matches("0x"), 16).ok()) else { return kprintln!("  usage: i2c wr ADDR HEX..") };
+            let mut data = [0u8; 32];
+            let n = hex_bytes(w, &mut data);
+            match bus.write(addr, &data[..n]) {
+                Ok(()) => kprintln!("  {n} byte(s) acknowledged"),
+                Err(e) => kprintln!("  {e:?}, status {:#010x}", bus.status()),
+            }
+        }
+        _ => kprintln!("  usage: i2c scan [KHZ] | rd ADDR REG [N] | wr ADDR HEX.."),
+    }
+});
+
+thyra_cmd::command!("spi", "spi loop [N] [KHZ] [MODE] | xfer HEX.. : LPSPI on LP_FLEXCOMM 1 (P0.24 SOUT, P0.25 SIN, P0.26 SCK); loop needs SOUT wired to SIN", |args| {
+    use thyra_drivers::mcxn::lpspi::Spi;
+    use thyra_hal::SpiBus;
+    let mut w = args.split_whitespace();
+    let sub = w.next().unwrap_or("");
+    match sub {
+        "loop" => {
+            let n: usize = w.next().and_then(|s| s.parse().ok()).unwrap_or(256);
+            let khz: u32 = w.next().and_then(|s| s.parse().ok()).unwrap_or(1000);
+            let mode: u8 = w.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let Some((mut bus, actual)) = Spi::new(SPI_FLEXCOMM, mode, khz * 1000, SPI_SOUT, SPI_SIN, SPI_SCK) else {
+                return kprintln!("  no SPI divider for {khz} kHz from 12 MHz");
+            };
+            let mut tx = [0u8; 64];
+            let mut rx = [0u8; 64];
+            let mut bad = 0usize;
+            let mut done = 0usize;
+            let mut seed = 0x2545_F491u32;
+            let t0 = ctimer::micros();
+            while done < n {
+                let chunk = (n - done).min(tx.len());
+                for b in tx[..chunk].iter_mut() {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    *b = (seed >> 24) as u8;
+                }
+                if let Err(e) = bus.transfer(&tx[..chunk], &mut rx[..chunk]) {
+                    return kprintln!("  {e:?} after {done} bytes");
+                }
+                bad += tx[..chunk].iter().zip(&rx[..chunk]).filter(|(a, b)| a != b).count();
+                done += chunk;
+            }
+            let us = ctimer::micros().wrapping_sub(t0);
+            kprintln!("  {n} bytes at {} kHz mode {mode}: {bad} mismatched in {us} us ({} kbit/s on the wire)", actual / 1000, if us > 0 { (n as u32 * 8 * 1000) / us } else { 0 });
+            if bad == n {
+                kprintln!("  every byte differs: is P0.24 wired to P0.25 (Arduino D11 to D12)?");
+            }
+        }
+        "xfer" => {
+            let Some((mut bus, _)) = Spi::new(SPI_FLEXCOMM, 0, 1_000_000, SPI_SOUT, SPI_SIN, SPI_SCK) else { return };
+            let mut tx = [0u8; 32];
+            let n = hex_bytes(w, &mut tx);
+            let mut rx = [0u8; 32];
+            match bus.transfer(&tx[..n], &mut rx[..n]) {
+                Ok(()) => {
+                    let mut line = [0u8; 96];
+                    let mut k = 0;
+                    for b in &rx[..n] {
+                        const HEX: &[u8; 16] = b"0123456789abcdef";
+                        line[k] = HEX[(b >> 4) as usize];
+                        line[k + 1] = HEX[(b & 15) as usize];
+                        line[k + 2] = b' ';
+                        k += 3;
+                    }
+                    kprintln!("  in: {}", core::str::from_utf8(&line[..k]).unwrap_or(""));
+                }
+                Err(e) => kprintln!("  {e:?}"),
+            }
+        }
+        _ => kprintln!("  usage: spi loop [N] [KHZ] [MODE] | xfer HEX.."),
+    }
+});
+
 fn can_frame_line(f: &thyra_drivers::mcxn::flexcan::Frame) -> ([u8; 40], usize) {
     // "id 0x123 std len 8  00 11 22 ..." without core::fmt in the hot path.
     let mut out = [0u8; 40];

@@ -21,6 +21,9 @@ const PCR_PS_UP: u32 = 1 << 0;
 const PCR_PE: u32 = 1 << 1;
 const PCR_MUX_SHIFT: u32 = 8;
 const PCR_IBE: u32 = 1 << 12;
+/// ODE bit 5: open drain, for an I2C line (the header's
+/// `PORT_PCR_ODE`; the SDK's I2C pin table enables it).
+const PCR_ODE: u32 = 1 << 5;
 
 #[derive(Clone, Copy)]
 pub enum Pull {
@@ -65,6 +68,19 @@ pub fn gpio(port: u8, pin: u8, pull: Pull) {
 
 /// Alternate function `func` with a pull, which is what the I3C pins
 /// want (NXP's pin table for the sensor bus: function 10, pull-up).
+/// A peripheral function on an open-drain pad with a pull: an I2C
+/// SDA or SCL.
+pub fn function_open_drain(port: u8, pin: u8, func: u8, pull: Pull) {
+    let pull = match pull {
+        Pull::None => 0,
+        Pull::Down => PCR_PE,
+        Pull::Up => PCR_PE | PCR_PS_UP,
+    };
+    clock(port);
+    // SAFETY: the pad is the caller's, as for `function`.
+    unsafe { write_volatile(word(port, pin), ((func as u32 & 0xF) << PCR_MUX_SHIFT) | PCR_IBE | PCR_ODE | pull) }
+}
+
 pub fn function_pull(port: u8, pin: u8, func: u8, pull: Pull) {
     clock(port);
     let pull = match pull {

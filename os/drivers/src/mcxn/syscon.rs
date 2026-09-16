@@ -283,6 +283,21 @@ pub fn state(p: Periph) -> (bool, bool) {
 #[derive(Clone, Copy)]
 pub enum FlexcommClock {
     Fro12M = 2,
+    /// `fro_hf_div`: FRO_HF through `FROHFDIV` (0x388), which the ROM
+    /// leaves at divide-by-one and running (reads 0, MEASURED), so
+    /// this is FRO_HF's own 48 MHz unless the divider is changed.
+    FroHfDiv = 3,
+}
+
+const FROHFDIV: usize = SYSCON + 0x388;
+
+/// What `FlexcommClock::FroHfDiv` runs at now.
+pub fn fro_hf_div_hz() -> u32 {
+    let d = reg(FROHFDIV);
+    if d & CLKDIV_HALT != 0 {
+        return 0;
+    }
+    fro_hf_hz() / ((d & 0xFF) + 1)
 }
 
 /// Feed LP_FLEXCOMM `index` from `clock`, through an undivided and
