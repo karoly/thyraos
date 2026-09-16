@@ -1,0 +1,22 @@
+[package]
+name = "thyra-board-mcxn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The FRDM-MCXN947 board application: the NPU demo. A host tool streams
+# accelerometer windows over Ethernet; the board classifies them on the
+# accelerator, shows the machine's state on the RGB LED and answers each
+# window with its verdict. Planned in docs/plan-npu-demo.md; this crate
+# is its board side, built with `cargo xtask run mcxn --board-app`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../../os/kernel" }
+thyra-cmd = { path = "../../../../os/cmd" }
+thyra-shell = { path = "../../../../os/shell" }
+thyra-platform = { path = "../../../../os/platform", features = ["eth-mcxn", "root-mount"] }
+board-current = { path = "../../../../bsp/current" }
+thyra-npu-demo-wire = { path = "wire" }

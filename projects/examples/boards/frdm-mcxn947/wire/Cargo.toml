@@ -1,0 +1,11 @@
+[package]
+name = "thyra-npu-demo-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The NPU demo's wire format (a window, a verdict, a beacon), shared by
+# the board image and the host tool. A zero-dependency leaf.
+[lib]
+path = "src/lib.rs"

@@ -122,9 +122,11 @@ fn irq_init() {
     thyra_kernel::irq::register(peer::MAILBOX_IRQ, peer::doorbell_irq);
 }
 
-#[cfg(feature = "examples")]
+#[cfg(feature = "board-app")]
+use thyra_board_mcxn::spawn_all;
+#[cfg(all(feature = "examples", not(feature = "board-app")))]
 use thyra_examples::spawn_all;
-#[cfg(not(feature = "examples"))]
+#[cfg(not(any(feature = "examples", feature = "board-app")))]
 compile_error!("build through `cargo xtask`");
 
 #[no_mangle]

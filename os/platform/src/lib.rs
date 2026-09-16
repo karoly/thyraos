@@ -59,7 +59,7 @@ static ANCHOR_AMP: fn(u8) -> Option<thyra_shell::PeerState> = amp::probe_peer;
     feature = "eth-imx7",
     feature = "wifi-bcm43xx"
 ))]
-mod net;
+pub mod net;
 #[cfg(any(
     feature = "eth-stm32h7",
     feature = "eth-xmc4",

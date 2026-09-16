@@ -27,6 +27,9 @@ members = [
     # images and applications
     "projects/examples/thyraos",
     "projects/examples/boards/pico",
+    "projects/examples/boards/frdm-mcxn947",
+    "projects/examples/boards/frdm-mcxn947/wire",
+    "tools/npu-demo",
     "apps/echo",
     "apps/led",
     "apps/uptime",

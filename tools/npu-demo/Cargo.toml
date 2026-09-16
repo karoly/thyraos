@@ -1,0 +1,17 @@
+[package]
+name = "npu-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# The NPU demo's host side: streams accelerometer windows to the board,
+# collects its verdicts and beacons, and judges the result. Phase 1 is
+# the echo check and the soak; the dataset reader and the page follow
+# (docs/plan-npu-demo.md). Standard library only.
+[[bin]]
+name = "npu-demo"
+path = "src/main.rs"
+
+[dependencies]
+thyra-npu-demo-wire = { path = "../../projects/examples/boards/frdm-mcxn947/wire" }

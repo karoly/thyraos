@@ -6,7 +6,9 @@
 //! reached as `board::devices`.
 
 use board_current as board;
-use thyra_drivers::mcxn::{adc, crc, ctimer, dma, freqme, npu, rtc, syscon, wwdt};
+use thyra_drivers::mcxn::{adc, crc, ctimer, dma, freqme, rtc, syscon, wwdt};
+#[cfg(feature = "npu-nxp")]
+use thyra_drivers::mcxn::npu;
 use thyra_arch_armv7em::{probe_read32, probe_write32, ProbeFault};
 use thyra_drivers::powerquad::{self, PowerQuad};
 use thyra_kernel::dev;

@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "board-current",
  "thyra-arch-armv7em",
+ "thyra-board-mcxn",
  "thyra-cmd",
  "thyra-drivers",
  "thyra-dtc",
@@ -145,6 +146,13 @@ dependencies = [
  "thyra-kernel",
  "thyra-platform",
  "thyra-shell",
+]
+
+[[package]]
+name = "npu-demo"
+version = "0.1.0"
+dependencies = [
+ "thyra-npu-demo-wire",
 ]
 
 [[package]]
@@ -340,6 +348,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "thyra-board-mcxn"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-cmd",
+ "thyra-kernel",
+ "thyra-npu-demo-wire",
+ "thyra-platform",
+ "thyra-shell",
+]
+
+[[package]]
 name = "thyra-board-pico"
 version = "0.1.0"
 dependencies = [
@@ -448,6 +468,10 @@ dependencies = [
 
 [[package]]
 name = "thyra-nn"
+version = "0.1.0"
+
+[[package]]
+name = "thyra-npu-demo-wire"
 version = "0.1.0"
 
 [[package]]

@@ -10,10 +10,15 @@ read from the tree and carries its citation, in the spirit of
 [writing-style.md](writing-style.md); every number that will judge a
 result is fixed here, before the result exists.
 
-**Status, 16 September 2026.** Nothing is built. The accelerator runs a
-convolution natively ([the driver](../os/drivers/src/mcxn/npu.md)), the
-Ethernet stack has done DHCP, DNS, SNTP and HTTP on this board, and the
-dataset is chosen. What this plan adds to the operating system is
+**Status, 16 September 2026.** Phase 1 is built and its first proof is
+in: a task on the board binds the window port, and the host's echo
+check streamed 300 windows at 3 per second and got all 300 verdicts
+back, none lost, none late, no gaps, 13 ms round trip on average (the
+receiving task gets its datagrams through `netd`'s 20 ms sips, which is
+that latency). The one-hour soak and the beacon are still to be run;
+the beacon is heard by nothing on this laptop, whose firewall is on, so
+`npu-demo discover` also probes by broadcasting a window and taking
+the unicast reply. What this plan adds to the operating system is
 listed in its own section, because that is the reason to build the demo.
 
 ## What the demo is for

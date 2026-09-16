@@ -22,7 +22,7 @@
 use thyra_kernel::prelude::*;
 use thyra_kernel::sync::Mutex;
 
-use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpEnd};
+use thyra_net::{fmt_ip, DhcpEvent, Netif, Pkt, TcpEnd, Ip};
 
 /// What differs per board: pad routing, the MDIO bus and MAC device
 /// types, and whether an RTC is wired. The MAC address is not in here:
@@ -630,6 +630,176 @@ fn link_up(want: link::Want) -> Result<(), &'static str> {
     Ok(())
 }
 
+// ---- datagrams to a task ---------------------------------------------------
+//
+// The stack keeps nothing: `Netif::poll` hands each packet to whoever
+// called, and `netd` drains and drops whatever arrives between commands.
+// A task that wants datagrams binds a port here and lends the ring they
+// land in; every poller (`netd` and the commands) runs `dispatch` on
+// what it pulls, so a datagram for a bound port is copied into that
+// ring and its waiter is woken instead of the packet being dropped. The
+// polls the stack does inside its own exchanges (DNS, SNTP) still drop
+// what is not theirs; a stream that runs while `ntp` runs loses a
+// window, and the verdict's counters show it.
+//
+// The ring is fixed slots so the producer (whoever holds `NET`, one at
+// a time) and the consumer (the bound task) meet only on two atomics.
+// The buffer is the caller's, so an image that never binds pays a few
+// words for the table and nothing else.
+
+/// Bytes one slot holds: an 8-byte record header and a full-size
+/// datagram payload.
+pub const UDP_SLOT: usize = 8 + 1536;
+const UDP_PORTS: usize = 4;
+
+/// A received datagram, as `UdpPort::recv` returns it.
+#[derive(Clone, Copy)]
+pub struct Datagram {
+    pub src_ip: Ip,
+    pub src_port: u16,
+    pub len: usize,
+}
+
+/// A bound UDP port. Obtained from [`udp_bind`], lives forever.
+pub struct UdpPort {
+    port: core::sync::atomic::AtomicU16,
+    buf: core::sync::atomic::AtomicPtr<u8>,
+    slots: core::sync::atomic::AtomicUsize,
+    head: core::sync::atomic::AtomicUsize,
+    tail: core::sync::atomic::AtomicUsize,
+    sem: thyra_kernel::sync::Semaphore,
+    /// Datagrams that arrived with the ring full, or too large for a slot.
+    pub dropped: core::sync::atomic::AtomicU32,
+    /// Datagrams delivered into the ring.
+    pub received: core::sync::atomic::AtomicU32,
+}
+
+impl UdpPort {
+    const fn empty() -> Self {
+        use core::sync::atomic::*;
+        UdpPort {
+            port: AtomicU16::new(0),
+            buf: AtomicPtr::new(core::ptr::null_mut()),
+            slots: AtomicUsize::new(0),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            sem: thyra_kernel::sync::Semaphore::new(0),
+            dropped: AtomicU32::new(0),
+            received: AtomicU32::new(0),
+        }
+    }
+
+    /// Wait up to `timeout_ms` for a datagram and copy its payload into
+    /// `out`, truncated to `out.len()`.
+    pub fn recv(&self, out: &mut [u8], timeout_ms: u32) -> Option<Datagram> {
+        use core::sync::atomic::Ordering::*;
+        let ticks = (timeout_ms / (1000 / timer::TICK_HZ as u32)).max(1);
+        if !self.sem.acquire_timeout(ticks) {
+            return None;
+        }
+        let slots = self.slots.load(Relaxed);
+        let tail = self.tail.load(Acquire);
+        let base = self.buf.load(Relaxed);
+        // SAFETY: the producer wrote this slot before releasing the
+        // semaphore, and only this consumer advances `tail`.
+        let slot = unsafe { core::slice::from_raw_parts(base.add(tail * UDP_SLOT), UDP_SLOT) };
+        let len = u16::from_le_bytes([slot[0], slot[1]]) as usize;
+        let src_port = u16::from_le_bytes([slot[2], slot[3]]);
+        let src_ip = [slot[4], slot[5], slot[6], slot[7]];
+        let n = len.min(out.len());
+        out[..n].copy_from_slice(&slot[8..8 + n]);
+        self.tail.store((tail + 1) % slots, Release);
+        Some(Datagram { src_ip, src_port, len })
+    }
+
+    /// Called by a poller under `NET`: take a UDP packet for this port.
+    fn deliver(&self, p: &Pkt, payload: &[u8]) {
+        use core::sync::atomic::Ordering::*;
+        let slots = self.slots.load(Relaxed);
+        let head = self.head.load(Relaxed);
+        let next = (head + 1) % slots;
+        if next == self.tail.load(Acquire) || payload.len() > UDP_SLOT - 8 {
+            self.dropped.fetch_add(1, Relaxed);
+            return;
+        }
+        let base = self.buf.load(Relaxed);
+        // SAFETY: the slot at `head` is free (the consumer has moved past
+        // it) and no other producer runs: pollers hold `NET`.
+        let slot = unsafe { core::slice::from_raw_parts_mut(base.add(head * UDP_SLOT), UDP_SLOT) };
+        slot[0..2].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        slot[2..4].copy_from_slice(&p.src_port.to_le_bytes());
+        slot[4..8].copy_from_slice(&p.src_ip);
+        slot[8..8 + payload.len()].copy_from_slice(payload);
+        self.head.store(next, Release);
+        self.received.fetch_add(1, Relaxed);
+        self.sem.release();
+    }
+}
+
+static PORTS: [UdpPort; UDP_PORTS] = [UdpPort::empty(), UdpPort::empty(), UdpPort::empty(), UdpPort::empty()];
+
+/// Bind `port` and lend it `buffer`, which holds `buffer.len() /
+/// UDP_SLOT` datagrams (at least two). Fails if the port is taken or
+/// the table is full.
+pub fn udp_bind(port: u16, buffer: &'static mut [u8]) -> Result<&'static UdpPort, &'static str> {
+    use core::sync::atomic::Ordering::*;
+    let slots = buffer.len() / UDP_SLOT;
+    if port == 0 || slots < 2 {
+        return Err("udp_bind: a port and at least two slots' worth of buffer");
+    }
+    if PORTS.iter().any(|q| q.port.load(Acquire) == port) {
+        return Err("udp_bind: port already bound");
+    }
+    for q in PORTS.iter() {
+        if q.port.compare_exchange(0, port, AcqRel, Acquire).is_ok() {
+            q.buf.store(buffer.as_mut_ptr(), Relaxed);
+            q.slots.store(slots, Relaxed);
+            q.head.store(0, Relaxed);
+            q.tail.store(0, Relaxed);
+            return Ok(q);
+        }
+    }
+    Err("udp_bind: no free port slot")
+}
+
+/// Hand a polled packet to a bound port if one wants it. Returns true
+/// when the packet was consumed. Every poller calls this on what it
+/// pulls, so bound ports see traffic whoever is holding the interface.
+fn dispatch(n: &Netif<link::Dev>, p: &Pkt) -> bool {
+    use core::sync::atomic::Ordering::Acquire;
+    if p.proto != 17 {
+        return false;
+    }
+    match PORTS.iter().find(|q| q.port.load(Acquire) == p.dst_port) {
+        Some(q) => {
+            q.deliver(p, n.payload(p));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Poll the interface for the caller, dispatching datagrams for bound
+/// ports on the way; what comes back is for the caller.
+fn poll(n: &mut Netif<link::Dev>) -> Option<Pkt> {
+    let p = n.poll()?;
+    if dispatch(n, &p) {
+        None
+    } else {
+        Some(p)
+    }
+}
+
+/// Send one datagram; takes the interface for the moment of the send,
+/// so it waits for a command that holds it.
+pub fn udp_send(dst: Ip, dst_port: u16, src_port: u16, payload: &[u8]) -> bool {
+    let mut guard = NET.lock();
+    match guard.as_mut() {
+        Some(n) if n.bound() => n.send_udp(dst, dst_port, src_port, payload),
+        _ => false,
+    }
+}
+
 /// Spawn the attendant on first bring-up; before `net` runs there is
 /// no address to answer for and no lease to renew.
 fn spawn_netd() {
@@ -658,10 +828,14 @@ extern "C" fn netd_main(_: usize) {
             sched::sleep_ms(480);
             continue;
         };
-        // Drain a small burst; unclaimed packets drop on the floor.
+        // Drain a small burst; a datagram for a bound port is delivered,
+        // anything else drops on the floor.
         for _ in 0..8 {
-            if n.poll().is_none() {
-                break;
+            match n.poll() {
+                None => break,
+                Some(p) => {
+                    dispatch(n, &p);
+                }
             }
         }
         match n.dhcp_maintain() {
@@ -789,6 +963,20 @@ pub fn net_up_wifi() -> Result<(), &'static str> {
 /// The same, over a named link. A link already up is left alone: the
 /// interface holds one device and its address, and swapping either
 /// underneath a running lease would be a different operation.
+/// Bring the link up and acquire an address, for a task that wants the
+/// network without a shell: the same sequence `net eth` runs.
+pub fn up(want: link::Want) -> Result<(), &'static str> {
+    net_up_on(want)
+}
+
+/// The interface's address once bound, or None.
+pub fn ip() -> Option<Ip> {
+    let guard = NET.lock();
+    guard.as_ref().filter(|n| n.bound()).map(|n| n.ip())
+}
+
+pub use link::Want;
+
 fn net_up_on(want: link::Want) -> Result<(), &'static str> {
     link_up(want)?;
     let mut guard = NET.lock();
@@ -963,7 +1151,7 @@ fn speed_ctl(
         }
         let deadline = now_ms().wrapping_add(wait_ms);
         while (now_ms().wrapping_sub(deadline) as i32) < 0 {
-            let Some(p) = n.poll() else {
+            let Some(p) = poll(n) else {
                 sched::sleep_ms(2);
                 continue;
             };
@@ -1014,7 +1202,7 @@ thyra_cmd::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/spee
         if thyra_kernel::timer::reached(now_ms(), hello_deadline) {
             return kprintln!("speedtest: no HELLO within 15 s");
         }
-        let Some(p) = n.poll() else {
+        let Some(p) = poll(n) else {
             sched::sleep_ms(2);
             continue;
         };
@@ -1041,7 +1229,7 @@ thyra_cmd::command!("speedtest", "speedtest [peer-ip]: UDP up+down vs tools/spee
             sent += 1;
         } else {
             stalls += 1; // TX ring full: drain a frame and retry
-            n.poll();
+            poll(n);
         }
     }
     let up_ms = now_ms().wrapping_sub(t0).max(1);

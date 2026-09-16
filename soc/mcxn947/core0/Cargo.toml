@@ -14,6 +14,7 @@ path = "src/main.rs"
 thyra-kernel = { path = "../../../os/kernel" }
 thyra-cmd = { path = "../../../os/cmd" }
 thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+thyra-board-mcxn = { path = "../../../projects/examples/boards/frdm-mcxn947", optional = true }
 board-current = { path = "../../../bsp/current" }
 thyra-drivers = { path = "../../../os/drivers", features = ["powerquad"] }
 thyra-hal = { path = "../../../os/hal" }
@@ -29,6 +30,8 @@ default = ["examples", "frdm-mcxn947"]
 examples = ["dep:thyra-examples"]
 # The boards that carry this chip; the harness selects one.
 frdm-mcxn947 = ["board-current/frdm-mcxn947"]
+# The board application, the NPU demo (cargo xtask run mcxn --board-app).
+board-app = ["dep:thyra-board-mcxn"]
 # Link NXP's Neutron runtime and run one convolution on the NPU
 # through it. Off by default; vendored binaries live in npu-nxp/.
 npu-nxp = []
