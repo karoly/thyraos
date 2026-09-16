@@ -47,3 +47,52 @@ docker run --rm --platform linux/amd64 -v nwork:/work neutron-sdk:3.2.3 \
 
 `neutron-compiler --show-targets` lists the parts; `--dump-target
 mcxn94x <file>` writes the target's hardware parameters.
+
+## The NPU demo's model
+
+`prepare_bearing.py` turns the bearing dataset (Zenodo record 8241764,
+downloaded outside the tree as `.mat` files) into the demo's record
+format, decimated to the streaming rate, and `train_vib.py` trains the
+classifier on it and writes a fully int8 TFLite model plus the numbers
+the board and the host need. The same container and volume as above,
+with the records copied into the volume (host bind mounts under colima
+are not reliable):
+
+```sh
+(cd ~/Workspace/datasets/bearing-citef-8241764 && tar -cf - *.mat) \
+  | docker run -i --rm -v nwork:/work tfgen:arm64 \
+      sh -c 'mkdir -p /work/citef && tar -C /work/citef -xf -'
+C=$(docker create -v nwork:/work tfgen:arm64 true) \
+  && docker cp tools/neutron/prepare_bearing.py $C:/work/ \
+  && docker cp tools/neutron/train_vib.py $C:/work/ && docker rm $C
+docker run --rm -v nwork:/work tfgen:arm64 \
+  python3 /work/prepare_bearing.py /work/citef /work/bearing 5000
+docker run --rm -v nwork:/work tfgen:arm64 \
+  sh -c 'cd /work && python3 train_vib.py /work/bearing /work/bear.tflite 960'
+# Compile for the sequencer with the register dump, and once in the
+# standard mode to read scratchSize from the header:
+docker run --rm --platform linux/amd64 -v nwork:/work neutron-sdk:3.2.3 \
+  neutron-compiler --input /work/bear.tflite --target mcxn94x \
+    --output /work/bear_seq.tflite --use-sequencer --dump-bytecode > bear_seq.log
+```
+
+The prepared records (`manifest.txt` and the float32 files) are also
+what the host tool streams: copy `/work/bearing` out of the volume
+with `docker cp`, and `npu-demo dataset --dir` prints what it holds.
+
+The board replays the `Addr = NNN Data = 0x...` lines of the compile
+log packed as `u16 register, u16 zero, u32 value`, and needs the
+compiled model's `NeutronWeights` tensor (a constant input of the
+custom operator in `bear_seq.tflite`, read with TensorFlow's flatbuffer
+schema) and the 64 golden windows the trainer writes beside the model.
+They go to `projects/examples/boards/frdm-mcxn947/model/` as
+`program.bin`, `weights.bin`, `golden-in.bin` and `golden-out.bin`;
+`demo model` at the board's shell runs the check
+(`docs/plan-npu-demo.md`, phase 2).
+
+The trainer takes a split as its fourth argument: `record` (the
+manifest's held-out records) or `random` (a quarter of the windows,
+which leaks records and is only a ceiling); then the epochs, and the
+network, `base` or `wide`. It exports an average of the weights over
+the last third of training, and prints the int8 model's confusion over
+the held-out records.

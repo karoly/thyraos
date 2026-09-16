@@ -3,6 +3,6 @@
 # this stays arm64 and hands the model to the x86 compiler image through
 # a Docker named volume. Build context is tools/neutron (for the script).
 FROM python:3.11-slim
-RUN pip install --no-cache-dir numpy "tensorflow==2.16.*"
+RUN pip install --no-cache-dir numpy scipy "tensorflow==2.16.*"
 COPY make_conv.py /make_conv.py
 WORKDIR /work
