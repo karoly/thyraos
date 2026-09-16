@@ -480,6 +480,14 @@ exercised.
 
 ## Phase 18: the rest of the part (PowerQUAD scalar engine and the NPU, 2026-09-09)
 
+NPU status (2026-09-16): a native driver replays the compiler's
+sequencer programs of any length, proven identical to the vendor
+runtime on the block; completion by interrupt (line 97, mode word bit
+0); the demo in `docs/plan-npu-demo.md` classifies a vibration stream
+with it. What remains is the block's own sequencer mode (one interrupt
+per program instead of per job), whose bytecode base register is the
+open bet in `docs/MCXN947/npu-register-recipe.md`.
+
 The PowerQUAD's scalar engine is done: `/dev/pq0` over `/sys/dsp@400bf000`,
 with square root, reciprocal, reciprocal square root, logarithm, both
 exponentials, sine, cosine and division as coprocessor instructions on

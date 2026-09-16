@@ -260,9 +260,9 @@ a file on the root filesystem.
    and phase 1 is its proof.
 2. **Bring-up as a function**, `net::up(Want)`, for tasks.
 3. **The accelerator signals completion by interrupt** (line 97) and
-   `run_program` waits on a `WaitSet` instead of spinning, so the
-   classifier task sleeps for the 223 us and the core's idle fraction
-   is honest.
+   `run_program` sleeps on a semaphore instead of spinning, so the
+   classifier task sleeps through each job and the core's idle
+   fraction is honest. (Done in phase 4.)
 4. **A model is a file**: the program and weights read from the root
    filesystem at start, so a new model is a copy, not a build.
 5. Later, and not in this plan: the same three things exported through
@@ -363,6 +363,23 @@ rate is 3 per second, where the soak lost 6 in 10,800, and the loss
 at 10 is noted for phase 4, whose idle measurement will say what the
 core was doing. Phase 3's proof is met.
 
+**Phase 4 (MEASURED, 16 September 2026).** The block's interrupt is
+line 97 and bit 0 of its mode word enables it, found by probing (the
+recipe records it; the vendor runtime never sets it). With it, the
+driver arms the line after each kick and sleeps on a semaphore until
+the handler releases it, confirming with the status word; 21 wakes per
+window, one per job, the output unchanged. The core is 99 % idle at 3
+windows per second (96 % with polling, sampled by the tick over a
+minute of streaming), so the proof is met. The price is latency: a
+window takes 4.6 ms instead of 2.9, because each of the 21 jobs is
+about a hundred microseconds and now carries a sleep and a wake (the
+debug build's context switch is most of the difference). At 3 windows
+a second that is nothing; at 100 it would be the limit, and the answer
+then is the block's own sequencer mode, which runs every job of a
+program without the core and would raise one interrupt at the end;
+its bytecode base register is still the open bet in the recipe. `demo`
+prints the idle fraction and the interrupt count.
+
 ## Phases and their proofs
 
 Each phase is useful on its own and leaves the tree working.
@@ -387,7 +404,8 @@ Each phase is useful on its own and leaves the tree working.
    reached, as the status records.)
 4. **Sleep between windows.** Interrupt completion and the `WaitSet`.
    Proof: `demo` reports the core at least 95 % idle at 3 windows per
-   second, and the suite still passes.
+   second, and the suite still passes. (Done: 99 %, as the status
+   records; the wait is a kernel semaphore released by the handler.)
 5. **The model as a file.** Proof: replacing `/model` on the root
    filesystem changes the verdicts without a rebuild.
 

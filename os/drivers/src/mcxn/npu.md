@@ -73,8 +73,10 @@ between them. On this particular board the data would arrive over
 Ethernet, from the SD card or from a camera on FlexIO, because the
 board carries no microphone or accelerometer of its own.
 
-What the driver does today is replay a compiled program for one layer
-(`run_program`). Fully connected and pooling layers go through the
-same path, and the first model to ask for them is the demo planned in
-[docs/plan-npu-demo.md](../../../../docs/plan-npu-demo.md): a
-vibration stream over Ethernet, classified here, shown on the LED.
+The driver replays a compiled program of any length (`run_program`):
+the demo in [docs/plan-npu-demo.md](../../../../docs/plan-npu-demo.md)
+runs a five-operator network of 21 jobs this way, 4.6 ms per window
+with the thread asleep between jobs (the block's completion interrupt,
+line 97, enabled by bit 0 of the mode word), or 2.9 ms polling. NXP's
+own runtime on the same block produces the same scores. A vibration
+stream over Ethernet, classified here, shown on the LED.

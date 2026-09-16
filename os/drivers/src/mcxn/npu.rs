@@ -34,6 +34,7 @@
 //! map, and [`run_program`] replays a compiler program through it.
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// The register file: 256 words, the block's 4 KiB slot.
 pub const BASE: usize = 0x400B_E000;
@@ -82,6 +83,11 @@ pub const STATUS_BUSY: u32 = 0x0000_000F;
 /// bit 7 reads as "sequencer mode" and 2 as the CPU-driven one).
 pub const MODE: u16 = 16;
 pub const MODE_CPU: u32 = 2;
+/// Bit 0 of the mode word raises the block's interrupt line when a job
+/// completes (found by probing the word's bits on the board, 16
+/// September 2026: with it set the line fires at every job's end, the
+/// status word already reading done; with any other bit, never).
+pub const MODE_IRQ: u32 = 1;
 
 /// The physical word index of a sequencer (logical) register, or None
 /// for the ones the runtime never writes (22 and 254 are sequencer-side
@@ -146,6 +152,75 @@ impl Regions {
     }
 }
 
+// ---- the block's interrupt line -------------------------------------------
+
+/// The block's interrupt line in the NVIC (the reference manual's
+/// vector table; the vendor runtime never enables it and polls).
+pub const IRQ: usize = 97;
+const NVIC_ISER: usize = 0xE000_E100;
+const NVIC_ICER: usize = 0xE000_E180;
+
+/// Released by the handler when the line fires.
+static DONE: thyra_kernel::sync::Semaphore = thyra_kernel::sync::Semaphore::new(0);
+static IRQ_COUNT: AtomicU32 = AtomicU32::new(0);
+/// The status word as the handler saw it, for the record.
+static IRQ_STATUS: AtomicU32 = AtomicU32::new(0);
+
+fn irq_handler() {
+    IRQ_STATUS.store(read_reg(0), Ordering::Relaxed);
+    IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
+    // Mask the line until the next job arms it again: what acknowledges
+    // the block is not yet known, and a level that stays up must not
+    // storm the core.
+    unsafe { write_volatile((NVIC_ICER + 4 * (IRQ / 32)) as *mut u32, 1 << (IRQ % 32)) };
+    DONE.release();
+}
+
+/// Bind the handler to the line and switch `run_program` to waiting
+/// for it: each job's completion wakes the thread through a semaphore
+/// instead of being polled for. Call once, from a thread.
+pub fn irq_install() {
+    thyra_kernel::irq::register(IRQ, irq_handler);
+    IRQ_MODE.store(true, Ordering::Release);
+}
+
+/// Unmask the line, so the next completion can wake a waiter.
+fn irq_arm() {
+    unsafe { write_volatile((NVIC_ISER + 4 * (IRQ / 32)) as *mut u32, 1 << (IRQ % 32)) };
+}
+
+/// Wait for the running job by interrupt: arm the line and sleep on the
+/// semaphore until the handler releases it, then confirm with the
+/// status word (a stale or early wake just waits again). Falls back to
+/// polling when no interrupt comes within two ticks, so a job that
+/// completed between the kick and the arm is never missed. Same
+/// contract as `wait_done`; the count it returns is wakes, not polls.
+fn wait_done_irq(timeout: u32, status: &mut u32) -> Option<u32> {
+    let mut wakes = 0;
+    for _ in 0..3 {
+        irq_arm();
+        let woke = DONE.acquire_timeout(2);
+        *status = read_reg(STATUS);
+        if *status & STATUS_BUSY == 0 {
+            return Some(wakes);
+        }
+        if !woke {
+            break;
+        }
+        wakes += 1;
+    }
+    wait_done(timeout, status)
+}
+
+/// True once `irq_install` ran: jobs then complete by interrupt and the
+/// waiting thread sleeps instead of polling.
+static IRQ_MODE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// How often the line fired, and the status word it saw last.
+pub fn irq_stats() -> (u32, u32) {
+    (IRQ_COUNT.load(Ordering::Relaxed), IRQ_STATUS.load(Ordering::Relaxed))
+}
+
 #[inline]
 pub fn write_reg(reg: u16, val: u32) {
     unsafe { write_volatile((BASE + reg as usize * 4) as *mut u32, val) }
@@ -179,7 +254,10 @@ pub struct Run {
 /// block driven by ThyraOS alone.
 pub fn run_program(program: &[u8], regions: &Regions, timeout: u32) -> Run {
     let mut run = Run { jobs: 0, status: 0, timed_out: None, unmapped: 0, busy_polls_max: 0 };
-    write_reg(MODE, MODE_CPU);
+    let irq = IRQ_MODE.load(Ordering::Acquire);
+    write_reg(MODE, if irq { MODE_CPU | MODE_IRQ } else { MODE_CPU });
+    // Forget releases from before this program.
+    while DONE.try_acquire() {}
     run_stream(program, regions, timeout, &mut run, false);
     run
 }
@@ -238,13 +316,15 @@ fn wait_done(timeout: u32, status: &mut u32) -> Option<u32> {
 }
 
 fn run_stream(program: &[u8], regions: &Regions, timeout: u32, run: &mut Run, _physical: bool) {
+    let by_irq = IRQ_MODE.load(Ordering::Acquire);
     for entry in program.chunks_exact(8) {
         let reg = u16::from_le_bytes([entry[0], entry[1]]);
         let val = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
         if reg == 0 {
             write_reg(CTRL, val);
             run.jobs += 1;
-            match wait_done(timeout, &mut run.status) {
+            let waited = if by_irq { wait_done_irq(timeout, &mut run.status) } else { wait_done(timeout, &mut run.status) };
+            match waited {
                 Some(busy) => run.busy_polls_max = run.busy_polls_max.max(busy),
                 None => {
                     run.timed_out = Some(run.jobs);

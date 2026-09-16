@@ -5,17 +5,28 @@ arch mcxn
 kind silicon
 profile debug
 date 2026-09-16
-commit da66cac
+commit a124f35
 suite PASS 72/72
-MEASURE ctx-switch 38236 ns
-MEASURE ctx-switch 5760 cyc
-MEASURE irq-latency-typical 6525 ns
-MEASURE irq-latency-typical 983 cyc
-MEASURE irq-latency-worst 6525 ns
-MEASURE irq-latency-worst 983 cyc
+MEASURE ctx-switch 38317 ns
+MEASURE ctx-switch 5773 cyc
+MEASURE irq-latency-typical 6444 ns
+MEASURE irq-latency-typical 971 cyc
+MEASURE irq-latency-worst 6444 ns
+MEASURE irq-latency-worst 971 cyc
 MEASURE tick-deviation 0 permille
-MEASURE critical-section 5038 ns
-MEASURE critical-section 759 cyc
-MEASURE loaded-jitter 2807 ns
-MEASURE loaded-jitter 423 cyc
-MEASURE soak-iterations 5333 count
+MEASURE critical-section 4891 ns
+MEASURE critical-section 737 cyc
+MEASURE loaded-jitter 3225 ns
+MEASURE loaded-jitter 486 cyc
+MEASURE ctx-switch 38335 ns
+MEASURE ctx-switch 5774 cyc
+MEASURE irq-latency-typical 6446 ns
+MEASURE irq-latency-typical 971 cyc
+MEASURE irq-latency-worst 6446 ns
+MEASURE irq-latency-worst 971 cyc
+MEASURE tick-deviation 0 permille
+MEASURE critical-section 4893 ns
+MEASURE critical-section 737 cyc
+MEASURE loaded-jitter 2894 ns
+MEASURE loaded-jitter 436 cyc
+MEASURE soak-iterations 5599 count

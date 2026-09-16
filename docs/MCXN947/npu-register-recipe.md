@@ -165,6 +165,20 @@ Three more facts the trace and the native runs settled:
   which also clears that register's other bits). No bus-security,
   interrupt or priority setup; completion is polled.
 
+## The completion interrupt (2026-09-16)
+
+The block's interrupt is NVIC line 97, and bit 0 of the mode word
+(+0x40, the word the vendor runtime writes as 2 for the CPU-driven
+path) enables it: with the word at 3, the line rises at every job's
+completion, the status word already reading done. Found by ORing one
+bit at a time into the mode word at program start and counting the
+line's firings over a 64-window run (MEASURED, FRDM-MCXN947): bit 0
+gave one firing per armed window, every other bit none; the words
+19 to 22 gave none at either 1 or all-ones. Nothing acknowledges the
+interrupt at the block; the driver masks the line in the handler and
+unmasks it before the next wait, and the next kick drops it. The vendor
+runtime never sets the bit and polls.
+
 ## The native convolution (2026-09-16)
 
 With that map, `thyra_drivers::mcxn::npu::run_program` replays the

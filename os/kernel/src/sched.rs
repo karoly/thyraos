@@ -1075,6 +1075,12 @@ pub fn thread_cpu_ticks(id: ThreadId) -> u32 {
     })
 }
 
+/// Ticks that found `core` idle, by the same sampling: the idle
+/// fraction is this over `timer::ticks()`.
+pub fn idle_cpu_ticks(core: usize) -> u32 {
+    thread_cpu_ticks(ThreadId(idle_of(core)))
+}
+
 /// For the app loader: true when thread `id` no longer runs on a stack
 /// inside `[base, base+len)`: it exited (reaped here), was killed, or
 /// its slot was recycled by an unrelated thread. Judged by stack

@@ -45,6 +45,7 @@ pub fn golden() -> (&'static [u8], &'static [u8]) {
 pub fn prepare() -> npu::Regions {
     syscon::hold_in_reset(syscon::NEUTRON);
     syscon::enable(syscon::NEUTRON);
+    npu::irq_install();
     // SAFETY: the buffers are this module's; the block reads them only
     // while `run_program` runs, on this core.
     unsafe {

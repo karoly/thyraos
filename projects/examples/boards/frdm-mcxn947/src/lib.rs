@@ -266,11 +266,25 @@ fn demo_classify(_: usize) {
     }
 }
 
-thyra_cmd::command!("demo", "demo [model [OFFSET]]: the NPU demo's state and counters; `model` runs the held-out check on the accelerator", |args| {
+thyra_cmd::command!("demo", "demo [model [OFFSET] | poke REG VAL]: the NPU demo's state and counters; `model` runs the held-out check on the accelerator, `poke` writes one of the block's registers (word index, hex)", |args| {
     let mut words = args.split_whitespace();
-    if words.next() == Some("model") {
-        let fourth = words.next().and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok());
-        return model::check(fourth);
+    match words.next() {
+        Some("model") => {
+            let fourth = words.next().and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok());
+            return model::check(fourth);
+        }
+        Some("poke") => {
+            let reg = words.next().and_then(|w| w.parse::<u16>().ok());
+            let val = words.next().and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok());
+            return match (reg, val) {
+                (Some(r), Some(v)) => {
+                    thyra_drivers::mcxn::npu::write_reg(r, v);
+                    kprintln!("  word {r} <- {v:#010x}, reads back {:#010x}", thyra_drivers::mcxn::npu::read_reg(r));
+                }
+                _ => kprintln!("  usage: demo poke WORD HEXVAL"),
+            };
+        }
+        _ => {}
     }
     match net::ip() {
         Some(ip) => kprintln!("  address {}.{}.{}.{}, windows on port {}, beacons to {}", ip[0], ip[1], ip[2], ip[3], wire::PORT_WINDOW, wire::PORT_BEACON),
@@ -290,6 +304,13 @@ thyra_cmd::command!("demo", "demo [model [OFFSET]]: the NPU demo's state and cou
         QUEUE_FULL.load(Ordering::Relaxed),
         BAD.load(Ordering::Relaxed),
         BLOCK_FAILED.load(Ordering::Relaxed)
+    );
+    let (irqs, irq_status) = thyra_drivers::mcxn::npu::irq_stats();
+    let ticks = timer::ticks().max(1);
+    kprintln!(
+        "  core 0 idle {} % of {} s; block interrupts {irqs}, status seen {irq_status:#010x}",
+        thyra_kernel::sched::idle_cpu_ticks(0).saturating_mul(100) / ticks,
+        ticks / timer::TICK_HZ as u32
     );
     let last = LAST_CLASS.load(Ordering::Relaxed) as usize;
     kprintln!(
