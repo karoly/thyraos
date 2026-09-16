@@ -1,0 +1,12 @@
+{
+ "window": 960,
+ "rate_hz": 5000,
+ "domain_scale": 0.000905939061641714,
+ "domain_zero": 0,
+ "input_scale": 1.0,
+ "input_zero_point": 0,
+ "output_scale": 0.8747612237930298,
+ "output_zero_point": 51,
+ "held_out_accuracy": 0.9144591611479028,
+ "held_out_windows": 3624
+}

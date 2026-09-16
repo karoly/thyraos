@@ -48,6 +48,25 @@ binaries and the model blobs live in `soc/mcxn947/core0/npu-nxp/`, which
 is gitignored: they are NXP's, not redistributed, and regenerated from a
 local SDK copy.
 
+- **The FPU's automatic state preservation is turned off** (FPCCR.ASPEN
+  and LSPEN cleared) while the runtime runs, as a precaution: the
+  kernel's context switch knows only the basic exception frame, and
+  once the runtime's first VFP instruction sets CONTROL.FPCA, a tick
+  during a run would push the extended frame. Nothing else on the
+  board uses the FPU's registers, so nothing is lost.
+- **On a multi-layer model the runtime runs once per reset, no more.**
+  With the demo's five-operator model (2,880 bytes of scratch) its
+  first run is right, but it leaves the caller's stack overwritten
+  with activation bytes (the thread faults on its return with a PC of
+  0x80808080 and the like), and a second run bus-faults inside
+  `neutronFwInterpreter` whatever is renewed between the two: a fresh
+  microcode copy, a cleared context and prepare, a full deinit and
+  init. With its pointer tables in static memory instead of the stack
+  it returns a wrong result instead of faulting. None of this happens
+  with the one-layer convolution, which uses no scratch. Not chased
+  further: the runtime is a closed binary and the driver it was the
+  oracle for is proven (below). MEASURED, 16 September 2026.
+
 ## The cost to the OS
 
 | image | flash | RAM |
@@ -85,6 +104,17 @@ physical register map, written up in
 code on the board, producing the identical output. The runtime's cost
 above is therefore a choice, not a necessity: the native driver is a
 few hundred lines and the compiler's program and weights are data.
+
+## The oracle for the demo model (2026-09-16)
+
+`npunxp model <index>` (an image with both `npu-nxp` and `board-app`)
+runs one of the demo's 64 held-out windows through NXP's runtime and
+through ThyraOS's driver on the same block, one window per reset. Eight
+windows sampled (0, 1, 2, 3, 5, 8, 13, 21): the two agree score for
+score on all eight, and both differ from the host's int8 interpreter
+by one to three steps in some scores, so that distance is the block's
+own rounding across five layers, not the driver's. The plan's phase 2
+records the numbers (`docs/plan-npu-demo.md`).
 
 ## Reproducing
 

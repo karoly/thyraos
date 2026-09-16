@@ -748,8 +748,17 @@ unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32, msp_at_
         crate::park();
     }
 
+    // The thread's own frame: on PSP when EXC_RETURN says so.
+    let thread_frame = if exc_return & 4 != 0 {
+        let psp: u32;
+        core::arch::asm!("mrs {}, psp", out(reg) psp, options(nomem, nostack));
+        psp as *const u32
+    } else {
+        msp_at_entry as *const u32
+    };
+    let (stacked_lr, stacked_pc) = (thread_frame.add(5).read(), thread_frame.add(6).read());
     kprintln!(
-        "\n{kind} in thread '{}': cfsr {cfsr:#010x}, mmfar {mmfar:#010x}: terminating thread",
+        "\n{kind} in thread '{}': cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, pc {stacked_pc:#010x}, lr {stacked_lr:#010x}: terminating thread",
         thyra_kernel::sched::current_name()
     );
     write_volatile(SCB_CFSR as *mut u32, cfsr); // W1C

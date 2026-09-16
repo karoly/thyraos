@@ -46,6 +46,142 @@ const TRACED_WEIGHTS: u32 = 0x2000_b610;
 const TRACED_INPUT: u32 = 0x2000_c810;
 const TRACED_OUTPUT: u32 = 0x2000_8200;
 
+/// The demo model in the compiler's standard form, for the oracle run
+/// of `run_model`: the vendor runtime and ThyraOS's driver classify the
+/// same 64 windows on the same block, and must agree exactly.
+#[cfg(feature = "board-app")]
+static MODEL_MICROCODE: &[u8] = include_bytes!("../npu-nxp/model-microcode.bin");
+/// In flash, 16-byte aligned, as the runtime requires; the length is
+/// the compiler's `NeutronWeights` size and a new model changes it here.
+#[cfg(feature = "board-app")]
+static MODEL_WEIGHTS: Aligned<5752> = Aligned(*include_bytes!("../npu-nxp/model-weights.bin"));
+#[cfg(feature = "board-app")]
+static MODEL_KERNELS: &[u8] = include_bytes!("../npu-nxp/model-kernels.bin");
+
+/// The oracle for the demo model: run a golden window through NXP's
+/// runtime (the standard microcode, which is the vendor's own path
+/// onto the block), then through ThyraOS's replay of the sequencer
+/// program, and compare the two, score by score. Their agreement
+/// proves the driver; their common distance from the host interpreter
+/// is the block's own arithmetic. One window per board reset,
+/// `npunxp model <index>`: on this model the runtime's run leaves the
+/// caller's stack overwritten with activation bytes (the thread then
+/// faults on its return), and a second run bus-faults inside its
+/// interpreter whatever is renewed between the two (the microcode
+/// copy, the context, the whole runtime; with its pointer tables in
+/// static memory instead of the stack it returns a wrong result
+/// instead). None of that happens with the one-layer convolution,
+/// which needs no scratch. Eight windows sampled this way all agreed
+/// exactly (16 September 2026).
+#[cfg(feature = "board-app")]
+pub fn run_model(mode: &str) {
+    use thyra_board_mcxn::model;
+    const N: usize = 64;
+
+    static mut NXP_OUT: [[i8; model::CLASSES]; N] = [[0; model::CLASSES]; N];
+    let (golden_in, golden_out) = model::golden();
+    enable_fpu();
+    syscon::enable(syscon::NEUTRON);
+    let err = unsafe { neutronInit() };
+    kprintln!("  neutronInit -> {err:#010x}");
+    if err != 0 {
+        return;
+    }
+    let ctx_size = unsafe { neutronGetModelContextSize() };
+    kprintln!("  model context size {ctx_size} bytes (have 512); weights at {:#010x} in flash", MODEL_WEIGHTS.0.as_ptr() as u32);
+    if ctx_size > 512 {
+        return kprintln!("  context does not fit the static buffer");
+    }
+    // SAFETY: the shell thread is the only user of these statics.
+    // The weights in RAM, as the vendor's integration keeps them (in
+    // flash they gave the same result on the first run).
+    let (mc, w, k, ctx) = unsafe {
+        (
+            copy_into(&mut *ptr::addr_of_mut!(MICROCODE_BUF), MODEL_MICROCODE),
+            copy_into(&mut *ptr::addr_of_mut!(WEIGHTS_BUF), &MODEL_WEIGHTS.0),
+            copy_into(&mut *ptr::addr_of_mut!(KERNELS_BUF), MODEL_KERNELS),
+            ptr::addr_of_mut!(CONTEXT_BUF) as *mut c_void,
+        )
+    };
+    let mcfg = ModelConfig { microcode: mc, weights: w, kernels: k, timeout_seconds: 5, subgraph_name: ptr::null() };
+    let mut handle: *mut c_void = ctx;
+    let err = unsafe { neutronModelPrepare(&mcfg, &mut handle) };
+    kprintln!("  neutronModelPrepare -> {err:#010x}, handle {:#010x}, context {:#010x}", handle as u32, ctx as u32);
+    if err != 0 {
+        return;
+    }
+    // The runtime's second run after a first bus-faults inside its
+    // interpreter and leaves the caller's stack overwritten with
+    // activation bytes, whatever is renewed between the runs (the
+    // microcode copy, the context, the whole runtime: all tried, 16
+    // September 2026). Its first run is sound, so the oracle samples
+    // one window per board reset: `npunxp model <index>`.
+    let only: Option<usize> = mode.parse().ok();
+    let range = match only {
+        Some(w) if w < N => w..w + 1,
+        _ => 0..N,
+    };
+    let t0 = thyra_drivers::mcxn::ctimer::micros();
+    for i in range.clone() {
+        let (inp, out, scratch) = unsafe {
+            (
+                copy_into(&mut *ptr::addr_of_mut!(INPUT_BUF), &golden_in[i * model::WINDOW..(i + 1) * model::WINDOW]),
+                ptr::addr_of_mut!(OUTPUT_BUF) as *mut c_void,
+                ptr::addr_of_mut!(SCRATCH_BUF) as *mut c_void,
+            )
+        };
+        let inputs: [*const c_void; 1] = [inp];
+        let outputs: [*mut c_void; 1] = [out];
+        let dcfg = DataConfig { inputs: inputs.as_ptr(), outputs: outputs.as_ptr(), scratch, scratch_weights: ptr::null_mut() };
+        let err = unsafe { neutronRunBlocking(handle, &dcfg) };
+        if err != 0 {
+            unsafe { neutronDeinit() };
+            return kprintln!("  neutronRunBlocking -> {err:#010x} on window {i}");
+        }
+        let got = unsafe { &(*ptr::addr_of!(OUTPUT_BUF)).0 };
+        unsafe { (*ptr::addr_of_mut!(NXP_OUT))[i] = [got[0] as i8, got[1] as i8, got[2] as i8, got[3] as i8] };
+    }
+    let nxp_us = thyra_drivers::mcxn::ctimer::micros().wrapping_sub(t0) / range.len() as u32;
+    unsafe { neutronDeinit() };
+
+    // Now ours, on the same block, after its own reset pulse.
+    let regions = model::prepare();
+    let (mut agree, mut ours_failed) = (0, 0);
+    let mut nxp_vs_host = [0u32; 5];
+    let mut first_diff: Option<(usize, [i8; 4], [i8; 4])> = None;
+    let mut ours_us = 0u32;
+    for i in range.clone() {
+        let mut w = [0u8; model::WINDOW];
+        w.copy_from_slice(&golden_in[i * model::WINDOW..(i + 1) * model::WINDOW]);
+        let nxp = unsafe { (*ptr::addr_of!(NXP_OUT))[i] };
+        let Some((ours, us)) = model::infer(&regions, &w) else {
+            ours_failed += 1;
+            continue;
+        };
+        ours_us += us;
+        if only.is_some() {
+            let g = &golden_out[i * model::CLASSES..(i + 1) * model::CLASSES];
+            kprintln!("  window {i}: ours {:?}, NXP {:?}, interpreter [{}, {}, {}, {}]", ours, nxp, g[0] as i8, g[1] as i8, g[2] as i8, g[3] as i8);
+        }
+        if ours == nxp {
+            agree += 1;
+        } else if first_diff.is_none() {
+            first_diff = Some((i, ours, nxp));
+        }
+        for k in 0..model::CLASSES {
+            let d = (nxp[k] as i32 - golden_out[i * model::CLASSES + k] as i8 as i32).abs();
+            nxp_vs_host[(d as usize).min(4)] += 1;
+        }
+    }
+    let n = range.len();
+    kprintln!("  {n} windows: NXP's runtime and our driver agree on {agree}, differ on {}, ours failed {ours_failed}", n - agree - ours_failed);
+    kprintln!("  NXP's runtime against the host interpreter, scores off by 0: {}, 1: {}, 2: {}, 3: {}, more: {}", nxp_vs_host[0], nxp_vs_host[1], nxp_vs_host[2], nxp_vs_host[3], nxp_vs_host[4]);
+    kprintln!("  per window: NXP's runtime {nxp_us} us, our driver {} us", ours_us / (n - ours_failed).max(1) as u32);
+    if let Some((i, ours, nxp)) = first_diff {
+        kprintln!("  first difference: window {i}, ours {:?}, NXP {:?}", ours, nxp);
+    }
+}
+
 /// The native run: the same convolution, driven by ThyraOS's own driver
 /// through the physical register map, with no NXP code on the board.
 /// The weights and the program are the compiler's; the input is the
@@ -72,10 +208,10 @@ fn run_ours(replay: bool) {
         )
     };
     unsafe { (*ptr::addr_of_mut!(OUTPUT_BUF)).0 = [0; 1024] };
-    let regions = npu::Regions { input: inp, consts: w, result: out };
+    let regions = npu::Regions::new(inp, w, out);
     let t0 = thyra_drivers::mcxn::ctimer::micros();
     let run = if replay {
-        let old = npu::Regions { input: TRACED_INPUT, consts: TRACED_WEIGHTS, result: TRACED_OUTPUT };
+        let old = npu::Regions::new(TRACED_INPUT, TRACED_WEIGHTS, TRACED_OUTPUT);
         npu::run_trace(TRACE, &old, &regions, 2_000_000)
     } else {
         npu::run_program(PROGRAM, &regions, 2_000_000)
@@ -180,23 +316,38 @@ extern "C" fn puts(_s: *const c_char) -> i32 {
 #[repr(C, align(16))]
 struct Aligned<const N: usize>([u8; N]);
 
-static mut MICROCODE_BUF: Aligned<512> = Aligned([0; 512]);
-static mut WEIGHTS_BUF: Aligned<4096> = Aligned([0; 4096]);
+static mut MICROCODE_BUF: Aligned<1024> = Aligned([0; 1024]);
+static mut WEIGHTS_BUF: Aligned<8192> = Aligned([0; 8192]);
 static mut KERNELS_BUF: Aligned<16> = Aligned([0; 16]);
 static mut INPUT_BUF: Aligned<1024> = Aligned([0; 1024]);
 static mut OUTPUT_BUF: Aligned<1024> = Aligned([0; 1024]);
-static mut SCRATCH_BUF: Aligned<8192> = Aligned([0; 8192]);
+/// The demo model's `scratchSize` is 2880; the convolution needs none.
+static mut SCRATCH_BUF: Aligned<3072> = Aligned([0; 3072]);
 /// The driver's model context, sized by `neutronGetModelContextSize`.
-static mut CONTEXT_BUF: Aligned<4096> = Aligned([0; 4096]);
+/// The runtime reports an 80-byte context; this is room for a few.
+static mut CONTEXT_BUF: Aligned<512> = Aligned([0; 512]);
 
 /// Open the FPU (CP10 and CP11 full access): the hard-float runtime's
 /// VFP instructions fault without it, and the ROM hands the core over
 /// with it closed.
+/// Turn the FPU on for the runtime's hard-float code, and turn the
+/// core's automatic floating-point state preservation off (FPCCR.ASPEN
+/// and LSPEN). With it on, the first VFP instruction marks the thread
+/// (CONTROL.FPCA) and every exception after that pushes the extended
+/// frame with S0-S15, which this kernel's context switch does not
+/// know. With it off, frames stay basic; the FPU's registers are
+/// simply not saved across a switch, which is right while only one
+/// thread uses them and never across a blocking call. A precaution:
+/// it was tried as the cause of the runtime's second-run fault and
+/// was not (the fault is deterministic and survived it).
 fn enable_fpu() {
     const CPACR: usize = 0xE000_ED88;
+    const FPCCR: usize = 0xE000_EF34;
     unsafe {
         let v = ptr::read_volatile(CPACR as *const u32);
         ptr::write_volatile(CPACR as *mut u32, v | (0b11 << 20) | (0b11 << 22));
+        let f = ptr::read_volatile(FPCCR as *const u32);
+        ptr::write_volatile(FPCCR as *mut u32, f & !(1 << 31) & !(1 << 30));
         core::arch::asm!("dsb", "isb");
     }
 }
@@ -269,8 +420,8 @@ fn run_inner(traced: bool) {
     }
 
     let ctx_size = unsafe { neutronGetModelContextSize() };
-    kprintln!("  model context size {ctx_size} bytes (have 4096)");
-    if ctx_size > 4096 {
+    kprintln!("  model context size {ctx_size} bytes (have 512)");
+    if ctx_size > 512 {
         return kprintln!("  context does not fit the static buffer");
     }
 

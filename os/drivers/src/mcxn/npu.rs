@@ -99,9 +99,12 @@ pub const fn physical(logical: u16) -> Option<u16> {
     }
 }
 
-/// Where the three relocatable regions really live in memory. The
-/// compiler emits base-register values as `region_placeholder | offset`,
-/// with the region in the high nibble; the runtime adds the real base.
+/// Where the relocatable regions really live in memory. The compiler
+/// emits base-register values as `region_placeholder | offset`, with
+/// the region in the high nibble; the runtime adds the real base. A
+/// one-layer program uses the first three; a multi-layer program keeps
+/// its intermediate activations in the scratch region, whose size the
+/// compiler's standard dump reports as `scratchSize`.
 #[derive(Clone, Copy)]
 pub struct Regions {
     /// Input activations (placeholder high nibble 0x0).
@@ -110,9 +113,22 @@ pub struct Regions {
     pub consts: u32,
     /// Results (placeholder 0x2).
     pub result: u32,
+    /// Intermediate activations (placeholder 0x3).
+    pub scratch: u32,
+    /// Placeholder 0x4, seen once so far: the scale base of a fully
+    /// connected layer's job, at offset 0. The block's output is the
+    /// same whether it is relocated into the constants or left as the
+    /// compiler wrote it (0 here leaves it), so it is not read for
+    /// that program.
+    pub fourth: u32,
 }
 
 impl Regions {
+    /// The three regions a one-layer program needs; no scratch.
+    pub const fn new(input: u32, consts: u32, result: u32) -> Self {
+        Regions { input, consts, result, scratch: 0, fourth: 0 }
+    }
+
     /// Relocate a base-register value: strip the placeholder region and
     /// add the real buffer for it. A value with no known region is left
     /// as it is, so a control register that happens to reach this path
@@ -123,6 +139,8 @@ impl Regions {
             0x0 => self.input.wrapping_add(offset),
             0x1 => self.consts.wrapping_add(offset),
             0x2 => self.result.wrapping_add(offset),
+            0x3 => self.scratch.wrapping_add(offset),
+            0x4 if self.fourth != 0 => self.fourth.wrapping_add(offset),
             _ => val,
         }
     }

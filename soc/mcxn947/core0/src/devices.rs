@@ -989,11 +989,13 @@ thyra_cmd::command!("conv8", "conv8: one INT8 convolution layer on this core, ti
 });
 
 #[cfg(feature = "npu-nxp")]
-thyra_cmd::command!("npunxp", "npunxp [trace|native]: run one convolution on the NPU through NXP's runtime and check it; `trace` logs every register write, `native` replays the program through our own driver", |args| {
+thyra_cmd::command!("npunxp", "npunxp [trace|native|replay|model]: run one convolution on the NPU through NXP's runtime and check it; `trace` logs every register write, `native` replays the program through our own driver", |args| {
     match args.trim() {
         "trace" => crate::neutron::run_traced(),
         "native" => crate::neutron::run_native(),
         "replay" => crate::neutron::run_replay(),
+        #[cfg(feature = "board-app")]
+        m if m.starts_with("model") => crate::neutron::run_model(m["model".len()..].trim()),
         _ => crate::neutron::run(),
     }
 });
