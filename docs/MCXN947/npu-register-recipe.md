@@ -116,43 +116,67 @@ matching the recipe.
 3. The exact field encodings (FORMAT, LENGTH, DEQUANT, the CANVAS set),
    read off enough converted layers of varied shape to generalise.
 
-## What the first native attempt found (2026-09-15)
+## The physical map, from the oracle run (2026-09-16)
 
-`npuconv` (in the FRDM board image) replayed the first job of the
-16-channel conv above: it wrote every register at `regAddr * 4`, with
-the base registers relocated into a scratch buffer, and triggered.
+A first native attempt (2026-09-15, a probe command since removed)
+replayed the recipe at `regAddr * 4` and the block ran but computed
+nothing, because the base pointers are not there. The oracle run settled it: NXP's runtime was
+run with the accelerator's 4 KiB window read-only in the MPU, so every
+store it made took a MemManage fault that the arch's `mmio_trace`
+logged and emulated (159 writes for the 12-job convolution, all
+decoded, none dropped; the run was unaffected). Matched by value
+against the sequencer dump, every logical register has a physical word.
 MEASURED:
 
-- The block is live: register 255 reads the identity 0x21040733.
-- The sequencer's logical register 0 is not a trigger from the M33.
-  Writing it does nothing; register 0 reads back 0. The trigger is the
-  word at +0x4c (register 19), which the earlier `npu trigger` had
-  already singled out.
-- Triggering at +0x4c after the writes sets the done bit: register 0
-  reads 0x8000000b, bit 31 done and the low bits error flags. So the
-  block ran a job and rejected the configuration.
-- No result was written and +0x0d4 stayed zero, because the base and
-  canvas registers are not at `regAddr * 4` in the M33's view either.
+| logical | name | physical word (byte offset) |
+| --- | --- | --- |
+| 0 | kick, and the status | 0 (+0x000) |
+| 1, 2 | FORMAT, LENGTH | 1, 2 |
+| 131, 132, 133, 134 | WEIGHTBASE, BIASBASE, SHIFTBASE, SCALEBASE | 3, 4, 5, 6 (+0x00c to +0x018) |
+| 7 to 12 | RELUCTRL, DEQUANT, BATCH, RESCTRL, RES_Y, RES_X | 7 to 12 |
+| 15 | FLUSH | 15 (+0x03c) |
+| 16 | mode: 2 for CPU-driven, 0x82 sequencer | 16 (+0x040) |
+| 17, 18 | WEIGHTCTRL, CIRCADDR | 17, 18 |
+| 40 to 47 | the CANVAS set | 40 to 47 (+0x0a0 to +0x0bc), write-only |
+| 192 | DATABASE | 64 (+0x100) |
+| 224 | RESBASE | 96 (+0x180) |
+| 22, 254, 255 | sequencer bookkeeping, identity | never written |
 
-The conclusion is that the sequencer's logical register space is a
-different addressing than the M33's memory-mapped register file. The
-control registers (1 to 18) coincide at `N*4`; the trigger, the status,
-and the base and canvas registers do not. So the M33 cannot drive a
-layer by replaying sequencer addresses. Two ways forward:
+So the control registers and the canvas set sit at `N*4` (the canvas
+ones are write-only, which is why the read-back scan of 09-15 missed
+them), the four base pointers are words 3 to 6, and DATABASE and
+RESBASE are the two live words that scan found at +0x100 and +0x180.
+The runtime never touches +0x4c; that word starts a job with whatever
+is configured and was a false lead.
 
-1. **The oracle run.** Run NXP's `Conv2DStandardV1` kernel (from their
-   `libNeutronFirmware.a`) on the board with the 4 KiB window marked
-   no-access in the MPU, and log every access. That maps each logical
-   register to its physical offset directly, and the replay driver then
-   works unchanged but against the real offsets.
-2. **Feed the hardware sequencer.** If the block's sequencer reads the
-   bytecode from memory itself, place the bytecode and weights in SRAM,
-   point a base register at the bytecode, and trigger. This needs the
-   register that holds the bytecode base, which the oracle run also
-   reveals.
+Three more facts the trace and the native runs settled:
 
-The driver (`os/drivers/src/mcxn/npu.rs`) carries the verified trigger
-and status, the relocation scheme and the replay engine; only the
-per-register physical offsets are still to learn.
+- **The status word.** Writing 0xF to word 0 kicks; the kick bits read
+  back while the job runs (up to about 110 polls of the status word
+  for one tile here) and clear when it is done. Bit 31 is an error
+  flag, not a done bit: a clean job leaves 0, and the 0x8000000b the
+  09-15 probe saw was a job kicked with a bad configuration.
+- **SHIFTBASE.** The runtime writes the literal 0 when a layer has no
+  shift table; the same 0 in DATABASE means "input plus 0". A replay
+  must not relocate a zero SHIFTBASE.
+- **Nothing else.** A trace of the whole peripheral space during the
+  runtime's init, prepare and run shows one write outside the window:
+  its own clock enable in `AHBCLKCTRL3` (a plain write of 0x00200000,
+  which also clears that register's other bits). No bus-security,
+  interrupt or priority setup; completion is polled.
+
+## The native convolution (2026-09-16)
+
+With that map, `thyra_drivers::mcxn::npu::run_program` replays the
+compiler's sequencer program through ThyraOS's own driver, relocating
+the base pointers into buffers it owns and polling word 0 after each
+kick. `npunxp native` on the FRDM ran the 16-channel 8x8 convolution,
+12 jobs, status clean, and its output equals what NXP's runtime
+produces: the same nine bytes off by one against the host CPU golden,
+the block's own rounding. It takes 223 us for the 294,912 MACs, against
+54,500 us for the M33 reference and the block's 122 us bound (MEASURED;
+the gap to the bound is twelve jobs of programming and polling). No
+NXP code runs on the board; the compiler's program and weights are the
+only vendor artifacts, and they are data.
 
 The reproduction is in [tools/neutron](../../tools/neutron/README.md).

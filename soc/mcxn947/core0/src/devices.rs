@@ -986,119 +986,14 @@ thyra_cmd::command!("conv8", "conv8: one INT8 convolution layer on this core, ti
     );
 });
 
-/// A 12 KiB scratch the NPU experiment lends the block: input at +0,
-/// constants at +0x1000, result at +0x2000, so a kicked job reads and
-/// writes only here and never a wild address.
-#[repr(align(16))]
-struct NpuScratch([u8; 12 * 1024]);
-static mut NPU_SCRATCH: NpuScratch = NpuScratch([0; 12 * 1024]);
-
-// `npuconv`: the first native step on the accelerator. Replay the
-// first job of a compiler-generated convolution (the register writes
-// NXP's own sequencer dump prints), with every base register pointed
-// into a scratch buffer, then kick and see whether the block runs.
-//
-// This proves the mechanism, not a correct result: the buffer holds no
-// real weights, so the output is meaningless. What it answers is
-// whether `regAddr N` really is the word at `N*4` for the write-only
-// base and canvas registers, and whether writing register 0 starts a
-// job the block finishes. A clean finish is the green light for a real
-// convolution; a fault or a timeout says the access model is wrong and
-// the register map must come from the MPU-trap oracle run instead.
-thyra_cmd::command!("npuconv", "npuconv: replay one compiler-generated conv job on the NPU and report", |_| {
-    syscon::enable(syscon::NEUTRON);
-    let ident = npu::identity();
-    kprintln!("  identity {ident:#010x} (expect 0x21040733 when live)");
-
-    // SAFETY: the shell thread is the only user of this scratch, and the
-    // block only touches it because every base register is relocated
-    // into it below.
-    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(NPU_SCRATCH) };
-    for b in scratch.0.iter_mut() {
-        *b = 0;
-    }
-    let base = scratch.0.as_ptr() as u32;
-    let regions = npu::Regions {
-        input: base,
-        consts: base + 0x1000,
-        result: base + 0x2000,
-    };
-
-    // The first job of the 16-channel 8x8 conv, from the sequencer dump
-    // (docs/MCXN947/npu-register-recipe.md). The trailing kick and sync
-    // are the driver's job, so they are not in this list.
-    use npu::Write as W;
-    let job1: [W; 26] = [
-        W { reg: 22, val: 0x0000_0000 },
-        W { reg: npu::FORMAT, val: 0x070F_0110 },
-        W { reg: npu::LENGTH, val: 0x0060_0008 },
-        W { reg: npu::WEIGHTBASE, val: 0x1000_0180 },
-        W { reg: npu::BIASBASE, val: 0x1000_0900 },
-        W { reg: npu::SHIFTBASE, val: 0x0000_0000 },
-        W { reg: npu::SCALEBASE, val: 0x1000_0960 },
-        W { reg: npu::RELUCTRL, val: 0x0000_0000 },
-        W { reg: npu::DEQUANT, val: 0x0000_0030 },
-        W { reg: npu::BATCH, val: 0x0000_0001 },
-        W { reg: npu::RESCTRL, val: 0x0000_0000 },
-        W { reg: npu::RES_Y, val: 0x3000_0080 },
-        W { reg: npu::RES_X, val: 0x0001_000C },
-        W { reg: npu::FLUSH, val: 0x0000_0001 },
-        W { reg: npu::WEIGHTCTRL, val: 0x0000_0000 },
-        W { reg: npu::CIRCADDR, val: 0x0000_0000 },
-        W { reg: npu::CANVAS_SIZE, val: 0x0002_0007 },
-        W { reg: 41, val: 0x0020_0020 },
-        W { reg: 42, val: 0x8000_0001 },
-        W { reg: 43, val: 0x0100_0080 },
-        W { reg: 44, val: 0x0000_0004 },
-        W { reg: 45, val: 0x0000_0000 },
-        W { reg: 46, val: 0x0000_0000 },
-        W { reg: npu::CANVAS_SECONDARY_READ, val: 0x0000_0000 },
-        W { reg: npu::DATABASE, val: 0x0000_0000 },
-        W { reg: npu::RESBASE, val: 0x2000_0000 },
-    ];
-
-    // Apply the register writes, then trigger via the MMIO kick the
-    // board actually responds to (+0x4c, register 19), not the
-    // sequencer's logical register 0 which is a read-only status word
-    // in the M33's view.
-    for w in job1.iter() {
-        let val = if matches!(w.reg, npu::WEIGHTBASE | npu::BIASBASE | npu::SHIFTBASE | npu::SCALEBASE | npu::DATABASE | npu::RESBASE) {
-            regions.relocate(w.val)
-        } else {
-            w.val
-        };
-        npu::write_reg(w.reg, val);
-    }
-    let status_before = npu::read_reg(0);
-    npu::write_reg(19, 0x0000_0001); // the +0x4c trigger npu trigger found
-    let mut done_at = None;
-    for i in 0..200_000u32 {
-        let st = npu::read_reg(0);
-        if st & 0x8000_0000 != 0 {
-            done_at = Some((i, st));
-            break;
-        }
-    }
-    let status_after = npu::read_reg(0);
-    let status_d4 = npu::read_reg(53);
-    let sync = npu::read_reg(npu::SYNC);
-    match done_at {
-        Some((i, st)) => kprintln!("  +000 {status_before:#010x} -> trigger +04c -> done bit set, +000 {st:#010x} after {i} polls"),
-        None => kprintln!("  +000 {status_before:#010x} -> trigger +04c -> no done bit; +000 now {status_after:#010x}"),
-    }
-    kprintln!("  +0d4 {status_d4:#010x}, sync(254) {sync:#010x}");
-
-    // Did the block write anything into the result region?
-    let res = &scratch.0[0x2000..0x2000 + 64];
-    let changed = res.iter().any(|&b| b != 0);
-    kprintln!("  result region {}: first words {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x}",
-        if changed { "CHANGED (the block wrote it)" } else { "still zero" },
-        res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7]);
-});
-
 #[cfg(feature = "npu-nxp")]
-thyra_cmd::command!("npunxp", "npunxp: run one convolution on the NPU through NXP's runtime and check it against the host golden", |_| {
-    crate::neutron::run();
+thyra_cmd::command!("npunxp", "npunxp [trace|native]: run one convolution on the NPU through NXP's runtime and check it; `trace` logs every register write, `native` replays the program through our own driver", |args| {
+    match args.trim() {
+        "trace" => crate::neutron::run_traced(),
+        "native" => crate::neutron::run_native(),
+        "replay" => crate::neutron::run_replay(),
+        _ => crate::neutron::run(),
+    }
 });
 
 pub fn register() {

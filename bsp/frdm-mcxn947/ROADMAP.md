@@ -599,17 +599,18 @@ The road there, in order, each step a proof on this board:
    trade against a native driver in
    [docs/MCXN947/npu-nxp-runtime.md](../../docs/MCXN947/npu-nxp-runtime.md).
    This image is also the oracle for the native register map.
-2. **The oracle run.** NXP's own TFLM example with a one-layer model,
-   run once with the 4 KiB window marked no-access in the MPU so the
-   fault handler performs, logs and resumes every access. That yields
-   the register sequence per operator by observation alone, which is
-   the boundary the archives' licence (LA_OPT_NXP_Software_License
-   v63, clause 3.3) draws around decompiling them.
-3. **A native driver**, `thyra_drivers::mcxn::npu`: convolution first,
-   then fully connected and pooling, verified bit for bit against
-   `thyra-nn` on the same data. No converter, no microcode: the driver
-   takes a layer description. That is the point where the closed
-   binary is gone.
+2. **The oracle run: DONE (2026-09-16).** `mmio_trace` in the arch
+   (the window read-only in the MPU; every store trapped, decoded,
+   emulated, logged) recorded NXP's runtime's 159 register writes for
+   the convolution and a whole-peripheral-space trace showed it does
+   nothing else. The physical map is in the recipe document.
+3. **A native driver: DONE for convolution (2026-09-16).**
+   `thyra_drivers::mcxn::npu::run_program` replays the compiler's
+   program through the map; `npunxp native` computes the 12-job
+   convolution with no NXP code on the board and matches the runtime's
+   output exactly, in 223 us against the M33's 54,500 us (MEASURED;
+   the block's bound is 122 us). Fully connected, pooling and a graph
+   runner remain.
 4. A small graph runner over those layers, if a model wants one.
 
 Everything else the datasheet lists that no phase above needs, with where

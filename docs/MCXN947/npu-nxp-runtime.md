@@ -74,6 +74,18 @@ physical register map that the sequencer dump does not give (see
 the oracle for that map: run it with the accelerator's window marked
 no-access in the MPU and log where the runtime writes.
 
+## The oracle run, done
+
+`npunxp trace` runs the same convolution with the runtime's writes
+trapped and logged by the arch's `mmio_trace` (the window read-only in
+the MPU, each store decoded, emulated and stepped over). It gave the
+physical register map, written up in
+[npu-register-recipe.md](npu-register-recipe.md), and with it
+`npunxp native` runs the layer through ThyraOS's own driver with no NXP
+code on the board, producing the identical output. The runtime's cost
+above is therefore a choice, not a necessity: the native driver is a
+few hundred lines and the compiler's program and weights are data.
+
 ## Reproducing
 
 Build and flash the feature image directly (the harness's plain `run`

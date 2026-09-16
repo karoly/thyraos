@@ -515,7 +515,11 @@ pub fn unprotect_range(_addr: usize, _len: usize) {}
 // The MSP as it stood at entry rides in r3 and reaches Rust as the
 // third argument: that is where the hardware frame lies, and a probed
 // access that faulted (see `probe_read32`) resumes from that frame
-// with only its PC rewritten, so the thread lives on.
+// with only its PC rewritten, so the thread lives on. The MemManage
+// shim also copies r4 to r11 out to `_THYRA_FAULT_HI_REGS` before it
+// touches anything and reloads them on the way back: the MMIO trace
+// (`mmio_trace`) emulates a faulting store from the full register
+// set and may write a base register back.
 // ARMv8-M adds one step before MSP moves: drop the stack limit. The
 // limit is still the dead thread's, and the handler stack is wherever
 // the linker put it, which on the LPC55S69 is BELOW every thread stack
@@ -553,6 +557,8 @@ global_asm!(concat!(
     .type _thyra_usagefault, %function
     .thumb_func
 _thyra_memmanage:
+    ldr     r0, =_THYRA_FAULT_HI_REGS
+    stm     r0, {{r4-r11}}
     mov     r4, lr
     mrs     r3, msp
 "#,
@@ -563,7 +569,10 @@ _thyra_memmanage:
     mov     r2, r3
     bl      _thyra_memmanage_rust
     msr     msp, r0
-    bx      r4
+    mov     r2, r4
+    ldr     r1, =_THYRA_FAULT_HI_REGS
+    ldm     r1, {{r4-r11}}
+    bx      r2
     .thumb_func
 _thyra_hardfault:
     mov     r4, lr
@@ -687,6 +696,13 @@ unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32, msp_at_
     let cfsr = read_volatile(SCB_CFSR as *const u32);
     let mmfar = read_volatile(SCB_MMFAR as *const u32);
     let bfar = read_volatile(SCB_BFAR as *const u32);
+
+    // An MMIO trace, when one is armed, claims every data-access fault
+    // into its window, from thread or handler mode alike: it performs
+    // the store itself and steps the PC, and the faulting code goes on.
+    if crate::mmio_trace::on_fault(cfsr, mmfar, msp_at_entry as *mut u32) {
+        return msp_at_entry;
+    }
 
     let from_handler = exc_return & 0x8 == 0;
     if from_handler {

@@ -11,6 +11,39 @@
 mod imp;
 #[cfg(target_arch = "arm")]
 pub use imp::*;
+/// Log every write into a memory-mapped window by trapping and
+/// emulating the stores: how a register map is recovered from a closed
+/// driver by observation.
+#[cfg(target_arch = "arm")]
+pub mod mmio_trace;
+#[cfg(not(target_arch = "arm"))]
+pub mod mmio_trace {
+    #[derive(Clone, Copy)]
+    pub struct Entry {
+        pub offset: u32,
+        pub size: u8,
+        pub value: u32,
+        pub pc: u32,
+    }
+    pub struct Log {
+        pub count: usize,
+        pub dropped: u32,
+        pub gave_up_at: Option<u32>,
+    }
+    impl Log {
+        pub fn entries(&self) -> &[Entry] {
+            &[]
+        }
+    }
+    static EMPTY: Log = Log { count: 0, dropped: 0, gave_up_at: None };
+    pub fn arm(_base: u32, _len: u32, _buffer: &'static mut [Entry]) -> bool {
+        false
+    }
+    pub fn disarm() {}
+    pub fn log() -> &'static Log {
+        &EMPTY
+    }
+}
 
 // Stubs so host-side `cargo check` / rust-analyzer stay green; only the
 // thumbv7em cross build produces runnable code.

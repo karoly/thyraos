@@ -165,6 +165,15 @@ not a terminated thread. It is how a block whose register map nobody
 published gets mapped: word by word, keeping what answers.
 _Avoid_: safe read, try-read, peek (that is the shell command)
 
+**MMIO trace**:
+A record of every write a piece of code makes into a memory-mapped
+window, taken without reading that code: the window is made read-only
+in the MPU, each store faults, and the fault handler decodes it,
+performs it, logs it and steps past it. How a register map is learned
+from a closed driver by observation, which is the licence-clean way.
+_Avoid_: bus sniffing (that needs hardware), tracing (too general),
+oracle (the run, not the mechanism)
+
 **Default app (init)**:
 The one user-facing program the kernel starts after its services are up,
 chosen per image: the shell, a GUI shell, or a purpose-built

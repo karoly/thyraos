@@ -17,21 +17,19 @@
 //! region (input, constants, result) that the compiler left as a
 //! placeholder, and the runtime replaces it with a real buffer.
 //!
-//! **Verified on the FRDM 2026-09-15, and it changes the plan.** The
-//! sequencer's logical register numbers are NOT the M33's memory-mapped
-//! layout. The control registers (1 to 18) do line up at `N*4`, but the
-//! trigger does not: the sequencer kicks with its logical register 0,
-//! while from the M33 register 0 is a read-only status word and the
-//! trigger is the word at +0x4c (register 19). Writing this recipe's
-//! register values at `N*4` and triggering at +0x4c makes the block run
-//! and report done (status +0x000 reads 0x8000000b: bit 31 done, the
-//! low bits error flags) but compute nothing, because the base and
-//! canvas registers are not at `N*4` either. So the M33 cannot drive a
-//! layer by replaying sequencer addresses; it needs the physical
-//! register map, which the MPU-trap oracle run (log NXP's
-//! `Conv2DStandardV1` kernel touching the no-access window) gives
-//! directly. The relocation and replay machinery below stand; the
-//! address each register lives at is the one thing still to learn.
+//! **The physical map, from the oracle run (FRDM, 2026-09-16).** NXP's
+//! runtime was run with this window read-only in the MPU and every
+//! store it made was trapped, logged and emulated (`mmio_trace`), 159
+//! writes for a 12-job convolution. Matched by value against the
+//! compiler's sequencer dump, every logical register has a physical
+//! word: the control registers and the canvas set sit at `N*4` (the
+//! canvas ones are write-only, which is why a read-back scan missed
+//! them), but the four base pointers the sequencer numbers 131 to 134
+//! are words 3 to 6, DATABASE (192) is +0x100 and RESBASE (224) is
+//! +0x180. The kick is register 0 written with 0xF; the runtime never
+//! touches +0x4c, nor the sequencer's 22 and 254 (it polls instead),
+//! and writes +0x40 with 2 once before a run. [`physical`] holds the
+//! map, and [`run_program`] replays a compiler program through it.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -67,22 +65,36 @@ pub const IDENT: u16 = 255; // the read-only 0x21040733 at +0x3fc
 /// used 0x7). Not used from the M33: see `TRIGGER`.
 pub const KICK: u32 = 0x0000_000F;
 
-/// The memory-mapped trigger (register 19, +0x4c): writing it starts a
-/// job. Verified on the board; the sequencer's logical register 0 does
-/// not trigger from the M33.
-pub const TRIGGER: u16 = 19;
-
-/// The memory-mapped status word (register 0, +0x000): bit 31 is set
-/// when a job finishes, the low bits carry error flags. Read-only.
+/// The status word (register 0, +0x000) as it reads. Writing it is the
+/// kick; while the job runs the kick bits read back, and they clear
+/// when it is done. Bit 31 is an error flag (a job kicked with a bad
+/// configuration leaves 0x8000000b), not a done bit: a clean job leaves
+/// the word at 0. Verified on the board 2026-09-16, the hard way.
 pub const STATUS: u16 = 0;
-/// The done bit in `STATUS`.
-pub const STATUS_DONE: u32 = 0x8000_0000;
+/// The error flag in `STATUS`.
+pub const STATUS_ERROR: u32 = 0x8000_0000;
+/// The busy bits in `STATUS`: the kick value, until the job finishes.
+pub const STATUS_BUSY: u32 = 0x0000_000F;
+/// Word +0x40: the runtime writes 2 here once before a run (the
+/// sequencer program ends with 0x82 in the same logical register, so
+/// bit 7 reads as "sequencer mode" and 2 as the CPU-driven one).
+pub const MODE: u16 = 16;
+pub const MODE_CPU: u32 = 2;
 
-/// A single register write in a job.
-#[derive(Clone, Copy)]
-pub struct Write {
-    pub reg: u16,
-    pub val: u32,
+/// The physical word index of a sequencer (logical) register, or None
+/// for the ones the runtime never writes (22 and 254 are sequencer-side
+/// bookkeeping; the M33 polls for completion instead).
+pub const fn physical(logical: u16) -> Option<u16> {
+    match logical {
+        0..=2 | 7..=12 | 15..=18 | 40..=47 => Some(logical),
+        131 => Some(3),
+        132 => Some(4),
+        133 => Some(5),
+        134 => Some(6),
+        192 => Some(64),
+        224 => Some(96),
+        _ => None,
+    }
 }
 
 /// Where the three relocatable regions really live in memory. The
@@ -114,11 +126,6 @@ impl Regions {
     }
 }
 
-/// True for the base registers whose value is a relocatable address.
-fn is_base(reg: u16) -> bool {
-    matches!(reg, WEIGHTBASE | BIASBASE | SHIFTBASE | SCALEBASE | DATABASE | RESBASE)
-}
-
 #[inline]
 pub fn write_reg(reg: u16, val: u32) {
     unsafe { write_volatile((BASE + reg as usize * 4) as *mut u32, val) }
@@ -129,25 +136,118 @@ pub fn read_reg(reg: u16) -> u32 {
     unsafe { read_volatile((BASE + reg as usize * 4) as *const u32) }
 }
 
-/// Run one job: apply its register writes (relocating the base
-/// registers), trigger at +0x4c, and wait for `STATUS` bit 31. Returns
-/// the number of poll iterations spent waiting, or `None` if the done
-/// bit never set within `timeout` polls. Both the trigger and the done
-/// bit are board-verified; where each configuration register physically
-/// lives is not, so a job that finishes may still have computed nothing
-/// until the register map is known.
-pub fn run_job(writes: &[Write], regions: &Regions, timeout: u32) -> Option<u32> {
-    for w in writes {
-        let val = if is_base(w.reg) { regions.relocate(w.val) } else { w.val };
-        write_reg(w.reg, val);
+/// What `run_program` found out.
+#[derive(Clone, Copy, Debug)]
+pub struct Run {
+    pub jobs: u32,
+    /// Status word after the last job: 0 when clean, bit 31 on error.
+    pub status: u32,
+    /// The job that timed out, if one did.
+    pub timed_out: Option<u32>,
+    /// Logical registers the program used that have no physical home.
+    pub unmapped: u32,
+    /// The most polls any one job was seen busy for: evidence that the
+    /// status word really reflects the block running.
+    pub busy_polls_max: u32,
+}
+
+/// Replay a compiler program: the `(logical register, value)` stream
+/// its sequencer dump lists, encoded as `u16 reg, u16 pad, u32 value`
+/// per entry. Each logical register 0 write is a kick; the driver kicks
+/// and then polls the status word for bit 31 before going on. Base
+/// pointers are relocated into `regions`. No NXP code runs: this is the
+/// block driven by ThyraOS alone.
+pub fn run_program(program: &[u8], regions: &Regions, timeout: u32) -> Run {
+    let mut run = Run { jobs: 0, status: 0, timed_out: None, unmapped: 0, busy_polls_max: 0 };
+    write_reg(MODE, MODE_CPU);
+    run_stream(program, regions, timeout, &mut run, false);
+    run
+}
+
+/// Replay a physical write log verbatim: `u16 byte offset, u16 pad,
+/// u32 value` per entry, exactly as the MMIO trace recorded NXP's
+/// runtime doing it, with only the six pointer words relocated from the
+/// traced image's buffers (`old`) into `regions`. This is the ground
+/// truth replay: if it runs, the map and the values are right and any
+/// difference from `run_program` is ordering or handshake.
+pub fn run_trace(trace: &[u8], old: &Regions, regions: &Regions, timeout: u32) -> Run {
+    let mut run = Run { jobs: 0, status: 0, timed_out: None, unmapped: 0, busy_polls_max: 0 };
+    let relocate = |off: u16, v: u32| -> u32 {
+        match off {
+            0x00c | 0x010 | 0x018 => v.wrapping_sub(old.consts).wrapping_add(regions.consts),
+            0x014 if v != 0 => v.wrapping_sub(old.consts).wrapping_add(regions.consts),
+            0x100 => v.wrapping_sub(old.input).wrapping_add(regions.input),
+            0x180 => v.wrapping_sub(old.result).wrapping_add(regions.result),
+            _ => v,
+        }
+    };
+    for entry in trace.chunks_exact(8) {
+        let off = u16::from_le_bytes([entry[0], entry[1]]);
+        let val = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        if off == 0 {
+            write_reg(CTRL, val);
+            run.jobs += 1;
+            match wait_done(timeout, &mut run.status) {
+                Some(busy) => run.busy_polls_max = run.busy_polls_max.max(busy),
+                None => {
+                    run.timed_out = Some(run.jobs);
+                    return run;
+                }
+            }
+            if run.status & STATUS_ERROR != 0 {
+                return run;
+            }
+            continue;
+        }
+        unsafe { write_volatile((BASE + off as usize) as *mut u32, relocate(off, val)) };
     }
-    write_reg(TRIGGER, 1);
+    run
+}
+
+/// Wait for a kicked job: until the busy bits clear. Returns the polls
+/// spent busy, or None on timeout. `status` holds the last value read,
+/// so the caller can check `STATUS_ERROR` afterwards.
+fn wait_done(timeout: u32, status: &mut u32) -> Option<u32> {
     for i in 0..timeout {
-        if read_reg(STATUS) & STATUS_DONE != 0 {
+        *status = read_reg(STATUS);
+        if *status & STATUS_BUSY == 0 {
             return Some(i);
         }
     }
     None
+}
+
+fn run_stream(program: &[u8], regions: &Regions, timeout: u32, run: &mut Run, _physical: bool) {
+    for entry in program.chunks_exact(8) {
+        let reg = u16::from_le_bytes([entry[0], entry[1]]);
+        let val = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        if reg == 0 {
+            write_reg(CTRL, val);
+            run.jobs += 1;
+            match wait_done(timeout, &mut run.status) {
+                Some(busy) => run.busy_polls_max = run.busy_polls_max.max(busy),
+                None => {
+                    run.timed_out = Some(run.jobs);
+                    return;
+                }
+            }
+            if run.status & STATUS_ERROR != 0 {
+                return;
+            }
+            continue;
+        }
+        match physical(reg) {
+            Some(p) => {
+                // SHIFTBASE (133) written as 0 means "no shift table", not
+                // "input + 0": the runtime wrote the literal 0 there.
+                let pointer = matches!(reg, 131 | 132 | 134 | 192 | 224) || (reg == 133 && val != 0);
+                let v = if pointer { regions.relocate(val) } else { val };
+                write_reg(p, v);
+            }
+            None if matches!(reg, 22 | 254 | 255) => {}
+            None => run.unmapped += 1,
+        }
+    }
 }
 
 /// The block's fixed identity word, for a liveness check: reads
