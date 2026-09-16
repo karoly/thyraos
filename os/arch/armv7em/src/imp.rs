@@ -692,6 +692,13 @@ unsafe extern "C" fn _thyra_hardfault_rust(exc_return: u32, limit_at_entry: u32,
 /// "return" into the exit path with the original exception still
 /// active, which can never make progress (review C3/C4 for M-class).
 /// EXC_RETURN bit 3 is 1 when the fault interrupted thread mode.
+/// The last fault, for a debugger. Recoverable: magic 0xFA170001, CFSR,
+/// MMFAR, the stacked PC and LR, EXC_RETURN, the thread's name in two
+/// words. Unrecoverable (the core parks): magic 0xFA170002, CFSR,
+/// MMFAR, BFAR, EXC_RETURN, the MSP at entry. Zero until a fault.
+#[export_name = "_thyra_last_fault"]
+static mut LAST_FAULT: [u32; 8] = [0; 8];
+
 unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32, msp_at_entry: u32) -> u32 {
     let cfsr = read_volatile(SCB_CFSR as *const u32);
     let mmfar = read_volatile(SCB_MMFAR as *const u32);
@@ -744,6 +751,14 @@ unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32, msp_at_
     if MM_NESTED.swap(true, core::sync::atomic::Ordering::AcqRel)
         || thyra_kernel::sched::current_is_idle()
     {
+        // The record first: the console may be gone, the debugger is not.
+        let rec = core::ptr::addr_of_mut!(LAST_FAULT) as *mut u32;
+        rec.write_volatile(0xFA17_0002);
+        rec.add(1).write_volatile(cfsr);
+        rec.add(2).write_volatile(mmfar);
+        rec.add(3).write_volatile(bfar);
+        rec.add(4).write_volatile(exc_return);
+        rec.add(5).write_volatile(msp_at_entry);
         kprintln!("\n{kind} (unrecoverable): cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, bfar {bfar:#010x}");
         crate::park();
     }
@@ -757,9 +772,24 @@ unsafe fn fault_common(limit_at_entry: u32, kind: &str, exc_return: u32, msp_at_
         msp_at_entry as *const u32
     };
     let (stacked_lr, stacked_pc) = (thread_frame.add(5).read(), thread_frame.add(6).read());
+    let name = thyra_kernel::sched::current_name();
+    // The crash record, for a debugger when the console is gone:
+    // `_thyra_last_fault` in the map, read as words.
+    let rec = core::ptr::addr_of_mut!(LAST_FAULT) as *mut u32;
+    rec.write_volatile(0xFA17_0001);
+    rec.add(1).write_volatile(cfsr);
+    rec.add(2).write_volatile(mmfar);
+    rec.add(3).write_volatile(stacked_pc);
+    rec.add(4).write_volatile(stacked_lr);
+    rec.add(5).write_volatile(exc_return);
+    let mut packed = [0u8; 8];
+    for (d, b) in packed.iter_mut().zip(name.bytes()) {
+        *d = b;
+    }
+    rec.add(6).write_volatile(u32::from_le_bytes([packed[0], packed[1], packed[2], packed[3]]));
+    rec.add(7).write_volatile(u32::from_le_bytes([packed[4], packed[5], packed[6], packed[7]]));
     kprintln!(
-        "\n{kind} in thread '{}': cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, pc {stacked_pc:#010x}, lr {stacked_lr:#010x}: terminating thread",
-        thyra_kernel::sched::current_name()
+        "\n{kind} in thread '{name}': cfsr {cfsr:#010x}, mmfar {mmfar:#010x}, pc {stacked_pc:#010x}, lr {stacked_lr:#010x}: terminating thread"
     );
     write_volatile(SCB_CFSR as *mut u32, cfsr); // W1C
 

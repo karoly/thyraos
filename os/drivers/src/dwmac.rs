@@ -141,6 +141,14 @@ impl Mdio {
         // SAFETY: the base is the caller's, checked at construction.
         unsafe {
             write_volatile((self.base + MACMDIOAR) as *mut u32, cmd | MB);
+            // The busy bit must be seen up before it is waited down: an
+            // optimized build reads it back before the block has raised
+            // it, and would take the frame as done before it started.
+            for _ in 0..1000 {
+                if read_volatile((self.base + MACMDIOAR) as *const u32) & MB != 0 {
+                    break;
+                }
+            }
             // A clause-22 frame is 64 MDC cycles, tens of microseconds;
             // the bound only exists so a dead MAC cannot hang a shell.
             for _ in 0..1_000_000 {
@@ -221,6 +229,16 @@ impl Eth {
         let r = |off: usize| (base + off) as *mut u32;
         unsafe {
             write_volatile(r(DMAMR), DMAMR_SWR);
+            // See the reset bit up before waiting for it to clear: read
+            // back too soon, it is still clear, and the rings and the
+            // channel would be programmed while the reset is in flight
+            // (the release build did exactly that: the MAC came up, the
+            // DMA never fetched a descriptor).
+            for _ in 0..1000 {
+                if read_volatile(r(DMAMR)) & DMAMR_SWR != 0 {
+                    break;
+                }
+            }
             let mut ok = false;
             for _ in 0..1_000_000 {
                 if read_volatile(r(DMAMR)) & DMAMR_SWR == 0 {
@@ -328,6 +346,11 @@ impl Eth {
         unsafe {
             core::ptr::copy_nonoverlapping(frame.as_ptr(), buf as *mut u8, frame.len());
             self.coherence.clean(buf, frame.len());
+            // The frame must be in memory before the DMA owns the
+            // descriptor: the copy above is plain stores, which the
+            // compiler may otherwise sink past the volatile writes below
+            // (the release build did, and no frame ever left the MAC).
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
             write_volatile(desc(self.txd, i, 0), buf as u32);
             write_volatile(desc(self.txd, i, 1), 0);
             write_volatile(desc(self.txd, i, 2), frame.len() as u32 & TDES2_B1L);
@@ -358,6 +381,9 @@ impl Eth {
             if rdes3 & RDES3_OWN != 0 {
                 return None;
             }
+            // The payload is read only after the DMA gave the slot back:
+            // the plain loads below must not be hoisted above the check.
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
             let buf = self.rxbuf + i * BUF_LEN;
             let mut got = None;
             // Context descriptors, split frames and error summaries all

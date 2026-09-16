@@ -192,8 +192,24 @@ extern "C" fn kmain() -> ! {
     })
 }
 
+/// The last panic's location, for a debugger when the console is gone:
+/// magic 0xBAD0_0001, line, column, the file name's address and length.
+#[export_name = "_thyra_last_panic"]
+static mut LAST_PANIC: [u32; 5] = [0; 5];
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    if let Some(loc) = info.location() {
+        // SAFETY: written once, on the way to parking the core.
+        unsafe {
+            let rec = core::ptr::addr_of_mut!(LAST_PANIC) as *mut u32;
+            rec.write_volatile(0xBAD0_0001);
+            rec.add(1).write_volatile(loc.line());
+            rec.add(2).write_volatile(loc.column());
+            rec.add(3).write_volatile(loc.file().as_ptr() as u32);
+            rec.add(4).write_volatile(loc.file().len() as u32);
+        }
+    }
     thyra_kernel::kprintln!("\nKERNEL PANIC: {info}");
     thyra_arch_armv7em::park()
 }
