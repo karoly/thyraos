@@ -611,7 +611,13 @@ The road there, in order, each step a proof on this board:
    output exactly, in 223 us against the M33's 54,500 us (MEASURED;
    the block's bound is 122 us). Fully connected, pooling and a graph
    runner remain.
-4. A small graph runner over those layers, if a model wants one.
+4. **The demo, which is the graph runner's reason to exist**: a
+   vibration stream over Ethernet, classified on the block, shown on
+   the RGB LED, answered back to a host tool that is also the test.
+   Planned in [docs/plan-npu-demo.md](../../docs/plan-npu-demo.md),
+   with the three things it adds to the OS (datagrams to a task,
+   completion by interrupt, a model as a file) and the numbers that
+   will judge it.
 
 Everything else the datasheet lists that no phase above needs, with where
 its pins reach this board: FlexIO (P4.22/P4.23 on the header, function

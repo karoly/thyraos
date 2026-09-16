@@ -75,5 +75,6 @@ board carries no microphone or accelerometer of its own.
 
 What the driver does today is replay a compiled program for one layer
 (`run_program`). Fully connected and pooling layers go through the
-same path, and a small graph runner over several layers is the next
-step when a model asks for one.
+same path, and the first model to ask for them is the demo planned in
+[docs/plan-npu-demo.md](../../../../docs/plan-npu-demo.md): a
+vibration stream over Ethernet, classified here, shown on the LED.
