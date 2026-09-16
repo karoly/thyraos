@@ -15,11 +15,18 @@ in: a task on the board binds the window port, and the host's echo
 check streamed 300 windows at 3 per second and got all 300 verdicts
 back, none lost, none late, no gaps, 13 ms round trip on average (the
 receiving task gets its datagrams through `netd`'s 20 ms sips, which is
-that latency). The one-hour soak and the beacon are still to be run;
-the beacon is heard by nothing on this laptop, whose firewall is on, so
-`npu-demo discover` also probes by broadcasting a window and taking
-the unicast reply. What this plan adds to the operating system is
-listed in its own section, because that is the reason to build the demo.
+that latency). The board sends its beacon (its counter says so, none failing),
+but this laptop hears neither the beacon nor the reply to a broadcast
+probe: its default route is a VPN tunnel, which swallows a limited
+broadcast on the way out, and its firewall drops what has no outbound
+flow to match, which a reply to a broadcast is. Two things followed. The
+stack now accepts the subnet-directed broadcast as well as the limited
+one (it reached the board, and the board answered). And `npu-demo
+discover` sweeps each interface's network with unicast probes, whose
+replies the firewall passes; that found the board in four seconds. The
+one-hour soak is running as this is written. What this plan adds to the
+operating system is listed in its own section, because that is the
+reason to build the demo.
 
 ## What the demo is for
 

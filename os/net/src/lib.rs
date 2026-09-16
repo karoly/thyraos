@@ -296,7 +296,12 @@ impl<D: EthDevice> Netif<D> {
                 if n < 14 + ihl + 6 {
                     return None;
                 }
-                if dst_ip != self.ip && dst_ip != BCAST_IP {
+                // Ours, the limited broadcast, or our subnet's directed
+                // broadcast (the form a host on another interface, or
+                // behind a VPN default route, can actually send here).
+                let directed = self.bound()
+                    && (0..4).all(|i| dst_ip[i] == (self.ip[i] | !self.mask[i]));
+                if dst_ip != self.ip && dst_ip != BCAST_IP && !directed {
                     return None;
                 }
                 // Glean the sender's MAC from the frame itself: a peer

@@ -1,7 +1,7 @@
 //! The NPU demo's host side. Phase 1: prove that datagrams reach a task
 //! on the board and come back.
 //!
-//!   npu-demo discover [--secs N]
+//!   npu-demo discover [--secs N] [--broadcast A.B.C.D]
 //!       Find boards: listen for their beacons, and broadcast a probe
 //!       window that each board answers unicast (that path works behind
 //!       a host firewall that drops unsolicited datagrams).
@@ -61,15 +61,53 @@ fn discover(secs: u64) -> i32 {
     let header = wire::Window { label: wire::CLASS_UNKNOWN, seq: u32::MAX, rate_hz: 0, samples: 1, scale_micro: 0, zero_point: 0, speed: 0 };
     let mut datagram = vec![0u8; header.datagram_len()];
     header.encode(&mut datagram).unwrap();
-    let to = SocketAddrV4::new(Ipv4Addr::BROADCAST, wire::PORT_WINDOW);
-    println!("probing {to} and listening for beacons on port {} for {secs} s", wire::PORT_BEACON);
+    // Probe the limited broadcast and every interface's own directed
+    // broadcast. A host whose default route is a VPN tunnel sends
+    // 255.255.255.255 into the tunnel, so the directed form is the one
+    // that reaches a board on the LAN; the interfaces come from
+    // `ifconfig` (macOS, BSD) or `ip -4 addr` (Linux), since the
+    // standard library cannot list them.
+    // And, because a laptop firewall drops the reply to a broadcast
+    // send (no outbound flow to match it against) while it passes the
+    // reply to a unicast one, also sweep every host of each interface's
+    // network with a unicast probe: a few hundred tiny datagrams on a
+    // LAN, each answered through a flow the firewall accepts. That sweep
+    // is the path that works on this laptop; the broadcasts stay for
+    // hosts without such a firewall.
+    let mut targets = vec![SocketAddrV4::new(Ipv4Addr::BROADCAST, wire::PORT_WINDOW)];
+    let mut sweeps: Vec<(Ipv4Addr, u32)> = Vec::new();
+    for (bcast, mask) in interface_networks() {
+        targets.push(SocketAddrV4::new(bcast, wire::PORT_WINDOW));
+        let hosts = !mask;
+        if hosts >= 2 && hosts <= 4096 {
+            sweeps.push((bcast, mask));
+        }
+    }
+    if let Some(b) = arg(&std::env::args().collect::<Vec<_>>(), "--broadcast").and_then(|s| s.parse::<Ipv4Addr>().ok()) {
+        targets.push(SocketAddrV4::new(b, wire::PORT_WINDOW));
+    }
+    targets.dedup();
+    println!(
+        "probing {} and listening for beacons on port {} for {secs} s",
+        targets.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "),
+        wire::PORT_BEACON
+    );
     let end = Instant::now() + Duration::from_secs(secs);
     let mut next_probe = Instant::now();
     let mut buf = [0u8; 256];
     let mut found: BTreeMap<Ipv4Addr, String> = BTreeMap::new();
     while Instant::now() < end {
         if Instant::now() >= next_probe {
-            let _ = probe.send_to(&datagram, to);
+            for to in &targets {
+                let _ = probe.send_to(&datagram, to);
+            }
+            for (bcast, mask) in &sweeps {
+                let base = u32::from(*bcast) & *mask;
+                for h in 1..!*mask {
+                    let ip = Ipv4Addr::from(base | h);
+                    let _ = probe.send_to(&datagram, SocketAddrV4::new(ip, wire::PORT_WINDOW));
+                }
+            }
             next_probe += Duration::from_secs(1);
         }
         if let Ok((n, from)) = probe.recv_from(&mut buf) {
@@ -95,6 +133,47 @@ fn discover(secs: u64) -> i32 {
     } else {
         0
     }
+}
+
+/// Every IPv4 network the host's interfaces carry, as (broadcast
+/// address, netmask), from the system's own tools (`ifconfig` on macOS
+/// and BSD, `ip -4 addr` on Linux); empty if neither runs.
+fn interface_networks() -> Vec<(Ipv4Addr, u32)> {
+    let mut out: Vec<(Ipv4Addr, u32)> = Vec::new();
+    for (cmd, args) in [("ifconfig", vec![]), ("ip", vec!["-4", "addr"])] {
+        let Ok(o) = std::process::Command::new(cmd).args(&args).output() else { continue };
+        let text = String::from_utf8_lossy(&o.stdout);
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let mut bcast = None;
+            let mut mask = None;
+            for (i, w) in words.iter().enumerate() {
+                if (*w == "broadcast" || *w == "brd") && i + 1 < words.len() {
+                    bcast = words[i + 1].parse::<Ipv4Addr>().ok();
+                }
+                // ifconfig: `netmask 0xffffff00`; ip: `inet a.b.c.d/24`.
+                if *w == "netmask" && i + 1 < words.len() {
+                    mask = u32::from_str_radix(words[i + 1].trim_start_matches("0x"), 16).ok();
+                }
+                if *w == "inet" && i + 1 < words.len() {
+                    if let Some((_, bits)) = words[i + 1].split_once('/') {
+                        if let Ok(b) = bits.parse::<u32>() {
+                            mask = Some(if b == 0 { 0 } else { u32::MAX << (32 - b) });
+                        }
+                    }
+                }
+            }
+            if let (Some(b), Some(m)) = (bcast, mask) {
+                if !out.iter().any(|(x, _)| *x == b) {
+                    out.push((b, m));
+                }
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
 }
 
 fn led_name(l: u8) -> &'static str {
