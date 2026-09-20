@@ -285,7 +285,7 @@ dependencies = [
  "thyra-cmd",
  "thyra-drivers",
  "thyra-dtc",
- "thyra-hal",
+ "thyra-homelink",
  "thyra-kernel",
 ]
 
@@ -405,6 +405,7 @@ dependencies = [
  "thyra-fs",
  "thyra-gui",
  "thyra-hal",
+ "thyra-homelink",
  "thyra-kernel",
  "thyra-net",
  "thyra-platform",
@@ -438,6 +439,16 @@ version = "0.1.0"
 [[package]]
 name = "thyra-hal"
 version = "0.1.0"
+
+[[package]]
+name = "thyra-homelink"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-drivers",
+ "thyra-hal",
+ "thyra-kernel",
+]
 
 [[package]]
 name = "thyra-kernel"

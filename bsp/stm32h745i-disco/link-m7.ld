@@ -8,6 +8,15 @@ MEMORY
 {
     FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 1024K
     DTCM (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
+    /* A window of the 512 KiB AXI SRAM, for statics too big for the
+     * 128 KiB of DTCM everything else lives in -- a task stack that
+     * draws on the panel is 24 KiB on its own.
+     *
+     * Placed by hand around what the tree already carves out of AXI:
+     * dmatest's transient scratch has the first 128 KiB, GUI_SRAM the
+     * 64 KiB at 0x24020000, ETH_SRAM the 64 KiB at 0x24070000. This
+     * takes the 64 KiB above GUI_SRAM and leaves 192 KiB spare. */
+    AXI (rwx) : ORIGIN = 0x24030000, LENGTH = 64K
 }
 
 /* The RAM this image was linked into, for the kernel to reserve as
@@ -63,6 +72,15 @@ SECTIONS
         . = ALIGN(4);
         __bss_end = .;
     } > DTCM
+
+    /* Zeroed by the image rather than by the reset handler, which
+     * knows only about the one contiguous DTCM .bss. */
+    .axi_bss (NOLOAD) : ALIGN(8) {
+        __axi_bss_start = .;
+        *(.axi_bss .axi_bss.*)
+        . = ALIGN(4);
+        __axi_bss_end = .;
+    } > AXI
 
     /DISCARD/ : { *(.ARM.exidx* .comment .note*) }
 }

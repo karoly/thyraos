@@ -60,9 +60,16 @@ SECTIONS
     } > RAM AT> FLASH
     __data_load = LOADADDR(.data);
 
+    /* Most-aligned first. A task's stack wants 256-byte alignment and
+       the fault stacks want 8: in link order the big one lands after
+       the small ones and the gap before it is real RAM, 240 bytes of
+       the eight kilobytes here. Sorted, every object follows one at
+       least as strictly aligned as itself, so there is nothing to pad
+       and the layout no longer depends on which crate the linker
+       happened to see first. */
     .bss (NOLOAD) : ALIGN(4) {
         __bss_start = .;
-        *(.bss .bss.*)
+        *(SORT_BY_ALIGNMENT(.bss .bss.*))
         *(COMMON)
         . = ALIGN(4);
         __bss_end = .;

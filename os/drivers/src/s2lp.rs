@@ -50,6 +50,8 @@ pub const REG_PA_POWER8: u8 = 0x5A;
 pub const REG_PA_POWER7: u8 = 0x5B;
 /// `PA_POWER0`: ramping control and the level index, not a level.
 pub const REG_PA_POWER0: u8 = 0x62;
+/// `PA_CONFIG1`, carrying `FIR_EN` and the FIR's configuration.
+pub const REG_PA_CONFIG1: u8 = 0x63;
 /// `TX_FIFO_STATUS`, the number of elements in the TX FIFO.
 pub const REG_TX_FIFO_STATUS: u8 = 0x8F;
 /// `RX_FIFO_STATUS`, the number of elements waiting to be read.
@@ -111,6 +113,41 @@ pub const DATARATE_E_JITTER_FREE: u8 = 15;
 pub fn datarate_mantissa(xtal_hz: u32, bps: u32) -> u16 {
     ((xtal_hz / 2) / (8 * bps)) as u16
 }
+
+/// The mantissa and exponent placing the *general* rate at `bps`, by
+/// eq. (14)'s second case: `DataRate = fdig * (2^16 + M) * 2^E / 2^33`.
+///
+/// The jitter-free case ([`DATARATE_E_JITTER_FREE`]) is transmit-only,
+/// so a receiver has to come here. `E` is chosen as the one that puts
+/// `2^16 + M` inside the 16 bits the mantissa has; every rate in this
+/// part's range has exactly one.
+pub fn datarate_words(xtal_hz: u32, bps: u32) -> Option<(u16, u8)> {
+    let fdig = (xtal_hz / 2) as u64;
+    if fdig == 0 || bps == 0 {
+        return None;
+    }
+    for e in 1..15u8 {
+        let den = fdig << e;
+        // Rounded, because the nearest representable rate is what the
+        // caller wants and truncation can drop it out of range.
+        let ratio = (((bps as u64) << 33) + den / 2) / den;
+        if (65536..=131071).contains(&ratio) {
+            return Some(((ratio - 65536) as u16, e));
+        }
+    }
+    None
+}
+
+/// `RSSI_FLT`, whose top nibble the demodulator reads as the OOK peak
+/// decay.
+///
+/// The datasheet names this field twice and differently: the register
+/// table calls bits 7:4 the gain of the RSSI filter, while section
+/// 5.4.2 says "OOK/ASK demodulation is controlled by the
+/// OOK_PEAK_DECAY parameter (recommended value is 3) in the RSSI_FLT
+/// register". They are the same four bits, and 3 is the value that
+/// text asks for.
+pub const REG_RSSI_FLT: u8 = 0x17;
 
 /// The out-of-loop synthesizer divider `B`, eq. (8): which one is legal
 /// follows from the frequency, and picking the wrong one does not
@@ -346,7 +383,10 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
     ///
     /// `MOD4`/`MOD3` take the mantissa and `MOD2` the type and the
     /// exponent, and the three are adjacent, so it is one burst.
-    pub fn set_ook(&mut self, xtal_hz: u32, bps: u32) {
+    /// The exponent is eq. (14)'s jitter-free case, which the datasheet
+    /// states is transmit-only, so this rate is not the one to receive
+    /// at: see `DATARATE_E_JITTER_FREE`.
+    pub fn set_ook_tx(&mut self, xtal_hz: u32, bps: u32) {
         let m = datarate_mantissa(xtal_hz, bps);
         self.write(REG_MOD4, &[(m >> 8) as u8, m as u8]);
         self.write(
@@ -367,6 +407,27 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
         self.write(REG_PCKTCTRL1, &[v]);
     }
 
+    /// The modulation and a receive data rate the part can actually
+    /// demodulate at.
+    ///
+    /// Not [`Self::set_ook_tx`]: that one's exponent is eq. (14)'s
+    /// jitter-free case, which the datasheet states is for
+    /// transmission only. Returns `None` for a rate outside what the
+    /// mantissa can express.
+    pub fn set_ook_rx(&mut self, xtal_hz: u32, bps: u32) -> Option<()> {
+        let (m, e) = datarate_words(xtal_hz, bps)?;
+        self.write(REG_MOD4, &[(m >> 8) as u8, m as u8]);
+        self.write(REG_MOD2, &[MOD_TYPE_ASK_OOK << 4 | e]);
+        Some(())
+    }
+
+    /// The OOK peak decay, which section 5.4.2 says demodulation is
+    /// controlled by and recommends at 3. Reset leaves it at 14.
+    pub fn set_ook_peak_decay(&mut self, decay: u8) {
+        let v = self.read_reg(REG_RSSI_FLT) & 0x0F | (decay & 0x0F) << 4;
+        self.write(REG_RSSI_FLT, &[v]);
+    }
+
     /// Put received bits straight into the RX FIFO, likewise unpacked.
     ///
     /// `RX_MODE` is bits 5:4, where `TXSOURCE` is 3:2 in its own
@@ -378,25 +439,48 @@ impl<B: SpiBus, CS: OutputPin, SDN: OutputPin> S2lp<B, CS, SDN> {
         self.write(REG_PCKTCTRL3, &[v]);
     }
 
-    /// The transmit power level, and no ramping.
+    /// The transmit power level, and the PA path an OOK modulator needs.
     ///
     /// The datasheet's own text and ST's exported configurations
     /// disagree about which slot a level lands in: the text selects
     /// `PA_POWER[PA_LEVEL_MAX_IDX]`, which at index 7 is `PA_POWER7`,
     /// while ST writes `PA_POWER8`. Both get the level, so it does not
     /// matter which one the part reads.
+    ///
+    /// `PA_POWER[0]` is left at its reset zero, which is what selects
+    /// OOK over ASK: section 5.4.2 makes the zero level the PA off.
     pub fn set_tx_power(&mut self, level: u8) {
         self.write(REG_PA_POWER8, &[level & 0x7F]);
         self.write(REG_PA_POWER7, &[level & 0x7F]);
-        // PA_MAXDBM set, ramping clear, level index 7.
+        // Ramping clear, level index 7, and PA_MAXDBM CLEAR.
         //
         // Ramping is what makes amplitude modulation ASK rather than
         // OOK: section 5.6.1 says OOK switches abruptly between no
         // power and maximum, and that this is what PA_RAMP_EN = 0
-        // means. PA_MAXDBM asks the PA for its maximum, which is the
-        // part's own reset state and what a remote wants: this runs
-        // only while a button is held.
-        self.write(REG_PA_POWER0, &[0x47]);
+        // means.
+        //
+        // PA_MAXDBM is the part's reset state and asks the PA for its
+        // maximum. It is cleared here because a modulator that has to
+        // key the PA off for a zero cannot also be told to hold it at
+        // maximum, and because ST's own exported configuration for
+        // this board clears it (UM2149 writes 0x07 here, not the reset
+        // 0x47). The level then reaches the PA instead of being
+        // bypassed, which is the point of writing one.
+        self.write(REG_PA_POWER0, &[0x07]);
+        // The FIR out of the data path.
+        //
+        // `PA_CONFIG1` comes out of reset at 0x03, so FIR_EN is SET,
+        // while DIG_SMOOTH_EN in PA_POWER0 is clear. Section 5.4.2.1
+        // says that combination is not a configuration: "when the
+        // FIR_EN bit is 1, the DIG_SMOOTH_EN must be set to 1",
+        // because DIG_SMOOTH_EN is what generates TX_DATA, the FIR's
+        // input. Enabled with nothing feeding it, the filter sits in
+        // the OOK path with no signal through it.
+        //
+        // Off rather than fed: ST's configuration clears FIR_EN
+        // (0x01), and smoothing an edge is the opposite of what a
+        // waveform carrying its meaning in edge timings wants.
+        self.write(REG_PA_CONFIG1, &[0x01]);
     }
 
     /// Push bytes into a FIFO. The address does not auto-increment,

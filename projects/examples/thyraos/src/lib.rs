@@ -46,7 +46,7 @@ mod lifecycle;
 mod channel;
 
 #[cfg(feature = "shell")]
-mod shell;
+pub(crate) mod shell;
 
 #[cfg(feature = "suite")]
 mod suite;
@@ -57,9 +57,20 @@ mod hal_demo;
 #[cfg(all(feature = "shell", feature = "board-devices"))]
 mod board_cmds;
 
+#[cfg(feature = "s2lp-bench")]
+mod s2lp_bench;
+
+#[cfg(any(feature = "s2lp-bench", feature = "stm32h7-bench"))]
+pub(crate) mod panel;
+
 /// Spawn every `#[task]`-annotated function in the selected example whose
 /// placement matches this kernel instance (linker-section registry).
 pub fn spawn_all(core: thyra_kernel::task::CoreId, cluster: thyra_kernel::task::ClusterId) {
+    // A board whose interface is its panel starts there: this image is
+    // run from a power bank with no console attached. It is a task of
+    // its own, so the shell comes up alongside it as usual.
+    #[cfg(feature = "s2lp-bench")]
+    panel::spawn_hunt();
     thyra_kernel::task::spawn_registered(core, cluster);
 }
 

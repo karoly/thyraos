@@ -745,10 +745,77 @@ fn probe_serial(p: &Platform) -> Option<String> {
     (!serial.is_empty()).then(|| serial.to_string())
 }
 
-/// Put the tty of this board's probe first among `candidates`, when the
-/// probe is known and its serial shows in a port name.
+/// What USB device is behind a tty, as (vendor id, serial), read from
+/// sysfs.
+///
+/// Linux names CDC-ACM ports in plug order, so the number says nothing
+/// about which board it is: a second USB-serial adapter takes
+/// `ttyACM0..3` and leaves the probe at `ttyACM4`. The device behind
+/// the port is what identifies it. `/sys/class/tty/<n>/device` is the
+/// interface; its parent carries the descriptors.
+#[cfg(target_os = "linux")]
+fn tty_usb_id(tty: &str) -> Option<(String, String)> {
+    let name = tty.rsplit('/').next()?;
+    let base = format!("/sys/class/tty/{name}/device/..");
+    let read = |f: &str| std::fs::read_to_string(format!("{base}/{f}")).ok();
+    let vendor = read("idVendor")?.trim().to_ascii_lowercase();
+    let serial = read("serial").unwrap_or_default().trim().to_string();
+    Some((vendor, serial))
+}
+
+/// Every serial port that exists, rather than the first four of each
+/// name.
+#[cfg(target_os = "linux")]
+fn serial_ttys() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir("/dev")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("ttyACM") || n.starts_with("ttyUSB"))
+        .map(|n| format!("/dev/{n}"))
+        .collect();
+    // Numeric within a family, so ttyACM10 sorts after ttyACM9.
+    v.sort_by_key(|t| {
+        let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+        (t.contains("ttyUSB"), digits.parse::<u32>().unwrap_or(0))
+    });
+    v
+}
+
+/// Put the tty of this board's probe first among `candidates`.
+///
+/// The probe's own serial decides it when sysfs knows it; failing that,
+/// an ST-LINK's vendor id is still a better guess than port order.
+/// `THYRA_CONSOLE` overrides the lot, for a board behind an adapter
+/// that claims neither.
 fn prefer_probe_tty(p: &Platform, candidates: &mut Vec<String>) {
-    if let Some(serial) = probe_serial(p) {
+    if let Ok(forced) = std::env::var("THYRA_CONSOLE") {
+        if !forced.is_empty() {
+            *candidates = vec![forced];
+            return;
+        }
+    }
+    let serial = probe_serial(p);
+    #[cfg(target_os = "linux")]
+    {
+        let ranked = |t: &String| -> u8 {
+            match tty_usb_id(t) {
+                // The probe this board is flashed through.
+                Some((_, s)) if serial.as_deref() == Some(s.as_str()) && !s.is_empty() => 0,
+                // Some ST probe, at least.
+                Some((v, _)) if v == "0483" => 1,
+                _ => 2,
+            }
+        };
+        candidates.sort_by_key(ranked);
+        if candidates.first().map(ranked) == Some(0) {
+            candidates.truncate(1);
+        }
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    if let Some(serial) = serial {
         candidates.sort_by_key(|t| !t.contains(&serial));
         if let Some(first) = candidates.first() {
             if first.contains(&serial) {
@@ -1926,9 +1993,7 @@ fn probe_console(p: &Platform, baud: u32) -> Option<String> {
             .map(|n| format!("/dev/{n}"))
             .collect()
     } else {
-        let mut v: Vec<String> = (0..4).map(|n| format!("/dev/ttyACM{n}")).collect();
-        v.extend((0..4).map(|n| format!("/dev/ttyUSB{n}")));
-        v
+        serial_ttys()
     };
     prefer_probe_tty(p, &mut candidates);
     for tty in candidates {
@@ -2052,7 +2117,9 @@ fn disco_console_port(p: &Platform) -> Option<String> {
         prefer_probe_tty(p, &mut candidates);
         return candidates.into_iter().next();
     }
-    (0..4).map(|n| format!("/dev/ttyACM{n}")).find(|p| std::path::Path::new(p).exists())
+    let mut candidates = serial_ttys();
+    prefer_probe_tty(p, &mut candidates);
+    candidates.into_iter().next()
 }
 
 /// Wait `wait` seconds (a DISCO reflash needs several), then mirror

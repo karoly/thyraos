@@ -28,10 +28,10 @@ static _PLATFORM_ANCHOR: fn() = thyra_platform::anchor;
 // exactly how a disk-loaded app will run once the loader exists. Only
 // the `app` command below (the stand-in loader) touches the kernel.
 
-extern "C" fn app_main(raw: *const thyra_api::ThyraApi) {
+extern "C" fn app_main(raw: *const thyra_api::ThyraApi) -> i32 {
     // SAFETY: the pointer is the kernel's live table.
     let Ok(api) = (unsafe { thyra_api::Api::from_raw(raw) }) else {
-        return;
+        return 1;
     };
     api.print("app: hello from behind the ABI table\n");
 
@@ -145,12 +145,16 @@ extern "C" fn app_main(raw: *const thyra_api::ThyraApi) {
         }
     }
     // reboot is present but obviously not called here.
+    0
 }
 
 thyra_cmd::command!("app", "run the built-in ABI-table proof app", |_| {
     // The stand-in loader: hand the entry point the table, nothing else.
     let entry: thyra_api::AppEntry = app_main;
-    entry(thyra_kernel::api::table());
+    let status = entry(thyra_kernel::api::table());
+    if status != 0 {
+        kprintln!("app: exited {status}");
+    }
 });
 
 // ---- kernel-primitive self-tests -------------------------------------------
@@ -440,7 +444,17 @@ mod nrf_hw {
 }
 
 #[cfg(feature = "stm32h7-bench")]
-mod hw {
+pub(crate) mod hw {
+    // The panel and its memory live in `crate::panel`, which the
+    // default image carries too: the font alone is 200 KB, and a second
+    // copy of it does not fit in this bank.
+    use crate::panel::{i2c4_up, lcd_up, sdram_up};
+    #[cfg(not(feature = "s2lp-bench"))]
+    use crate::panel::{dma2d_fill, FB_SLOT, PLEX, RENDERER_INIT, SEEDED};
+    #[cfg(not(feature = "s2lp-bench"))]
+    use thyra_gui::text::TextRenderer;
+
+
     use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use super::*;
@@ -472,20 +486,6 @@ mod hw {
         kprintln!("micros: {}", tim::micros());
     });
 
-    /// Route I2C4's pins and clock once; every user shares the bus.
-    fn i2c4_up() -> i2c::I2c {
-        static ROUTED: AtomicBool = AtomicBool::new(false);
-        if !ROUTED.swap(true, Ordering::AcqRel) {
-            let scl = gpio::Pin::from_ref(board::I2C4_SCL);
-            scl.open_drain();
-            scl.into_alternate(board::I2C4_SCL.af);
-            let sda = gpio::Pin::from_ref(board::I2C4_SDA);
-            sda.open_drain();
-            sda.into_alternate(board::I2C4_SDA.af);
-            thyra_drivers::stm32h7::rcc::enable(thyra_drivers::stm32h7::rcc::APB4ENR, 7);
-        }
-        i2c::I2c::new(&board::I2C4, i2c::timing_100khz_at_100mhz())
-    }
 
     thyra_cmd::command!("i2cscan", "scan the on-board I2C4 bus", |_| {
         let mut bus = i2c4_up();
@@ -818,18 +818,6 @@ mod hw {
         }
     });
 
-    fn sdram_up() {
-        static UP: AtomicBool = AtomicBool::new(false);
-        if !UP.swap(true, Ordering::AcqRel) {
-            // >= 100 us of device power-up: one tick is 10 ms, plenty.
-            fmc::init_sdram_bank2(&board::SDRAM_PINS, || thyra_kernel::sched::sleep(1));
-            kprintln!(
-                "sdram: bank 2 up, {} MB at {:#x} (MT48LC4M32B2, 16-bit, SDCLK 100 MHz)",
-                board::SDRAM.len >> 20,
-                board::SDRAM.base
-            );
-        }
-    }
 
     thyra_cmd::command!("sdram", "bring up the FMC SDRAM and pattern-test it", |arg| {
         sdram_up();
@@ -871,30 +859,19 @@ mod hw {
         }
     });
 
+    // Not in an image that carries the band display: the two would
+    // fight over the one framebuffer pair and the one touch
+    // controller, and the panel there belongs to `hunt`. (They also do
+    // not both fit in this bank at debug opt-level, the font being
+    // 200 KB of it.)
+    #[cfg(not(feature = "s2lp-bench"))]
     thyra_cmd::command!("gui", "touch demo: thyra-gui widgets on the panel (EXIT ends it)", |_| {
         use thyra_drivers::ft5336;
         use thyra_gui::{ui, Color, Rect, Surface};
 
-        /// DMA2D as the library framebuffer's fill hook: called once
-        /// per rectangle, so its debug-build home costs nothing.
-        fn dma2d_fill(dst: usize, pitch_px: u32, w: u32, h: u32, c: u16) -> bool {
-            dma2d::fill_rgb565(dst, pitch_px, w, h, c)
-        }
-
         use thyra_gui::text::TextRenderer;
         use thyra_gui::ttf::Font;
         use thyra_gui::ui::{ListState, TextBox};
-
-        /// IBM Plex Sans Regular (OFL 1.1; see NOTICE and
-        /// gui/assets/OFL.txt). 200 KB of flash buys real typography.
-        static PLEX: &[u8] = include_bytes!("../../../../os/gui/assets/IBMPlexSans-Regular.ttf");
-        /// The glyph cache's pristine image, kept in flash; the live
-        /// copy works out of GUI_SRAM (AXI): too big for a stack, and
-        /// DTCM could no longer afford it as a static once the shell
-        /// stack grew for the filesystem write paths.
-        static RENDERER_INIT: TextRenderer = TextRenderer::new();
-        const _: () = assert!(core::mem::size_of::<TextRenderer>() <= 0x10000);
-        static SEEDED: AtomicBool = AtomicBool::new(false);
 
         let Some(front) = lcd_up() else {
             return kprintln!("gui: display init failed");
@@ -1145,40 +1122,7 @@ mod hw {
         );
     });
 
-    /// Front framebuffer at the base of SDRAM, back buffer one
-    /// 256 KB slot up (a 480x272 RGB565 frame is 255 KB).
-    const FB_SLOT: usize = 0x4_0000;
 
-    /// SDRAM + panel up once; returns the front framebuffer address,
-    /// or None if the pixel PLL never locked.
-    fn lcd_up() -> Option<usize> {
-        static UP: AtomicBool = AtomicBool::new(false);
-        sdram_up();
-        let fb = board::SDRAM.base;
-        let (w, h) = (board::LCD_WIDTH, board::LCD_HEIGHT);
-        if !UP.swap(true, Ordering::AcqRel) {
-            let t = ltdc::Timings {
-                width: w,
-                height: h,
-                hsync: board::LCD_HSYNC,
-                hbp: board::LCD_HBP,
-                hfp: board::LCD_HFP,
-                vsync: board::LCD_VSYNC,
-                vbp: board::LCD_VBP,
-                vfp: board::LCD_VFP,
-            };
-            // Blank the framebuffer BEFORE scan-out starts, or one
-            // frame of SDRAM power-up noise flashes on the glass.
-            for i in 0..(w * h) as usize {
-                unsafe { (fb as *mut u16).add(i).write_volatile(0) };
-            }
-            if !ltdc::init_rgb565(&board::LTDC_PINS, board::LCD_DISP, &t, fb) {
-                UP.store(false, Ordering::Release);
-                return None;
-            }
-        }
-        Some(fb)
-    }
 
     thyra_cmd::command!("lcd", "light the panel: DMA2D color bars + scan check", |_| {
         let (w, h) = (board::LCD_WIDTH, board::LCD_HEIGHT);
@@ -1293,4 +1237,6 @@ mod hw {
             if full_duplex { "full" } else { "half" }
         );
     });
+
+
 }

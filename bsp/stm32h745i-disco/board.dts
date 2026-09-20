@@ -103,6 +103,30 @@
         LCD_DISP = "PD7";
         /* Panel + touch reset, pulled up in hardware; UM2488 I/O table. */
         LCD_RST = "PB12";
+
+        /* The STEVAL-FKI433V2 radio shield on the ARDUINO headers, its
+         * signals read from UM2149 table 1 through UM2488 table 8:
+         *
+         *   SDI = D11 = PB15   SDO = D12 = PI2   SCLK = D3 = PA6
+         *   CSN = A1  = PF8    SDN = D7  = PI8   GPIO0 = A0 = PC0
+         *
+         * The bus is bit-banged, and has to be. The shield puts its
+         * clock on D3 because D13 is the user LED on the Nucleo it was
+         * drawn for; here D11 and D12 are SPI2's MOSI and MISO, while
+         * SPI2's clock is PD3 = D13, which the shield leaves alone. No
+         * one peripheral reaches all three pins, so all three are plain
+         * GPIO.
+         *
+         * The radio's GPIO1..3 land on A2, A3 and A5, which UM2488
+         * limits to 1 mA and analog input; nothing here uses them, and
+         * an interrupt-driven receiver would have to take GPIO0 on A0,
+         * which is an ordinary pad. */
+        RADIO_SCK = "PA6";
+        RADIO_MOSI = "PB15";
+        RADIO_MISO = "PI2";
+        RADIO_CS = "PF8";
+        RADIO_SDN = "PI8";
+        RADIO_GPIO0 = "PC0";
     };
 
     /* The SDRAM's 38 lines, all AF12 (ST BSP SDRAM_MspInit), proven

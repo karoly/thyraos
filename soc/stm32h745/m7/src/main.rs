@@ -149,9 +149,32 @@ use thyra_examples::spawn_all;
 #[cfg(not(feature = "examples"))]
 compile_error!("build through `cargo xtask`");
 
+/// Zero the AXI SRAM window this image places statics in.
+///
+/// The reset handler clears one contiguous `.bss`, which is the DTCM's;
+/// `.axi_bss` lives at a different address and would otherwise start
+/// life as whatever the last power cycle left there. A `Task` slot
+/// reads its own `taken` flag before anything else, so the difference
+/// between zeroed and not is a stack handed out twice.
+fn zero_axi_bss() {
+    extern "C" {
+        static mut __axi_bss_start: u8;
+        static mut __axi_bss_end: u8;
+    }
+    // SAFETY: the span is this image's own, given by the linker script,
+    // and nothing has run that could hold a reference into it.
+    unsafe {
+        let start = core::ptr::addr_of_mut!(__axi_bss_start);
+        let end = core::ptr::addr_of_mut!(__axi_bss_end);
+        let len = end as usize - start as usize;
+        core::ptr::write_bytes(start, 0, len);
+    }
+}
+
 #[no_mangle]
 extern "C" fn kmain() -> ! {
     thyra_arch_armv7em::init_cpu(0x0800_0000);
+    zero_axi_bss();
     let clk = clocks::init();
     CPU_HZ.store(clk.cpu_hz, Ordering::Relaxed);
     console_init(clk.pclk1_hz);

@@ -26,6 +26,7 @@ members = [
     "os/nn",
     # images and applications
     "projects/examples/thyraos",
+    "projects/examples/homelink",
     "projects/examples/boards/pico",
     "projects/examples/boards/frdm-mcxn947",
     "projects/examples/boards/frdm-mcxn947/wire",

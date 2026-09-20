@@ -24,4 +24,4 @@ thyra-dtc = { path = "../../../tools/dtc" }
 default = ["examples", "stm32h745i-disco"]
 examples = ["dep:thyra-examples"]
 # The boards that carry this chip; the harness selects one.
-stm32h745i-disco = ["board-current/stm32h745i-disco"]
+stm32h745i-disco = ["board-current/stm32h745i-disco", "thyra-examples?/s2lp-bench"]

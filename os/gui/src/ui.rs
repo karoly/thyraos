@@ -340,6 +340,67 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// Bars from the floor of `r`, one per sample, on a scale the
+    /// caller fixes.
+    ///
+    /// Fixed rather than fitted, which is the difference between a
+    /// spectrum and a line chart: autoscaling redraws every bar when
+    /// one channel moves, and makes a quiet band look like a busy one.
+    /// Samples outside [`lo`, `hi`] clamp to the ends.
+    ///
+    /// `marks` is a second series drawn as a notch across each bar
+    /// rather than a bar of its own, which is how a held peak reads
+    /// against the live value underneath it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bar_chart(
+        &mut self,
+        r: Rect,
+        data: &[i32],
+        marks: Option<&[i32]>,
+        (lo, hi): (i32, i32),
+        (fill, mark): (Color, Color),
+        theme: &Theme,
+    ) {
+        self.surf.fill_rect(r, theme.field);
+        draw_rect(self.surf, r, theme.outline);
+        if data.is_empty() || hi <= lo {
+            return;
+        }
+        let inner = r.inset(2);
+        let n = data.len() as i32;
+        let span = (hi - lo) as i64;
+        // Bar edges come from the running fraction of the width rather
+        // than a fixed slot, so the remainder of an uneven division is
+        // spread through the row instead of left as a gap at the end:
+        // 64 channels in 340 pixels is 5.3 each, and flooring that
+        // strands 20 pixels on the right.
+        let edge = |i: i32| inner.x + (i as i64 * inner.w as i64 / n as i64) as i32;
+        let height = |v: i32| -> i32 {
+            let clamped = v.clamp(lo, hi);
+            ((clamped - lo) as i64 * inner.h as i64 / span) as i32
+        };
+        let bottom = inner.y + inner.h as i32;
+        for (i, &v) in data.iter().enumerate() {
+            let x = edge(i as i32);
+            // One pixel of gap wherever a bar is wide enough to spare
+            // it: touching bars read as a filled area, not a spectrum.
+            let full = edge(i as i32 + 1) - x;
+            let bar_w = (if full > 2 { full - 1 } else { full }).max(1) as u32;
+            let bh = height(v);
+            if bh > 0 {
+                self.surf
+                    .fill_rect(Rect::new(x, bottom - bh, bar_w, bh as u32), fill);
+            }
+            if let Some(m) = marks.and_then(|m| m.get(i)) {
+                let mh = height(*m);
+                // The notch sits on top of the held value, inside the
+                // plot: a mark at the ceiling must still be visible.
+                let y = (bottom - mh).min(bottom - 1).max(inner.y);
+                self.surf.fill_rect(Rect::new(x, y, bar_w, 1), mark);
+            }
+        }
+    }
+
     /// Pie chart at (`cx`, `cy`): see [`draw_pie`]. Frames redraw
     /// everything; a UI that finds the pie its most expensive draw
     /// can render it into an offscreen [`crate::Rgb565Fb`] with

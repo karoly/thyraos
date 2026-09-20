@@ -1,6 +1,6 @@
 # projects/examples
 
-Reference and demonstration images, in two kinds.
+Reference and demonstration images, in three kinds.
 
 ## `thyraos/`
 
@@ -14,6 +14,18 @@ cargo xtask run <board> --example <name>
 
 (`hello`, `multicore`, `mutex`, `channel`, `shell`, `suite`, ...). With
 no `--example`, a board boots straight to the shell.
+
+## `homelink/`
+
+A solution rather than a demonstration: the 433 MHz remote the
+STEVAL-FKI433V2 exists to be, and the app the `l053` image runs. It sits
+here rather than under `boards/` because it is not a tour of what the
+hardware offers -- the board has one radio and one job -- and not under
+`thyraos/` because the part it runs on holds neither the shell that
+crate boots to nor the drivers it carries.
+
+Shape: a crate exposing `spawn_all(core, cluster)`, named by what it
+does, which one board's image selects by feature.
 
 ## `boards/`
 

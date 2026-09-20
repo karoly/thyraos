@@ -1,0 +1,23 @@
+[package]
+name = "thyra-homelink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# A 433 MHz HomeLink remote for a car to learn, on the STEVAL-FKI433V2's
+# S2-LP: a band sweep at boot, a transmitter on B1 and a receiver the
+# rest of the time. One image on the smallest part in the tree, and so
+# one task and no shell.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-hal = { path = "../../../os/hal" }
+board-current = { path = "../../../bsp/current" }
+
+[features]
+# The board this runs on, forwarded by the image that selects it.
+steval-fki433v2 = ["board-current/steval-fki433v2"]

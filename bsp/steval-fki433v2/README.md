@@ -17,12 +17,31 @@ the FRDM-MCXN947. Two things follow, and they shape the whole image.
   40 kB of RAM, most of it one task stack, and an app block is 16 KiB.
   This image runs one task, which is what a radio node is.
 
+So the image takes its app from `projects/examples/homelink/` rather
+than from `thyra-examples`, whose images boot to the shell. The board
+bring-up -- clocks, console, the kernel handoff -- is
+`soc/stm32l053/cpu/src/main.rs`, the same shape as every other image
+here.
+
 Measured on the board, with one task running:
 
 | | flash (of 64 kB) | RAM (of 8 kB) |
 | --- | --- | --- |
-| release | 25.8 kB | 7.1 kB, leaving 1,076 bytes for the boot and interrupt stack |
+| release | 25.8 kB | 6,988 bytes, leaving 1,204 for the boot and interrupt stack |
 | debug | does not fit | - |
+
+RAM used is everything below `__bss_end`, which is what the linker
+asserts on: section sizes alone undercount it, because the padding
+between them belongs to neither.
+
+Most of that padding is avoidable, so `.bss` is laid out
+most-aligned-first (`SORT_BY_ALIGNMENT` in `link-cpu.ld`). A task stack
+wants 256-byte alignment and the fault stacks want 8: in plain link
+order the gap in front of the big one is 240 bytes of the eight
+kilobytes, and which crate the linker sees first decides whether it is
+there. Sorted, every object follows one at least as strictly aligned as
+itself. What remains is the step from the end of `.data` up to `.bss`,
+up to 255 bytes that move whenever `.data` changes size.
 
 **This board is release-only.** An unoptimized build of this image runs
 2.9 kB past the part's 64 kB, which the HomeLink remote is what finally
@@ -269,8 +288,8 @@ homelink: heard our code 0xa6c
 
 To teach the car: put its HomeLink in learn mode, hold the board's
 antenna near the mirror unit, and hold B1 until it acknowledges. To
-change what the board sends, change `HL_CODE` -- the car then has to
-learn it again.
+change what the board sends, change `HL_CODE` in
+`projects/examples/homelink/` -- the car then has to learn it again.
 
 ### The waveform
 

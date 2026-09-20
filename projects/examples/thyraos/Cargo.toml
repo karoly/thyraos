@@ -19,6 +19,7 @@ thyra-fs = { path = "../../../os/fs/fat" }
 thyra-fdt = { path = "../../../os/fdt" }
 thyra-api = { path = "../../../os/api" }
 thyra-suite-report = { path = "../../../tools/suite-report" }
+thyra-homelink = { path = "../homelink", optional = true }
 
 board-current = { path = "../../../bsp/current" }
 
@@ -48,6 +49,9 @@ rtd16xx-bench = []
 # LPCXpresso55S69 (CTIMER2 PWM, PINT wake-ups).
 lpc55-bench = []
 mcxn-bench = []
+# The STEVAL-FKI433V2 radio shield on a board with ARDUINO headers:
+# `radio` and `scan`, over a bit-banged bus.
+s2lp-bench = ["dep:thyra-homelink"]
 # `led`/`button` shell commands for boards following the LED/button
 # contract; requested by the platform alongside its silicon bench.
 board-devices = []
