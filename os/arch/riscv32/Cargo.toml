@@ -1,0 +1,11 @@
+[package]
+name = "thyra-arch-riscv32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+# RV32IMAC in machine mode: the soft cores this kernel runs on own the
+# whole machine, with no SBI beneath them and no FPU to save.
+[dependencies]
+thyra-kernel = { path = "../../kernel" }

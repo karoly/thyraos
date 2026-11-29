@@ -1,0 +1,113 @@
+/dts-v1/;
+
+/* ThyraOS SoC on a Lattice ECP5: a LiteX SoC, so the "chip" is
+ * gateware, and this fragment describes what that gateware builds.
+ * Its source is lattice/soc/icesugar_soc.py next to this repo; every
+ * address below is from that build's csr.csv, and a rebuild that
+ * moves one must be reflected here (LiteX allocates CSR blocks in
+ * name order, so adding or removing one can shift the others: the
+ * blitter's arrival moved ctrl, leds and sdram).
+ *
+ * One VexRiscv RV32IMAC core in machine mode, no BIOS: the core
+ * resets into the memory-mapped SPI flash at the image's own start.
+ * There is no PLIC; peripherals interrupt through the core's LiteX
+ * controller (32 level lines, arch/riscv32). */
+
+/ {
+    cpus {
+        cluster-0 {
+            label = "VEXRISCV";
+            core-0 { label = "VEXRISCV_0"; arch = "riscv32"; clock-mhz = <50>; };
+        };
+    };
+
+    /* LiteX UART on the serial PHY. Baud fixed in gateware (115200);
+     * interrupt line 0 on the core's controller. clock-frequency is the
+     * system clock the PHY's tuning word was computed from. */
+    serial@f0003000 {
+        label = "UART";
+        compatible = "litex,uart";
+        reg = <0xf0003000 0x800>;
+        interrupts = <0>;
+        clock-frequency = <50000000>;
+        reg-shift = <0>;
+    };
+
+    /* SoC controller. ctrl_reset (+0x0) bit 0 resets the whole SoC,
+     * the core included, which lands back at the reset vector in
+     * flash: a real reboot. */
+    ctrl@f0000800 {
+        compatible = "thyra,mmio";
+        reg = <0xf0000800 0x800>;
+        thyra,export = "CTRL";
+    };
+
+    /* The SDRAM controller's software interface (DFII), driven only
+     * by the boot code: control +0x0, command +0x4, command_issue
+     * +0x8, address +0xc, baddress +0x10. */
+    sdram@f0002000 {
+        compatible = "thyra,mmio";
+        reg = <0xf0002000 0x800>;
+        thyra,export = "SDRAM_DFII";
+    };
+
+    /* GPIOOut over the board's user LEDs: one CSR word, one bit per
+     * pin, in the order the board's tree lists them. */
+    leds@f0001800 {
+        compatible = "thyra,mmio";
+        reg = <0xf0001800 0x800>;
+        thyra,export = "LEDS";
+    };
+
+    /* Framebuffer scanout DMA: base +0x0, length +0x4, enable +0x8,
+     * done +0xc, loop +0x10, offset +0x14. Timing generator at
+     * +0x800. */
+    video@f0003800 {
+        compatible = "thyra,mmio";
+        reg = <0xf0003800 0x1000>;
+        thyra,export = "VIDEO_DMA";
+    };
+
+    /* The GPU's first stage (lattice/soc/blitter.py): rectangle fill
+     * and copy of 16-bit pixels in SDRAM, through its own controller
+     * ports, bypassing every cache. Interrupt line 1, "done". See
+     * drivers/src/thyra_blitter.rs for the register map. */
+    blitter@f0000000 {
+        label = "blitter";
+        compatible = "thyra,mmio";
+        reg = <0xf0000000 0x800>;
+        interrupts = <1>;
+        thyra,export = "BLITTER";
+    };
+
+    /* The GPU's staging SRAM, 16 KiB of block RAM: the CPU puts pixels
+     * here (a store a cycle) for the blitter to upload into DRAM. Not
+     * in the memory map: it belongs to the display path. */
+    staging {
+        compatible = "thyra,region";
+        reg = <0x11000000 0x4000>;
+        thyra,export = "STAGING";
+    };
+
+    /* A standard single-hart CLINT (lattice/soc/clint.py): msip +0x0,
+     * mtimecmp +0x4000, mtime +0xbff8, mtime counting sys_clk. */
+    clint@f0010000 {
+        compatible = "thyra,mmio";
+        reg = <0xf0010000 0x10000>;
+        thyra,export = "CLINT";
+    };
+
+    constants-u64 {
+        /* mtime counts the system clock. */
+        TIMEBASE_HZ = <50000000>;
+    };
+
+    constants-usize {
+        /* The SDRAM appears twice: at 0x4000_0000 through the L1 and
+         * the write-back L2, and this far above, at 0x9000_0000, past
+         * both (the CPU's IO region and a controller port of its own).
+         * Pixels, and anything else the blitter or the scanout shares
+         * with the CPU, go through the second. */
+        DRAM_UNCACHED_OFFSET = <0x50000000>;
+    };
+};

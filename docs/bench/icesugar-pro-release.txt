@@ -1,0 +1,17 @@
+# The suite's own measurements, written by `cargo xtask test`.
+# Not hand-edited: `cargo xtask report` reads these.
+board icesugar-pro
+arch icesugar
+kind silicon
+profile release
+date 2026-11-27
+commit 43e82e0
+suite PASS 72/72
+MEASURE ctx-switch 13918 ns
+MEASURE ctx-switch 697 cyc
+MEASURE tick-deviation 3 permille
+MEASURE critical-section 698 ns
+MEASURE critical-section 35 cyc
+MEASURE loaded-jitter 14677 ns
+MEASURE loaded-jitter 735 cyc
+MEASURE soak-iterations 12080 count

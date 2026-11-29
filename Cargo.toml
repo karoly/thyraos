@@ -12,6 +12,7 @@ members = [
     "os/arch/armv6m",
     "os/arch/armv7em",
     "os/arch/riscv64",
+    "os/arch/riscv32",
     "os/drivers",
     "os/platform",
     "os/api",
@@ -58,6 +59,7 @@ members = [
     "soc/rtd1619b/a55",
     "soc/sg2000/c906",
     "soc/k210/cpu",
+    "soc/thyrasoc-ecp5/cpu",
     "soc/qemu-virt-aarch64/cpu",
     "soc/qemu-virt-riscv64/cpu",
     # host tools
@@ -100,3 +102,9 @@ lto = true
 codegen-units = 1
 opt-level = "s"
 debug = true
+
+# The ThyraOS SoC image carries per-pixel benchmark loops (`julia`,
+# the blitter self-test) whose speed is the point; the rest of the
+# release build optimises for size.
+[profile.release.package.thyrasoc-ecp5-cpu]
+opt-level = 2

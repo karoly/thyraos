@@ -333,6 +333,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "thyra-arch-riscv32"
+version = "0.1.0"
+dependencies = [
+ "thyra-kernel",
+]
+
+[[package]]
 name = "thyra-arch-riscv64"
 version = "0.1.0"
 dependencies = [
@@ -518,6 +525,21 @@ version = "0.1.0"
 [[package]]
 name = "thyra-wpa"
 version = "0.1.0"
+
+[[package]]
+name = "thyrasoc-ecp5-cpu"
+version = "0.1.0"
+dependencies = [
+ "board-current",
+ "thyra-arch-riscv32",
+ "thyra-cmd",
+ "thyra-drivers",
+ "thyra-dtc",
+ "thyra-examples",
+ "thyra-gui",
+ "thyra-kernel",
+ "thyra-platform",
+]
 
 [[package]]
 name = "top-app"

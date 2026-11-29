@@ -9,7 +9,8 @@
 //! QEMU platforms boot in the emulator; the hardware targets load over
 //! whatever the board offers: ST-LINK mass storage (`disco`), U-Boot
 //! Y-modem (`duos`, `pico`, `t3`), a debug probe (`xmc`), or the K210
-//! ISP (`maix`), each tailing the serial console afterwards.
+//! ISP (`maix`), or the FPGA's SPI flash (`icesugar`), each tailing the
+//! serial console afterwards.
 
 mod tapp;
 
@@ -67,6 +68,13 @@ enum Run {
     /// open by some process; kflash then talks on the second, which is
     /// also the console. See bsp/maix-amigo/README.md.
     Kflash,
+    /// openFPGALoader into the SPI flash behind an FPGA, at `offset`,
+    /// over the board's CMSIS-DAP probe (`usb`, vendor:product). The
+    /// FPGA reconfigures from flash when the write is done, and the
+    /// soft core resets into the image there: there is no loader on
+    /// the board to hand it to, nor one needed. The bitstream below the
+    /// offset is the gateware's (`lattice/soc`, `make flash`).
+    SpiFlash { offset: &'static str, usb: &'static str },
 }
 
 /// The resting place of an installed image: the FAT volume U-Boot
@@ -218,6 +226,21 @@ const PLATFORMS: &[Platform] = &[
         example_features: &[],
     },
     Platform {
+        // The ThyraOS SoC (LiteX VexRiscv, RV32IMAC) on the iCESugar
+        // Pro's ECP5. No loadable programs yet: the loader relocates
+        // for arm, aarch64 and riscv64 only.
+        arch: "icesugar",
+        package: "thyrasoc-ecp5-cpu",
+        board: "icesugar-pro",
+        target: "riscv32imac-unknown-none-elf",
+        run: Run::SpiFlash { offset: "0x100000", usb: "1d50:602b" },
+        console_baud: 115200,
+        loads_apps: false,
+        soft_reboot: true,
+        always_release: false,
+        example_features: &[],
+    },
+    Platform {
         arch: "thingy",
         package: "nrf5340-app",
         board: "thingy53",
@@ -351,7 +374,7 @@ fn main() {
         .collect();
     if selected.is_empty() {
         eprintln!(
-            "unknown arch '{arch}' (expected aarch64, riscv64, disco, duos, pico, t3, xmc, thingy, maix, l053 or all)"
+            "unknown arch '{arch}' (expected aarch64, riscv64, disco, duos, pico, t3, xmc, thingy, maix, icesugar, l053 or all)"
         );
         exit(2);
     }
@@ -414,6 +437,13 @@ fn main() {
                     Ok(console) => tail_console(&console, p.console_baud, 0, 12),
                     Err(e) => {
                         eprintln!("kflash load failed: {e}");
+                        exit(1);
+                    }
+                },
+                Run::SpiFlash { offset, usb } => match spiflash_load(p, release, offset, usb) {
+                    Ok(console) => tail_console(&console, p.console_baud, 0, 12),
+                    Err(e) => {
+                        eprintln!("SPI flash write failed: {e}");
                         exit(1);
                     }
                 },
@@ -535,7 +565,13 @@ fn build(p: &Platform, release: bool, example: &Option<String>, board_app: bool)
     } else {
         PathBuf::from(format!("target/tapps-{}", p.arch))
     };
-    let hello_tapp = tapp_dir.join("hello");
+    // A board that builds no programs embeds the empty one, which the
+    // suite reports as a skipped loader case.
+    let hello_tapp = if p.loads_apps {
+        tapp_dir.join("hello")
+    } else {
+        std::fs::canonicalize("os/platform/empty.tapp").expect("os/platform/empty.tapp")
+    };
     let romdisk = if board_wants_romdisk(p) {
         let img = build_romdisk(&tapp_dir);
         let path = PathBuf::from(format!("target/romdisk-{}.img", p.arch));
@@ -761,6 +797,25 @@ fn tty_usb_id(tty: &str) -> Option<(String, String)> {
     let vendor = read("idVendor")?.trim().to_ascii_lowercase();
     let serial = read("serial").unwrap_or_default().trim().to_string();
     Some((vendor, serial))
+}
+
+/// Every serial port that exists, on a host without Linux's sysfs: the
+/// USB-serial call-out devices by name. Its callers branch on
+/// `cfg!(target_os = "macos")` at run time, so this must exist (and
+/// compile) everywhere even where that branch never reaches it.
+#[cfg(not(target_os = "linux"))]
+fn serial_ttys() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir("/dev")
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with("cu.usbmodem") || n.starts_with("cu.usbserial"))
+                .map(|n| format!("/dev/{n}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
 }
 
 /// Every serial port that exists, rather than the first four of each
@@ -1144,6 +1199,47 @@ fn kflash_load(p: &Platform, release: bool) -> Result<String, String> {
         }
     }
     Err("no ISP greeting in 4 attempts".into())
+}
+
+/// Write the raw image into the FPGA board's SPI flash at `offset` and
+/// let the FPGA reboot from it. Returns the console port, opened only
+/// after the write: the iCELink's serial port reads nothing if it was
+/// opened across the JTAG traffic (measured 2026-11-27).
+///
+/// openFPGALoader reaches the flash through a JTAG-to-SPI bridge
+/// bitstream it loads first, so the running gateware is replaced during
+/// the write; when the write is done it reconfigures the FPGA from
+/// flash, the gateware at offset 0 comes up, and its core resets into
+/// this image. `THYRA_ICESUGAR_TTY` overrides the console.
+fn spiflash_load(p: &Platform, release: bool, offset: &str, usb: &str) -> Result<String, String> {
+    let elf = elf_path(p, release);
+    let bin = format!("target/{}.bin", p.package);
+    exec(&mut objcopy_cmd(&llvm_tool("llvm-objcopy"), [&elf, "-O", "binary", &bin]));
+    let (vid, pid) = usb.split_once(':').ok_or("usb must be vid:pid")?;
+    let loader = std::env::var("HOME")
+        .map(|h| format!("{h}/oss-cad-suite/bin/openFPGALoader"))
+        .ok()
+        .filter(|p| std::path::Path::new(p).exists())
+        .unwrap_or_else(|| "openFPGALoader".into());
+    let mut c = Command::new(&loader);
+    c.args(["-c", "cmsisdap", "--vid", &format!("0x{vid}"), "--pid", &format!("0x{pid}")]);
+    c.args(["-f", "-o", offset, "--file-type", "raw", &bin]);
+    println!("+ {loader} -f -o {offset} {bin}");
+    match c.status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => return Err(format!("openFPGALoader exited with {s}")),
+        Err(e) => return Err(format!("running {loader}: {e} (install the OSS CAD Suite)")),
+    }
+    if let Ok(t) = std::env::var("THYRA_ICESUGAR_TTY") {
+        return Ok(t);
+    }
+    std::fs::read_dir("/dev")
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .find(|n| n.starts_with("cu.usbmodem") || n.starts_with("ttyACM"))
+        .map(|n| format!("/dev/{n}"))
+        .ok_or_else(|| "no iCELink serial port (cu.usbmodem*/ttyACM*)".into())
 }
 
 /// First plausible USB-serial console, honouring `THYRA_DUOS_TTY`.
@@ -1590,6 +1686,13 @@ fn test_platform(p: &Platform, release: bool) -> String {
                 return format!("SKIP (kflash load failed: {e})");
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
+            serial_suite(p, p.console_baud, 3, release)
+        }
+        Run::SpiFlash { offset, usb } => {
+            build(p, release, &example, false);
+            if let Err(e) = spiflash_load(p, release, offset, usb) {
+                return format!("SKIP (SPI flash write failed: {e})");
+            }
             serial_suite(p, p.console_baud, 3, release)
         }
     }

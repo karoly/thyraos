@@ -1,0 +1,45 @@
+/dts-v1/;
+
+/* Muselab iCESugar Pro (Lattice ECP5 LFE5U-25F) running the ThyraOS
+ * SoC: the board as data. The "chip" is gateware, described by its
+ * own fragment; this file adds what the board soldered on. */
+
+/include/ "../../os/drivers/soc/thyrasoc-ecp5.dtsi"
+
+/ {
+    model = "Muselab iCESugar Pro";
+
+    /* The UART reaches the iCELink (the DAPLink on the carrier), which
+     * presents it as a USB CDC port: /dev/cu.usbmodem* on a Mac.
+     * 115200 8N1. Open it after a JTAG load, not before: a port opened
+     * across the load reads nothing afterwards. */
+    serial@f0003000 {
+        label = "iCELink USB serial";
+        thyra,export = "CONSOLE";
+    };
+
+    /* 8 KiB of block RAM, alive at reset: the boot stack while the
+     * SDRAM is brought up, and free once the kernel runs from DRAM.
+     * The 32 MiB IS42S16160 SDRAM, of which the top 1 MiB is the
+     * framebuffer. */
+    memory-map {
+        m-sram { label = "SRAM"; kind = "sram"; reg = <0x10000000 0x00002000>; };
+        m-sdram { label = "SDRAM"; kind = "dram"; reg = <0x40000000 0x01f00000>; speed = "50 MHz SDR"; };
+    };
+
+    /* 640x480 RGB565 scanned out over the GPDI (HDMI) connector: 600
+     * KiB, inside a 1 MiB span the gateware sets aside at the top of
+     * the SDRAM. Kept out of the memory map above so nothing is ever
+     * allocated across it. */
+    framebuffer {
+        compatible = "thyra,region";
+        reg = <0x41f00000 0x00100000>;
+        thyra,export = "FRAMEBUFFER";
+    };
+
+    constants-usize {
+        /* The core resets into the memory-mapped SPI flash here (flash
+         * offset 1 MiB; the bitstream sits below it). */
+        LOAD_ADDR = <0x20100000>;
+    };
+};

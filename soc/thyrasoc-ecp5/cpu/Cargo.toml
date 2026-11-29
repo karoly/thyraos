@@ -1,0 +1,31 @@
+[package]
+name = "thyrasoc-ecp5-cpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+autobins = false
+
+[[bin]]
+name = "thyrasoc-ecp5-cpu"
+path = "src/main.rs"
+
+[dependencies]
+thyra-kernel = { path = "../../../os/kernel" }
+thyra-examples = { path = "../../../projects/examples/thyraos", optional = true }
+thyra-platform = { path = "../../../os/platform" }
+board-current = { path = "../../../bsp/current" }
+thyra-drivers = { path = "../../../os/drivers" }
+thyra-arch-riscv32 = { path = "../../../os/arch/riscv32" }
+thyra-cmd = { path = "../../../os/cmd" }
+# The display path draws with the primitives only.
+thyra-gui = { path = "../../../os/gui", default-features = false }
+
+[build-dependencies]
+thyra-dtc = { path = "../../../tools/dtc" }
+
+[features]
+default = ["examples", "icesugar-pro"]
+examples = ["dep:thyra-examples"]
+# The boards that carry this SoC; the harness selects one.
+icesugar-pro = ["board-current/icesugar-pro"]

@@ -1,4 +1,4 @@
 [toolchain]
 channel = "stable"
 components = ["rust-src", "llvm-tools"]
-targets = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf", "thumbv6m-none-eabi", "thumbv7em-none-eabi", "thumbv8m.main-none-eabi", "armv7a-none-eabi"]
+targets = ["aarch64-unknown-none", "riscv64gc-unknown-none-elf", "riscv32imac-unknown-none-elf", "thumbv6m-none-eabi", "thumbv7em-none-eabi", "thumbv8m.main-none-eabi", "armv7a-none-eabi"]

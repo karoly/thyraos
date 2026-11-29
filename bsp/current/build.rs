@@ -11,6 +11,7 @@ const BOARDS: &[&str] = &[
     "frdm-mcxn947",
     "milkv-duos",
     "maix-amigo",
+    "icesugar-pro",
     "pico-pi-imx7",
     "xpressreal-t3",
     "thingy53",
